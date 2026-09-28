@@ -46,36 +46,23 @@ pub use state::AppState;
 /// State is applied at `/api/v1` scope so protected + health handlers can
 /// both pull `AppState` via extractors.
 pub fn build_router(state: AppState) -> Router {
-    // Health is public — no auth, no rate-limit.
-    let public = Router::new().route("/health", get(health));
-
-    // Protected routes — auth required, generic 60/min/user rate-limited.
-    let protected = Router::new()
-        .route("/me", get(me))
-        .route_layer(from_fn_with_state(
-            state.clone(),
-            middleware::rate_limit::middleware,
-        ))
-        .route_layer(from_fn_with_state(
-            state.clone(),
-            middleware::auth::middleware,
-        ));
-
-    let api_v1 = Router::new()
-        .merge(public)
-        .merge(protected)
-        .with_state(state.clone());
-
+    // All sub-routers are Router<AppState> so they compose via merge/nest
+    // without type unification friction. `.with_state(state)` on the outer
+    // converts the whole tree into `Router<()>` for `axum::serve`.
     Router::new()
         .merge(routes::root::router(state.clone()))
-        .nest("/api/v1", api_v1)
+        .nest("/api/v1", routes::api_v1::router(state.clone()))
         .layer(middleware::cors::layer(&state.config))
         .layer(middleware::cors::security_headers())
         .layer(from_fn(middleware::trace_id::middleware))
         .layer(TraceLayer::new_for_http())
+        .with_state(state)
 }
 
-/// Health check — public, no auth, no DB call.
+/// Health check — public, no auth, no DB call. Kept for callers that hit
+/// `/api/v1/health` via the older path; the canonical handler now lives in
+/// `routes::api_v1`.
+#[allow(dead_code)]
 async fn health() -> Json<Value> {
     Json(json!({
         "status": "ok",
@@ -87,6 +74,7 @@ async fn health() -> Json<Value> {
 /// `GET /api/v1/me` — returns the user_id parsed from the bearer token.
 /// Issue #3 expands this into the user profile; Issue #2 uses it to prove
 /// the auth middleware + `UserContext` plumbing works end-to-end.
+#[allow(dead_code)]
 async fn me(
     State(_state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,

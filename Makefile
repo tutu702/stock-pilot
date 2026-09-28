@@ -46,23 +46,31 @@ backend-test: ## Run backend tests
 backend-fmt: ## Format + lint backend
 	cd $(BACKEND_DIR) && cargo fmt && cargo clippy --all-targets -- -D warnings
 
-# ---- Database migrations -----------------------------------------------------
+# ---- Database schema --------------------------------------------------------
+#
+# Schema lives in backend/init_db.sql as a single bootstrap file. The
+# backend applies it on boot in dev/test; use `make migrate` to apply
+# it manually against any database (typically production, where boot-time
+# auto-apply is disabled).
 
 .PHONY: migrate
-migrate: ## Run all pending migrations against DATABASE_URL
-	cd $(BACKEND_DIR) && sqlx migrate run
-
-.PHONY: migrate-add
-migrate-add: ## Create a new empty migration (usage: make migrate-add NAME=my_change)
-	cd $(BACKEND_DIR) && sqlx migrate add -n $(NAME)
-
-.PHONY: migrate-revert
-migrate-revert: ## Revert the last applied migration
-	cd $(BACKEND_DIR) && sqlx migrate revert
+migrate: ## Apply init_db.sql against DATABASE_URL (idempotent: skips if `users` already exists)
+	@if [ -z "$$DATABASE_URL" ]; then \
+		echo "DATABASE_URL is not set; export it or source backend/.env"; exit 1; \
+	fi
+	@if psql "$$DATABASE_URL" -tAc "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='users')" | grep -q '^t$$'; then \
+		echo "schema already applied — nothing to do"; \
+	else \
+		psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -f $(BACKEND_DIR)/init_db.sql; \
+	fi
 
 .PHONY: migrate-status
-migrate-status: ## Show migration status
-	cd $(BACKEND_DIR) && sqlx migrate info
+migrate-status: ## Show whether init_db.sql has been applied to DATABASE_URL
+	@if [ -z "$$DATABASE_URL" ]; then \
+		echo "DATABASE_URL is not set; export it or source backend/.env"; exit 1; \
+	fi
+	@psql "$$DATABASE_URL" -tAc "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='users')" \
+		| awk '{ if ($$0 == "t") print "applied"; else print "not applied"; }'
 
 # ---- Frontend ----------------------------------------------------------------
 

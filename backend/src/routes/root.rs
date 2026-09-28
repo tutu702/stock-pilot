@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::state::AppState;
 
-pub fn router(_state: AppState) -> Router {
+pub fn router(_state: AppState) -> Router<AppState> {
     Router::new().route(
         "/",
         get(|| async {

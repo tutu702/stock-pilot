@@ -1,21 +1,71 @@
 //! `/api/v1/*` mount point.
 //!
-//! Today: just `/api/v1/health`. Subsequent issues add `/auth`, `/market`,
-//! `/stocks`, `/watchlist`, `/strategies`, `/backtest`, `/ai`, `/news`,
-//! `/messages`, `/settings`.
+//! Routing map:
+//! - `/api/v1/auth/{register,login,refresh,logout}`  — public (Issue #3)
+//! - `/api/v1/health`                                 — public
+//! - `/api/v1/me`                                     — protected (Issue #2 demo)
+//! - `/api/v1/*` future                               — Issue #4+
 
-use axum::{routing::get, Json, Router};
-use serde_json::json;
+use axum::{
+    extract::State,
+    middleware::from_fn_with_state,
+    routing::get,
+    Json, Router,
+};
+use serde_json::{json, Value};
 
-pub fn router() -> Router {
-    Router::new().route(
-        "/health",
-        get(|| async {
-            Json(json!({
-                "status": "ok",
-                "service": "stock-pilot",
-                "version": env!("CARGO_PKG_VERSION"),
-            }))
-        }),
-    )
+use super::auth as auth_routes;
+use crate::middleware;
+use crate::middleware::auth::UserContext;
+use crate::state::AppState;
+
+/// Build the versioned API router. Sub-routers are kept `Router<AppState>`
+/// so handlers/middleware can both pull `State<AppState>`.
+///
+/// Scope split (Issue #3):
+///   * `public`     — /health + /auth/* — no JWT, no per-user rate-limit
+///   * `protected`  — /me — JWT required, 60/min/user
+///
+/// Rate-limit is intentionally NOT applied at api_v1 scope because
+/// auth/register and /health must stay cheap and unauthenticated.
+/// Tighter per-route limits are layered by individual routes (Issue #3
+/// login applies its own 5/5min/email limit).
+pub fn router(state: AppState) -> Router<AppState> {
+    let auth_router: Router<AppState> = auth_routes::router(state.clone());
+    let public = Router::new()
+        .route("/health", get(health))
+        .nest("/auth", auth_router);
+
+    let protected = Router::new()
+        .route("/me", get(me))
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            middleware::rate_limit::middleware,
+        ))
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            middleware::auth::middleware,
+        ));
+
+    Router::new().merge(public).merge(protected).with_state(state)
+}
+
+/// Health check — public, no DB call.
+pub async fn health() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "stock-pilot-backend",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+/// `GET /api/v1/me` — returns the user_id parsed from the bearer token.
+pub async fn me(
+    State(_state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+) -> Json<Value> {
+    Json(json!({
+        "user_id": ctx.user_id,
+        "token_type": ctx.token_type,
+    }))
 }

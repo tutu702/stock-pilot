@@ -24,7 +24,10 @@ pub type AppResult<T> = std::result::Result<T, AppError>;
 /// category codes — dropping the prefix in favour of the full code keeps
 /// handler call-sites short (`AppError::AuthInvalidCredentials`)
 /// while preserving the exact response code.
-#[derive(Debug, thiserror::Error)]
+///
+/// `PartialEq` is derived to support `assert_eq!` in tests; the variants
+/// carry no payload beyond `String` (also compared by value).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {
     // --- validation.* (400) --------------------------------------------------
     #[error("邮箱格式错误")]

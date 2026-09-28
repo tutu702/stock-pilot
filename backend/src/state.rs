@@ -11,6 +11,11 @@ use sqlx::PgPool;
 
 use crate::config::AppConfig;
 
+/// Single bootstrap SQL — embedded at compile time so the runtime image
+/// does not need to carry a migrations directory. See `backend/init_db.sql`
+/// for the full schema (was previously split into 8 sqlx migrations).
+const INIT_SQL: &str = include_str!("../init_db.sql");
+
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
@@ -35,10 +40,12 @@ impl AppState {
             .connect(&config.database_url)
             .await?;
 
-        // Run embedded migrations once at boot in dev. Production runs them
-        // explicitly via `make migrate` so the operator controls timing.
-        if config.env != "production" {
-            sqlx::migrate!("./migrations").run(&db).await?;
+        // Apply the schema bootstrap once at boot in dev. Production applies
+        // it explicitly via `make migrate` so the operator controls timing.
+        // We skip the second-run case via a cheap `users`-table probe so a
+        // populated database doesn't fail on every restart.
+        if config.env != "production" && !schema_initialized(&db).await? {
+            sqlx::raw_sql(INIT_SQL).execute(&db).await?;
         }
 
         // Redis. ConnectionManager wraps a single multiplexed connection
@@ -108,3 +115,16 @@ fn dummy_pool() -> PgPool {
 
 #[allow(dead_code)]
 fn dummy_redis() {}
+
+/// Returns true once the public schema has been applied. Used by the dev
+/// bootstrap path to avoid re-running `init_db.sql` on every restart.
+async fn schema_initialized(pool: &PgPool) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM information_schema.tables
+             WHERE table_schema = 'public' AND table_name = 'users'
+         )",
+    )
+    .fetch_one(pool)
+    .await
+}

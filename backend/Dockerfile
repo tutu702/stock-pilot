@@ -13,7 +13,7 @@ RUN mkdir -p src && echo 'fn main() { println!("placeholder"); }' > src/main.rs 
 
 # Real build.
 COPY src ./src
-COPY migrations ./migrations
+COPY init_db.sql ./init_db.sql
 RUN touch src/main.rs src/lib.rs && cargo build --release
 
 # ---- Runtime image ----
@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/target/release/stock-pilot /usr/local/bin/stock-pilot
-COPY --from=builder /app/migrations /app/migrations
+COPY --from=builder /app/init_db.sql /app/init_db.sql
 
 ENV APP_ENV=production
 ENV RUST_LOG=info

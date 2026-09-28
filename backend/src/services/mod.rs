@@ -1,4 +1,7 @@
 //! Service layer.
 //!
-//! Business logic orchestration. Concrete services land in subsequent issues:
-//! `auth`, `market`, `watchlist`, `strategy`, `backtest`, `ai`, `settings`.
+//! Business logic orchestration. Concrete services live in submodules:
+//! [`auth`] for register/login/refresh/logout, [`market`] for snapshot
+//! reading, [`watchlist`], [`strategy`], [`backtest`], [`ai`], [`settings`].
+
+pub mod auth;

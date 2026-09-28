@@ -28,6 +28,7 @@ pub struct Claims {
     pub exp: i64,    // unix seconds
     pub iat: i64,
     pub typ: String, // "access" or "refresh"
+    pub jti: String, // unique token id (uuid) — blacklisted on logout
 }
 
 /// Per-request auth context attached via `Extension`. Handlers get it via
@@ -99,6 +100,7 @@ pub fn mint_token(
     token_type: &str,
 ) -> Result<String, AppError> {
     use jsonwebtoken::{encode, EncodingKey, Header};
+    use uuid::Uuid;
 
     let now = chrono::Utc::now().timestamp();
     let exp = now + ttl.as_secs() as i64;
@@ -107,6 +109,7 @@ pub fn mint_token(
         iat: now,
         exp,
         typ: token_type.to_owned(),
+        jti: Uuid::new_v4().to_string(),
     };
     encode(
         &Header::new(Algorithm::HS256),

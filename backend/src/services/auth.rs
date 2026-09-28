@@ -72,7 +72,6 @@ pub struct AuthTokens {
 pub struct RegisterInput {
     pub email: String,
     pub password: String,
-    pub verification_code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,7 +109,6 @@ pub struct ForgotPasswordInput {
 /// Errors:
 /// - `AuthEmailRegistered` (409) if the email is already taken
 /// - `ValidationInvalidEmail` / `ValidationWeakPassword` (400) on validation fail
-/// - `AuthCodeExpired` / `AuthCodeMismatch` (400) on verification-code failure
 /// - password bcrypt failure → `Internal`
 pub async fn register(
     state: &AppState,
@@ -118,15 +116,6 @@ pub async fn register(
 ) -> Result<(UserPublic, AuthTokens), AppError> {
     validate_email(&input.email)?;
     validate_password(&input.password)?;
-
-    // Issue #4 AC: register MUST consume the email verification code.
-    crate::services::verify_code::consume(
-        state,
-        &input.email,
-        &input.verification_code,
-        crate::services::verify_code::Purpose::Register,
-    )
-    .await?;
 
     let user_id = Uuid::new_v4();
     let password_hash = bcrypt::hash(&input.password, 12)

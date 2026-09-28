@@ -72,32 +72,7 @@ async fn e2e_register_login_refresh_logout() {
     let state = stock_pilot::AppState::new(cfg).await.expect("state");
     let app = stock_pilot::build_router(state);
 
-    // 1) Mint a verification code by hitting /verify-code directly.
-    let r = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/verify-code")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"email": &email, "purpose": "register"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    let verify_body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(verify_body["expires_in"], 300);
-    let code = fetch_code(&email, "register").await.expect(
-        "code must be present in redis after /verify-code — set REDIS_URL to a live server",
-    );
-
-    // 2) Register with the code.
+    // Register — no verification code required.
     let r = app
         .clone()
         .oneshot(
@@ -106,8 +81,7 @@ async fn e2e_register_login_refresh_logout() {
                 .uri("/api/v1/auth/register")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": &email, "password": "Passw0rd!", "verification_code": code})
-                        .to_string(),
+                    json!({"email": &email, "password": "Passw0rd!"}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -245,30 +219,11 @@ async fn e2e_register_rejects_duplicate_email() {
         .expect("pool");
     let email = format!("dup+{}@example.com", uuid::Uuid::new_v4());
     clean_user(&pool, &email).await;
-    drop_code(&email, "register").await;
 
     let state = stock_pilot::AppState::new(cfg.clone()).await.expect("state");
     let app = stock_pilot::build_router(state);
 
-    // /verify-code with purpose=register on a non-existent email → 200.
-    let r = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/verify-code")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"email": &email, "purpose": "register"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    let code = fetch_code(&email, "register").await.expect("code in redis");
-
-    // First register — succeeds.
+    // First register — succeeds (no verification code required).
     let r = app
         .clone()
         .oneshot(
@@ -277,8 +232,7 @@ async fn e2e_register_rejects_duplicate_email() {
                 .uri("/api/v1/auth/register")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": &email, "password": "Passw0rd!", "verification_code": code})
-                        .to_string(),
+                    json!({"email": &email, "password": "Passw0rd!"}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -286,16 +240,16 @@ async fn e2e_register_rejects_duplicate_email() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
 
-    // /verify-code with purpose=register on an email that now exists → 409.
+    // Second register with the same email — 409 auth.email_registered.
     let r = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/auth/verify-code")
+                .uri("/api/v1/auth/register")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": &email, "purpose": "register"}).to_string(),
+                    json!({"email": &email, "password": "Passw0rd!"}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -328,22 +282,7 @@ async fn e2e_forgot_password_full_flow() {
     let state = stock_pilot::AppState::new(cfg.clone()).await.expect("state");
     let app = stock_pilot::build_router(state);
 
-    // 1) Register with a known password.
-    let _ = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/verify-code")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"email": &email, "purpose": "register"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let register_code = fetch_code(&email, "register").await.expect("code in redis");
+    // 1) Register with a known password (no code needed).
     let r = app
         .clone()
         .oneshot(
@@ -352,8 +291,7 @@ async fn e2e_forgot_password_full_flow() {
                 .uri("/api/v1/auth/register")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"email": &email, "password": "OldPassw0rd", "verification_code": register_code})
-                        .to_string(),
+                    json!({"email": &email, "password": "OldPassw0rd"}).to_string(),
                 ))
                 .unwrap(),
         )

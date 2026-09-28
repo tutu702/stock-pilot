@@ -42,6 +42,11 @@ export default defineConfig(({ mode }) => {
       globals: true,
       environment: 'jsdom',
       setupFiles: ['./src/test/setup.ts'],
+      include: ['src/**/*.{test,spec}.{ts,tsx}'],
+      // Playwright spec files live in `tests/` and run via `pnpm visual`,
+      // never under vitest. Excluding the dir avoids the
+      // "Cannot find module '@playwright/test'" misfire.
+      exclude: ['node_modules', 'dist', 'tests'],
     },
   };
 });

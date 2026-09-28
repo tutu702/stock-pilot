@@ -1,0 +1,210 @@
+.shell {
+  display: grid;
+  grid-template-columns: var(--shell-width) 1fr;
+  grid-template-rows: var(--topbar-height) 1fr;
+  grid-template-areas:
+    'sidebar topbar'
+    'sidebar content';
+  min-height: 100vh;
+  background-color: var(--body-bg);
+  color: var(--body-text);
+  transition: grid-template-columns var(--motion-base) var(--ease-standard);
+}
+
+.shellCollapsed {
+  grid-template-columns: var(--shell-width-collapsed) 1fr;
+}
+
+/* ── Sidebar ─────────────────────────────────────────────────────── */
+
+.sidebar {
+  grid-area: sidebar;
+  background-color: var(--surface-bg);
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--topbar-height);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-color);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.brandLogo {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+  border-radius: var(--radius-md);
+  font-weight: var(--font-weight-bold);
+  font-size: var(--font-size-base);
+}
+
+.brandText {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brandTextHidden {
+  display: none;
+}
+
+.nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-3) 0;
+  gap: var(--space-1);
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-4);
+  height: 40px;
+  margin: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--body-text-muted);
+  font-size: var(--font-size-base);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.navItem:hover {
+  background-color: var(--color-n-100);
+  color: var(--body-text);
+  text-decoration: none;
+}
+
+.navItemActive {
+  background-color: var(--color-primary-50);
+  color: var(--color-primary-600);
+  font-weight: var(--font-weight-medium);
+}
+
+[data-theme='dark'] .navItemActive {
+  background-color: rgba(30, 94, 255, 0.15);
+  color: var(--color-primary-300);
+}
+
+.navIcon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+}
+
+.navLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.navLabelHidden {
+  display: none;
+}
+
+/* ── Sidebar footer (collapse + avatar) ─────────────────────────── */
+
+.sidebarFooter {
+  padding: var(--space-3);
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.collapseBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 36px;
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--body-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.collapseBtn:hover {
+  background-color: var(--color-n-100);
+  color: var(--body-text);
+}
+
+.collapseLabel {
+  white-space: nowrap;
+}
+
+.collapseLabelHidden {
+  display: none;
+}
+
+/* ── Top bar ─────────────────────────────────────────────────────── */
+
+.topbar {
+  grid-area: topbar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-6);
+  background-color: var(--surface-bg);
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: var(--shadow-xs);
+}
+
+.topbarRight {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.userEmail {
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}
+
+.logoutBtn {
+  height: 32px;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--body-text);
+  font-size: var(--font-size-sm);
+}
+
+.logoutBtn:hover {
+  background-color: var(--color-n-100);
+}
+
+/* ── Content ─────────────────────────────────────────────────────── */
+
+.content {
+  grid-area: content;
+  overflow: auto;
+  padding: var(--space-6);
+}
+
+.contentInner {
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+}

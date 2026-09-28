@@ -1,15 +1,99 @@
-// Placeholder API client. Issue #3 introduces the auth-aware client with
-// token refresh, 401 → /login redirect, and structured error parsing.
+/**
+ * API client (Issue #19).
+ *
+ * Thin wrapper over `fetch` that:
+ *   1. prefixes every path with `VITE_API_PREFIX`
+ *   2. injects the bearer token from the session store
+ *   3. parses the SPEC §4.1 error envelope → ApiError
+ *   4. on 401 / auth.token_expired → broadcasts an `auth:logout` event so
+ *      AppShell can clear the store and route the user to /login.
+ *      Full refresh-token rotation lands in Issue #20; for now any 401
+ *      forces a hard logout.
+ *
+ * No external HTTP lib needed — fetch + AbortController is plenty for the
+ * first milestone and keeps the bundle small.
+ */
+
+import { ApiError, parseApiError } from './error';
+import { useSessionStore } from '../auth/store';
 
 const API_PREFIX = import.meta.env.VITE_API_PREFIX ?? '/api/v1';
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_PREFIX}${path}`, {
-    credentials: 'include',
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`${response.status} ${response.statusText}`);
-  }
-  return (await response.json()) as T;
+/** Custom event the app listens for when a 401 forces logout. */
+export const AUTH_LOGOUT_EVENT = 'stock-pilot:auth-logout';
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  body?: unknown;
+  /** Skip auth header (for /auth/login, /auth/register, etc.). */
+  anonymous?: boolean;
+  /** Abort the request via an external signal. */
+  signal?: AbortSignal;
+  /** Tag for `lastResponse` — used by tests. */
+  label?: string;
 }
+
+async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  let body: BodyInit | undefined;
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+
+  if (!opts.anonymous) {
+    const token = useSessionStore.getState().accessToken;
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_PREFIX}${path}`, {
+    method: opts.method ?? 'GET',
+    headers,
+    body,
+    credentials: 'include',
+    signal: opts.signal,
+  });
+
+  // 204 No Content — no JSON to parse.
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  const json = text ? safeJson(text) : null;
+
+  if (!response.ok) {
+    const err = parseApiError(response.status, json);
+    // 401 → force a hard logout. The auth store is cleared so the next
+    // request comes back anonymous, and the AppShell redirects to /login.
+    if (response.status === 401 || err.code === 'auth.token_expired') {
+      useSessionStore.getState().clearSession();
+      window.dispatchEvent(new CustomEvent(AUTH_LOGOUT_EVENT));
+    }
+    throw err;
+  }
+
+  return (json ?? {}) as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export const api = {
+  get: <T>(path: string, opts?: Omit<RequestOptions, 'method' | 'body'>) =>
+    request<T>(path, { ...opts, method: 'GET' }),
+  post: <T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method'>) =>
+    request<T>(path, { ...opts, method: 'POST', body }),
+  patch: <T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method'>) =>
+    request<T>(path, { ...opts, method: 'PATCH', body }),
+  delete: <T>(path: string, opts?: Omit<RequestOptions, 'method' | 'body'>) =>
+    request<T>(path, { ...opts, method: 'DELETE' }),
+};
+
+export { ApiError };
+export { API_PREFIX };

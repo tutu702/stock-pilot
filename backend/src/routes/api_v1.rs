@@ -1,10 +1,11 @@
 //! `/api/v1/*` mount point.
 //!
 //! Routing map:
-//! - `/api/v1/auth/{register,login,refresh,logout}`  — public (Issue #3)
-//! - `/api/v1/health`                                 — public
-//! - `/api/v1/me`                                     — protected (Issue #2 demo)
-//! - `/api/v1/*` future                               — Issue #4+
+//! - `/api/v1/auth/{register,login,refresh,logout,verify-code,forgot-password}` — public (Issues #3 + #4)
+//! - `/api/v1/health`                                                         — public
+//! - `/api/v1/me`                                                             — protected (Issue #2 demo)
+//! - `/api/v1/settings*`                                                      — protected (Issue #5)
+//! - `/api/v1/*` future                                                       — Issue #6+
 
 use axum::{
     extract::State,
@@ -15,6 +16,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::auth as auth_routes;
+use super::settings as settings_routes;
 use crate::middleware;
 use crate::middleware::auth::UserContext;
 use crate::state::AppState;
@@ -24,7 +26,7 @@ use crate::state::AppState;
 ///
 /// Scope split (Issue #3):
 ///   * `public`     — /health + /auth/* — no JWT, no per-user rate-limit
-///   * `protected`  — /me — JWT required, 60/min/user
+///   * `protected`  — /me + /settings* — JWT required, 60/min/user
 ///
 /// Rate-limit is intentionally NOT applied at api_v1 scope because
 /// auth/register and /health must stay cheap and unauthenticated.
@@ -32,12 +34,15 @@ use crate::state::AppState;
 /// login applies its own 5/5min/email limit).
 pub fn router(state: AppState) -> Router<AppState> {
     let auth_router: Router<AppState> = auth_routes::router(state.clone());
+    let settings_router: Router<AppState> = settings_routes::router(state.clone());
+
     let public = Router::new()
         .route("/health", get(health))
         .nest("/auth", auth_router);
 
     let protected = Router::new()
         .route("/me", get(me))
+        .nest("/settings", settings_router)
         .route_layer(from_fn_with_state(
             state.clone(),
             middleware::rate_limit::middleware,

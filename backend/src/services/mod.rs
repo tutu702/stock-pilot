@@ -5,3 +5,5 @@
 //! reading, [`watchlist`], [`strategy`], [`backtest`], [`ai`], [`settings`].
 
 pub mod auth;
+pub mod settings;
+pub mod verify_code;

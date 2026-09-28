@@ -20,7 +20,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::middleware::auth::mint_token;
+use crate::middleware::auth::parse_token;
 use crate::state::AppState;
 
 /// Default settings row created at registration time. Mirrors the SPEC §3.2
@@ -72,6 +72,7 @@ pub struct AuthTokens {
 pub struct RegisterInput {
     pub email: String,
     pub password: String,
+    pub verification_code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +88,20 @@ pub struct RefreshInput {
     pub refresh_token: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct VerifyCodeInput {
+    pub email: String,
+    /// `"register"` or `"reset"`.
+    pub purpose: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgotPasswordInput {
+    pub email: String,
+    pub verification_code: String,
+    pub new_password: String,
+}
+
 // --- Public API -----------------------------------------------------------
 
 /// Register a new user. Hashes the password (bcrypt cost 12), inserts a row
@@ -95,6 +110,7 @@ pub struct RefreshInput {
 /// Errors:
 /// - `AuthEmailRegistered` (409) if the email is already taken
 /// - `ValidationInvalidEmail` / `ValidationWeakPassword` (400) on validation fail
+/// - `AuthCodeExpired` / `AuthCodeMismatch` (400) on verification-code failure
 /// - password bcrypt failure → `Internal`
 pub async fn register(
     state: &AppState,
@@ -102,6 +118,15 @@ pub async fn register(
 ) -> Result<(UserPublic, AuthTokens), AppError> {
     validate_email(&input.email)?;
     validate_password(&input.password)?;
+
+    // Issue #4 AC: register MUST consume the email verification code.
+    crate::services::verify_code::consume(
+        state,
+        &input.email,
+        &input.verification_code,
+        crate::services::verify_code::Purpose::Register,
+    )
+    .await?;
 
     let user_id = Uuid::new_v4();
     let password_hash = bcrypt::hash(&input.password, 12)
@@ -255,6 +280,48 @@ pub async fn logout(state: &AppState, input: RefreshInput) -> Result<(), AppErro
     Ok(())
 }
 
+/// Forgot-password flow: validates a 6-digit reset code (consumed in
+/// Redis), validates the new password against the strength rules used by
+/// register, and rewrites the bcrypt hash. Returns 200 with no body on
+/// success — the client should send the user to /login next.
+///
+/// Errors:
+/// - `AuthCodeExpired` / `AuthCodeMismatch` (400) on code failure
+/// - `ValidationWeakPassword` (400)
+/// - `Internal` on bcrypt/db failure
+pub async fn forgot_password(state: &AppState, input: ForgotPasswordInput) -> Result<(), AppError> {
+    validate_email(&input.email)?;
+    validate_password(&input.new_password)?;
+
+    crate::services::verify_code::consume(
+        state,
+        &input.email,
+        &input.verification_code,
+        crate::services::verify_code::Purpose::Reset,
+    )
+    .await?;
+
+    let new_hash = bcrypt::hash(&input.new_password, 12)
+        .map_err(|e| AppError::Internal(format!("bcrypt: {e}")))?;
+
+    let updated = sqlx::query(
+        "UPDATE users SET password_hash = $1, updated_at = now() WHERE email = $2",
+    )
+    .bind(&new_hash)
+    .bind(input.email.trim().to_ascii_lowercase())
+    .execute(&state.db)
+    .await
+    .map_err(|e| AppError::Internal(format!("db update: {e}")))?;
+
+    if updated.rows_affected() == 0 {
+        // Shouldn't happen — verify_code::consume implies the email existed
+        // when the code was issued, but defend against a race.
+        return Err(AppError::AuthEmailNotRegistered);
+    }
+
+    Ok(())
+}
+
 // --- Validation helpers ---------------------------------------------------
 
 pub fn validate_email(email: &str) -> Result<(), AppError> {
@@ -290,16 +357,16 @@ pub fn validate_password(password: &str) -> Result<(), AppError> {
 // --- Internals ------------------------------------------------------------
 
 fn issue_tokens(state: &AppState, user_id: String) -> Result<AuthTokens, AppError> {
-    // Mint BOTH tokens via middleware::auth::mint_token (handles HS256 +
+    // Mint BOTH tokens via middleware::auth::parse_token (handles HS256 +
     // Claims serialization). Two distinct JTIs so revocation on one doesn't
     // taint the other.
-    let access = mint_token(
+    let access = parse_token(
         &state.config.jwt_secret,
         &user_id,
         state.config.jwt_access_ttl,
         "access",
     )?;
-    let refresh = mint_token(
+    let refresh = parse_token(
         &state.config.jwt_secret,
         &user_id,
         state.config.jwt_refresh_ttl,
@@ -414,8 +481,8 @@ mod tests {
         let secret = "a".repeat(64);
         let user_id = "user-1";
 
-        let a = mint_token(&secret, user_id, Duration::from_secs(900), "access").unwrap();
-        let r = mint_token(&secret, user_id, Duration::from_secs(7 * 86_400), "refresh").unwrap();
+        let a = parse_token(&secret, user_id, Duration::from_secs(900), "access").unwrap();
+        let r = parse_token(&secret, user_id, Duration::from_secs(7 * 86_400), "refresh").unwrap();
 
         let mut v = Validation::new(Algorithm::HS256);
         v.set_required_spec_claims(&["exp", "sub", "typ"]);

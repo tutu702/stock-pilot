@@ -56,6 +56,14 @@ bcrypt = "0.16"
 rand = "0.8"
 base64 = "0.22"
 
+# Encryption (AES-256-GCM for API keys, SPEC §7.3 + tech-design §8.2)
+aes-gcm = "0.10"
+hex = "0.4"
+
+# HTTP client — used by Issue #5 /settings/ai/test for the 1-token LLM ping.
+# The full LLM adapter lives in Issue #11.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
 # Cache / Rate limit
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
 
@@ -64,7 +72,6 @@ async-trait = "0.1"
 futures = "0.3"
 
 [dev-dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio-test = "0.4"
 tower-test = "0.4"
 

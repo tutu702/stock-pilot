@@ -93,7 +93,7 @@ pub fn user_from(req: &Request) -> Result<&UserContext, AppError> {
 }
 
 /// Helper to mint a JWT for tests / Issue #3 (register/login).
-pub fn mint_token(
+pub fn parse_token(
     secret: &str,
     user_id: &str,
     ttl: std::time::Duration,
@@ -159,7 +159,7 @@ mod tests {
     async fn rejects_bad_signature() {
         let state = AppState::dummy();
         // Mismatched secret.
-        let bad = mint_token(
+        let bad = parse_token(
             "this-is-a-different-secret-and-shall-be-long-enough",
             "user-123",
             std::time::Duration::from_secs(60),
@@ -186,7 +186,7 @@ mod tests {
     async fn accepts_valid_access_token_and_attaches_user_context() {
         let state = AppState::dummy();
         let user_id = "11111111-1111-1111-1111-111111111111";
-        let token = mint_token(
+        let token = parse_token(
             &state.config.jwt_secret,
             user_id,
             std::time::Duration::from_secs(60),
@@ -212,7 +212,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_refresh_token_used_as_access() {
         let state = AppState::dummy();
-        let token = mint_token(
+        let token = parse_token(
             &state.config.jwt_secret,
             "user-x",
             std::time::Duration::from_secs(60),

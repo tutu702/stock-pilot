@@ -248,6 +248,8 @@ CREATE TABLE settings (
     language                varchar(8)    NOT NULL DEFAULT 'zh-CN',
     refresh_interval        int           NOT NULL DEFAULT 3
         CHECK (refresh_interval BETWEEN 1 AND 60),
+    -- Issue #5: per-user default group for new watchlist inserts.
+    default_watchlist_group varchar(64),
     -- AES-256-GCM encrypted API key material
     ai_provider             varchar(32),
     ai_api_key_cipher       bytea,

@@ -5,6 +5,7 @@
 
 pub mod adapters;
 pub mod config;
+pub mod crypto;
 pub mod error;
 pub mod jobs;
 pub mod middleware;
@@ -25,7 +26,7 @@ use tower_http::trace::TraceLayer;
 
 pub use config::AppConfig;
 pub use error::{AppError, AppResult};
-pub use middleware::auth::{mint_token, UserContext};
+pub use middleware::auth::{parse_token, UserContext};
 pub use state::AppState;
 
 /// Construct the top-level Axum router.
@@ -121,7 +122,7 @@ mod tests {
     async fn me_endpoint_returns_user_id_for_valid_token() {
         let state = AppState::dummy();
         let user_id = "11111111-2222-3333-4444-555555555555";
-        let token = mint_token(
+        let token = parse_token(
             &state.config.jwt_secret,
             user_id,
             std::time::Duration::from_secs(60),

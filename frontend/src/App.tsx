@@ -15,7 +15,9 @@ import { Route, Routes } from 'react-router-dom';
 
 import AppShell from './components/AppShell';
 import ResolutionGate from './components/ResolutionGate';
+import { ToastProvider } from './components/Toast';
 import { AnonymousOnly, ProtectedRoute } from './auth/guards';
+import ForgotPasswordPage from './pages/ForgotPassword';
 import HealthProbePage from './pages/HealthProbe';
 import HomePage from './pages/Home';
 import LoginPage from './pages/Login';
@@ -47,52 +49,55 @@ function Placeholder({ name }: { name: string }) {
 
 export default function App() {
   return (
-    <ResolutionGate>
-      <Routes>
-        {/* Auth pages — no shell, no guard. */}
-        <Route
-          path="/login"
-          element={
-            <AnonymousOnly>
-              <LoginPage />
-            </AnonymousOnly>
-          }
-        />
-        <Route
-          path="/register"
-          element={
-            <AnonymousOnly>
-              <RegisterPage />
-            </AnonymousOnly>
-          }
-        />
+    <ToastProvider>
+      <ResolutionGate>
+        <Routes>
+          {/* Auth pages — no shell, no guard. */}
+          <Route
+            path="/login"
+            element={
+              <AnonymousOnly>
+                <LoginPage />
+              </AnonymousOnly>
+            }
+          />
+          <Route
+            path="/register"
+            element={
+              <AnonymousOnly>
+                <RegisterPage />
+              </AnonymousOnly>
+            }
+          />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
-        {/* Standalone error pages. */}
-        <Route path="/401" element={<UnauthorizedPage />} />
-        <Route path="/403" element={<ForbiddenPage />} />
-        <Route path="/500" element={<ServerErrorPage />} />
+          {/* Standalone error pages. */}
+          <Route path="/401" element={<UnauthorizedPage />} />
+          <Route path="/403" element={<ForbiddenPage />} />
+          <Route path="/500" element={<ServerErrorPage />} />
 
-        {/* Authenticated surface — AppShell layout with the side nav. */}
-        <Route
-          element={
-            <ProtectedRoute>
-              <AppShell />
-            </ProtectedRoute>
-          }
-        >
-          <Route index element={<HomePage />} />
-          <Route path="/market" element={<Placeholder name="行情" />} />
-          <Route path="/watchlist" element={<Placeholder name="自选" />} />
-          <Route path="/strategies" element={<Placeholder name="策略" />} />
-          <Route path="/backtest" element={<Placeholder name="回测" />} />
-          <Route path="/settings" element={<Placeholder name="设置" />} />
-          {/* Tiny sanity-check route, used by Issue #26 smoke tests. */}
-          <Route path="/health" element={<HealthProbePage />} />
-        </Route>
+          {/* Authenticated surface — AppShell layout with the side nav. */}
+          <Route
+            element={
+              <ProtectedRoute>
+                <AppShell />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<HomePage />} />
+            <Route path="/market" element={<Placeholder name="行情" />} />
+            <Route path="/watchlist" element={<Placeholder name="自选" />} />
+            <Route path="/strategies" element={<Placeholder name="策略" />} />
+            <Route path="/backtest" element={<Placeholder name="回测" />} />
+            <Route path="/settings" element={<Placeholder name="设置" />} />
+            {/* Tiny sanity-check route, used by Issue #26 smoke tests. */}
+            <Route path="/health" element={<HealthProbePage />} />
+          </Route>
 
-        {/* 404 — must be last. */}
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
-    </ResolutionGate>
+          {/* 404 — must be last. */}
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </ResolutionGate>
+    </ToastProvider>
   );
 }

@@ -1,0 +1,87 @@
+/**
+ * Toast notifications — Issue #20 error UX.
+ *
+ * Three surface variants:
+ *   - error  — 4xx / 5xx backend errors (SPEC §4.1 codes)
+ *   - info   — neutral confirmations ("验证码已发送")
+ *   - success — flow completion ("登录成功")
+ *
+ * Implementation note: a single global store + EventTarget so any
+ * component can publish toasts without prop-drilling. Auto-dismisses
+ * after `duration` (default 4s); hover pauses the timer.
+ */
+
+.toastRegion {
+  position: fixed;
+  top: var(--space-4);
+  right: var(--space-4);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 360px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  color: var(--body-text);
+  font-size: var(--font-size-sm);
+  animation: slide-in var(--motion-base) var(--ease-standard);
+}
+
+.toastError {
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-bg);
+}
+
+.toastInfo {
+  border-left-color: var(--color-info);
+  background: var(--color-info-bg);
+}
+
+.toastSuccess {
+  border-left-color: var(--color-success);
+  background: var(--color-down-bg);
+}
+
+.title {
+  font-weight: var(--font-weight-semibold);
+  margin: 0 0 var(--space-1);
+}
+
+.body {
+  margin: 0;
+  color: var(--body-text-muted);
+}
+
+.dismiss {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  padding: 0 var(--space-1);
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}

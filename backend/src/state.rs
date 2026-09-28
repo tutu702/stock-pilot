@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use redis::aio::ConnectionManager;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
@@ -18,9 +19,13 @@ pub struct AppState {
 pub struct AppStateInner {
     pub config: AppConfig,
     pub db: PgPool,
-    // Redis pool / clients added by Issue #2.
-    #[allow(dead_code)]
-    pub redis_pending: (),
+    /// Redis connection manager used by the rate-limit middleware and the
+    /// auth refresh-token blacklist (Issue #3). ConnectionManager is
+    /// cheap to clone and auto-reconnects on failure.
+    ///
+    /// `None` in tests (`AppState::dummy`) so the rate-limit middleware
+    /// can skip cleanly without needing a live Redis instance.
+    pub redis: Option<ConnectionManager>,
 }
 
 impl AppState {
@@ -36,25 +41,30 @@ impl AppState {
             sqlx::migrate!("./migrations").run(&db).await?;
         }
 
+        // Redis. ConnectionManager wraps a single multiplexed connection
+        // and is `Clone`. Errors here fail fast — the service refuses to
+        // boot without its hard dependency on Redis.
+        let redis_client = redis::Client::open(config.redis_url.clone())?;
+        let redis = ConnectionManager::new(redis_client).await?;
+
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
                 db,
-                redis_pending: (),
+                redis: Some(redis),
             }),
         })
     }
 
-    /// Stub used by integration tests that don't need a real DB.
-    /// The scaffold doesn't depend on this — Issue #3 will replace it
-    /// with a TestServer-backed state that uses `sqlx::test`.
+    /// Stub used by integration tests that don't need a real DB / Redis.
+    /// `redis` is `None` so the rate-limit middleware safely short-circuits.
     #[allow(dead_code)]
     pub fn dummy() -> Self {
         Self {
             inner: Arc::new(AppStateInner {
                 config: AppConfig::dummy(),
                 db: dummy_pool(),
-                redis_pending: (),
+                redis: None,
             }),
         }
     }
@@ -93,8 +103,8 @@ impl AppConfig {
 
 #[allow(dead_code)]
 fn dummy_pool() -> PgPool {
-    // sqlx PgPool::connect_lazy never actually opens a TCP connection, so this
-    // is safe in unit tests without a running Postgres. The runtime assertion
-    // happens only when an endpoint is invoked.
     PgPool::connect_lazy("postgres://test@127.0.0.1:0/test").expect("lazy pool")
 }
+
+#[allow(dead_code)]
+fn dummy_redis() {}

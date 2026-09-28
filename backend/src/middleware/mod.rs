@@ -1,18 +1,16 @@
-//! Middleware layers.
+//! Middleware module — sub-module-by-concern.
 //!
-//! Issue #2 adds: trace (correlation-id propagation), cors, JWT auth,
-//! rate-limit (Redis sliding window).
+//! - [`trace_id`]      — `x-request-id` propagation (Issue #2)
+//! - [`cors`]          — CORS layer with the allow-list from `AppConfig`
+//! - [`auth`]          — JWT bearer extraction + `UserContext` (Issue #2)
+//! - [`rate_limit`]    — Redis sliding-window per SPEC §7.4 (Issue #2)
+//! - [`scrub`]         — log masking helper used by the subscriber layer
+//!
+//! Everything lives behind the same `pub use` re-exports so the top-level
+//! router only deals with named middleware functions.
 
-// Placeholders for Issue #2. Empty sub-modules let `routes::api_v1` resolve
-// the parent module without needing every concrete middleware on day one.
-pub mod trace {
-    pub fn layer<S>() -> tower::ServiceBuilder<tower::layer::util::Identity> {
-        tower::ServiceBuilder::new()
-    }
-}
-
-pub mod rate_limit {
-    pub fn layer<S>() -> tower::ServiceBuilder<tower::layer::util::Identity> {
-        tower::ServiceBuilder::new()
-    }
-}
+pub mod auth;
+pub mod cors;
+pub mod rate_limit;
+pub mod scrub;
+pub mod trace_id;

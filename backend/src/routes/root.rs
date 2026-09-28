@@ -3,7 +3,9 @@
 use axum::{routing::get, Json, Router};
 use serde_json::json;
 
-pub fn router() -> Router {
+use crate::state::AppState;
+
+pub fn router(_state: AppState) -> Router {
     Router::new().route(
         "/",
         get(|| async {

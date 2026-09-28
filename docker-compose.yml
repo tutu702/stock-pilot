@@ -1,0 +1,123 @@
+# Stock Pilot — dev orchestration.
+#
+# `make dev` brings up: postgres + redis + backend + frontend + nginx.
+# In production nginx becomes the only public service; this file is dev-only.
+#
+# Volumes:
+#   - postgres_data:  persisted DB (drop via `make dev-reset`)
+#   - redis_data:     persisted cache
+#
+# Networks:
+#   - stock_pilot_net: bridge, internal-only (nginx has both internal + external access).
+
+name: stock-pilot
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stock-pilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stock_pilot
+      POSTGRES_PASSWORD: stock_pilot
+      POSTGRES_DB: stock_pilot
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stock_pilot -d stock_pilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - stock_pilot_net
+    ports:
+      - "127.0.0.1:5432:5432"   # exposed to host for local DB clients
+
+  redis:
+    image: redis:7-alpine
+    container_name: stock-pilot-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1000", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "PING"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - stock_pilot_net
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: stock-pilot
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8080
+      DATABASE_URL: postgres://stock_pilot:stock_pilot@postgres:5432/stock_pilot
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-please-rotate-in-production-min-32-bytes}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      CORS_ALLOWED_ORIGINS: http://localhost:5173,http://localhost
+      RUST_LOG: stock_pilot_backend=debug,tower_http=info
+      FEATURE_AI: "true"
+      FEATURE_BACKTEST: "true"
+    networks:
+      - stock_pilot_net
+    # NOT exposed publicly; nginx is the only public path.
+    expose:
+      - "8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_PREFIX: /api/v1
+    container_name: stock-pilot-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      - stock_pilot_net
+    expose:
+      - "80"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: stock-pilot-nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+    networks:
+      - stock_pilot_net
+
+volumes:
+  postgres_data:
+    name: stock-pilot-postgres-data
+  redis_data:
+    name: stock-pilot-redis-data
+
+networks:
+  stock_pilot_net:
+    name: stock-pilot-net
+    driver: bridge

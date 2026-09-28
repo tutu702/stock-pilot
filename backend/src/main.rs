@@ -1,0 +1,58 @@
+//! Stock Pilot backend entry point.
+//!
+//! Wires up tracing, config, the Axum router, and starts the server.
+//! The library (`lib.rs`) owns the actual `build_router()` / `AppState` so
+//! integration tests can boot the app in-process.
+
+use std::net::SocketAddr;
+
+use anyhow::Context;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+
+use stock_pilot::{build_router, state::AppState, AppConfig};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // 1. Tracing — JSON in prod, pretty in dev.
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("stock_pilot=info,tower_http=info"));
+
+    if std::env::var("APP_ENV").as_deref() == Ok("production") {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer().json().flatten_event(true))
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer().with_target(true).pretty())
+            .init();
+    }
+
+    // 2. Config from env + .env (dev only).
+    let _ = dotenvy::dotenv();
+    let cfg = AppConfig::from_env().context("failed to load config")?;
+    tracing::info!(host = %cfg.host, port = cfg.port, "starting Stock Pilot backend");
+
+    // 3. Shared state.
+    let state = AppState::new(cfg.clone()).await?;
+
+    // 4. Router.
+    let app = build_router(state);
+
+    // 5. Bind + serve. auto-restart on TLS cert rotation is the responsibility
+    //    of the upstream reverse proxy (nginx) in production.
+    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
+        .parse()
+        .context("invalid host:port binding")?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind to {addr}"))?;
+
+    tracing::info!(%addr, "listening");
+    axum::serve(listener, app.into_make_service())
+        .await
+        .context("server crashed")?;
+
+    Ok(())
+}

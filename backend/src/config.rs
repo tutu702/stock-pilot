@@ -1,0 +1,154 @@
+//! Environment-driven configuration.
+//!
+//! Loaded once at startup from process env (dev: also `.env`). Subsequent
+//! issues read additional config from here — e.g. AI model defaults,
+//! backtest engine limits, rate-limit windows.
+
+use std::env;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppConfig {
+    pub host: String,
+    pub port: u16,
+
+    pub database_url: String,
+    pub database_max_connections: u32,
+
+    pub redis_url: String,
+
+    pub jwt_secret: String,
+    pub jwt_access_ttl: Duration,
+    pub jwt_refresh_ttl: Duration,
+
+    /// 32-byte hex-encoded master key for AES-256-GCM encryption of
+    /// user-supplied API keys (settings.ai_config).
+    pub encryption_key_hex: String,
+
+    pub cors_allowed_origins: Vec<String>,
+
+    pub tickflow_base_url: Option<String>,
+    pub tickflow_api_key: Option<String>,
+
+    pub feature_ai: bool,
+    pub feature_backtest: bool,
+
+    pub env: String,
+}
+
+impl AppConfig {
+    /// Load from env, validate, return a frozen view of the configuration.
+    pub fn from_env() -> Result<Self> {
+        fn s(key: &str) -> Result<String> {
+            env::var(key).with_context(|| format!("missing env var: {key}"))
+        }
+        fn s_opt(key: &str) -> Result<Option<String>> {
+            match env::var(key) {
+                Ok(v) if !v.trim().is_empty() => Ok(Some(v)),
+                _ => Ok(None),
+            }
+        }
+        fn b(key: &str, default: bool) -> Result<bool> {
+            match env::var(key) {
+                Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => Ok(true),
+                    "0" | "false" | "no" | "off" | "" => Ok(false),
+                    other => Err(anyhow!("env {key}: invalid bool {other:?}")),
+                },
+                Err(_) => Ok(default),
+            }
+        }
+
+        let host = s("APP_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+        let port = s("APP_PORT")?
+            .trim()
+            .parse::<u16>()
+            .context("APP_PORT must be u16")?;
+        let database_url = s("DATABASE_URL")?;
+        let database_max_connections = s("DATABASE_MAX_CONNECTIONS")
+            .unwrap_or_else(|_| "20".into())
+            .parse()
+            .context("DATABASE_MAX_CONNECTIONS must be u32")?;
+        let redis_url = s("REDIS_URL")?;
+        let jwt_secret = s("JWT_SECRET")?;
+        if jwt_secret.len() < 32 {
+            anyhow::bail!("JWT_SECRET must be ≥ 32 chars");
+        }
+        let jwt_access_ttl = Duration::from_secs(
+            s("JWT_ACCESS_TTL_SECONDS")
+                .unwrap_or_else(|_| "900".into())
+                .parse()
+                .context("JWT_ACCESS_TTL_SECONDS must be u64")?,
+        );
+        let jwt_refresh_ttl = Duration::from_secs(
+            s("JWT_REFRESH_TTL_SECONDS")
+                .unwrap_or_else(|_| "604800".into())
+                .parse()
+                .context("JWT_REFRESH_TTL_SECONDS must be u64")?,
+        );
+        let encryption_key_hex = s("ENCRYPTION_KEY")?;
+        if encryption_key_hex.len() != 64 {
+            anyhow::bail!("ENCRYPTION_KEY must be 32-byte hex (64 chars)");
+        }
+        let cors_allowed_origins = s("CORS_ALLOWED_ORIGINS")
+            .unwrap_or_else(|_| "http://localhost:5173".into())
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let tickflow_base_url = s_opt("TICKFLOW_BASE_URL")?;
+        let tickflow_api_key = s_opt("TICKFLOW_API_KEY")?;
+        let feature_ai = b("FEATURE_AI", true)?;
+        let feature_backtest = b("FEATURE_BACKTEST", true)?;
+        let env = s("APP_ENV").unwrap_or_else(|_| "development".into());
+
+        Ok(Self {
+            host,
+            port,
+            database_url,
+            database_max_connections,
+            redis_url,
+            jwt_secret,
+            jwt_access_ttl,
+            jwt_refresh_ttl,
+            encryption_key_hex,
+            cors_allowed_origins,
+            tickflow_base_url,
+            tickflow_api_key,
+            feature_ai,
+            feature_backtest,
+            env,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_short_jwt_secret() {
+        std::env::set_var("APP_PORT", "8080");
+        std::env::set_var("DATABASE_URL", "postgres://x");
+        std::env::set_var("REDIS_URL", "redis://x");
+        std::env::set_var("JWT_SECRET", "short");
+        std::env::set_var(
+            "ENCRYPTION_KEY",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        );
+        assert!(AppConfig::from_env().is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_encryption_key() {
+        std::env::set_var("APP_PORT", "8080");
+        std::env::set_var("DATABASE_URL", "postgres://x");
+        std::env::set_var("REDIS_URL", "redis://x");
+        std::env::set_var("JWT_SECRET", "this-is-long-enough-to-pass-32chars");
+        std::env::set_var("ENCRYPTION_KEY", "tooshort");
+        assert!(AppConfig::from_env().is_err());
+    }
+}

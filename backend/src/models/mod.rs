@@ -1,0 +1,4 @@
+//! Shared DTOs and domain types.
+//!
+//! Concrete types (`User`, `Stock`, `WatchlistItem`, ...) are added in
+//! subsequent issues alongside the corresponding repositories.

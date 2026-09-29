@@ -357,8 +357,8 @@ mod tests {
         crate::models::market::MarketStatus {
             is_trading: true,
             session: MarketSession::Morning,
-            server_time: crate::adapters::tickflow::now_cst(),
-            last_data_update: crate::adapters::tickflow::now_cst(),
+            server_time: crate::adapters::tickflow::current_cst(),
+            last_data_update: crate::adapters::tickflow::current_cst(),
             data_source: "tickflow".into(),
             delay_seconds: 3,
         }
@@ -368,8 +368,8 @@ mod tests {
         crate::models::market::MarketStatus {
             is_trading: false,
             session: MarketSession::Closed,
-            server_time: crate::adapters::tickflow::now_cst(),
-            last_data_update: crate::adapters::tickflow::now_cst(),
+            server_time: crate::adapters::tickflow::current_cst(),
+            last_data_update: crate::adapters::tickflow::current_cst(),
             data_source: "tickflow".into(),
             delay_seconds: 3,
         }

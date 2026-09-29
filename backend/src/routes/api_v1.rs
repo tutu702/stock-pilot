@@ -16,7 +16,10 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::auth as auth_routes;
+use super::market as market_routes;
 use super::settings as settings_routes;
+use super::stocks as stock_routes;
+use super::ws as ws_routes;
 use crate::middleware;
 use crate::middleware::auth::UserContext;
 use crate::state::AppState;
@@ -35,14 +38,20 @@ use crate::state::AppState;
 pub fn router(state: AppState) -> Router<AppState> {
     let auth_router: Router<AppState> = auth_routes::router(state.clone());
     let settings_router: Router<AppState> = settings_routes::router(state.clone());
+    let stock_router: Router<AppState> = stock_routes::router(state.clone());
+    let market_router: Router<AppState> = market_routes::router(state.clone());
+    let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
         .route("/health", get(health))
-        .nest("/auth", auth_router);
+        .nest("/auth", auth_router)
+        .merge(ws_router);
 
     let protected = Router::new()
         .route("/me", get(me))
         .nest("/settings", settings_router)
+        .nest("/stocks", stock_router)
+        .nest("/market", market_router)
         .route_layer(from_fn_with_state(
             state.clone(),
             middleware::rate_limit::middleware,

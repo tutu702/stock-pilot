@@ -6,4 +6,5 @@
 
 pub mod auth;
 pub mod settings;
+pub mod stocks;
 pub mod verify_code;

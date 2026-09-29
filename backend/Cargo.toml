@@ -14,8 +14,8 @@ name = "stock-pilot"
 path = "src/main.rs"
 
 [dependencies]
-# Async runtime + web
-axum = { version = "0.7", features = ["macros"] }
+# Async runtime + web — `ws` for the market WebSocket gateway (Issue #7).
+axum = { version = "0.7", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.5", features = ["cors", "trace", "request-id", "util", "set-header"] }
@@ -73,12 +73,11 @@ dashmap = "6"
 # Async traits
 async-trait = "0.1"
 futures = "0.3"
+tickflow = "0.3.0"
 
 [dev-dependencies]
 tokio-test = "0.4"
 tower-test = "0.4"
-# Wiremock-style HTTP fake for the TickFlow adapter tests (Issue #6 AC).
-wiremock = "0.6"
 
 [profile.dev]
 opt-level = 0

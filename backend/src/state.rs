@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use crate::adapters::tickflow::{MarketSource, TickflowClient};
 use crate::config::AppConfig;
 use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
+use crate::services::stocks::{load_profiles, StockProfile};
 
 /// Single bootstrap SQL — embedded at compile time so the runtime image
 /// does not need to carry a migrations directory. See `backend/init_db.sql`
@@ -41,6 +42,12 @@ pub struct AppStateInner {
     pub quotes: QuoteCache,
     /// Shared health flag toggled by the sampler (Issue #6 AC).
     pub market_health: Arc<AtomicMarketHealth>,
+    /// Startup-loaded stock profile cache (Issue #8, SPEC §8.2).
+    pub profiles: Arc<dashmap::DashMap<String, StockProfile>>,
+    /// Broadcast bus for live market events (Issue #7 WS gateway).
+    pub market_bus: crate::routes::ws::MarketBroadcaster,
+    /// Per-user active connection registry for the WS gateway (Issue #7).
+    pub ws_active: Arc<crate::routes::ws::ActiveConnections>,
 }
 
 impl AppState {
@@ -74,6 +81,12 @@ impl AppState {
         };
         let market: Arc<dyn MarketSource> = Arc::new(market_client);
 
+        // Load `stock_basic` rows once at startup so /stocks/search and the
+        // profile lookup in /stocks/:code never hit Postgres. SPEC §8.2.
+        let profiles = load_profiles(&db)
+            .await
+            .map_err(|e| anyhow::anyhow!("load_profiles: {e}"))?;
+
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
@@ -82,6 +95,9 @@ impl AppState {
                 market,
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
+                profiles,
+                market_bus: crate::routes::ws::MarketBroadcaster::new(),
+                ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
             }),
         })
     }
@@ -98,6 +114,9 @@ impl AppState {
                 market: Arc::new(TickflowClient::disabled()),
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
+                profiles: Arc::new(dashmap::DashMap::new()),
+                market_bus: crate::routes::ws::MarketBroadcaster::new(),
+                ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
             }),
         }
     }

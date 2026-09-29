@@ -6,4 +6,6 @@
 
 pub mod tickflow;
 
-pub use tickflow::{now_cst, shared as shared_market_source, MarketSource, TickflowClient};
+pub use tickflow::{
+    current_cst, shared as shared_market_source, MarketSource, TickflowClient,
+};

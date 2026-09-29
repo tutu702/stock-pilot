@@ -1,0 +1,25 @@
+.wrapper {
+  position: relative;
+  width: 100%;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2);
+}
+
+.wrapper canvas {
+  display: block;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.legend {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-3);
+  display: flex;
+  gap: var(--space-3);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  pointer-events: none;
+}

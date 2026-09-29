@@ -21,7 +21,10 @@ import ForgotPasswordPage from './pages/ForgotPassword';
 import HealthProbePage from './pages/HealthProbe';
 import HomePage from './pages/Home';
 import LoginPage from './pages/Login';
+import MarketPage from './pages/Market';
 import RegisterPage from './pages/Register';
+import StockPage from './pages/Stock';
+import WatchlistPage from './pages/Watchlist';
 import {
   ForbiddenPage,
   NotFoundPage,
@@ -85,8 +88,9 @@ export default function App() {
             }
           >
             <Route index element={<HomePage />} />
-            <Route path="/market" element={<Placeholder name="行情" />} />
-            <Route path="/watchlist" element={<Placeholder name="自选" />} />
+            <Route path="/market" element={<MarketPage />} />
+            <Route path="/watchlist" element={<WatchlistPage />} />
+            <Route path="/stocks/:code" element={<StockPage />} />
             <Route path="/strategies" element={<Placeholder name="策略" />} />
             <Route path="/backtest" element={<Placeholder name="回测" />} />
             <Route path="/settings" element={<Placeholder name="设置" />} />

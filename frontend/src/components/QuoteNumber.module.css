@@ -1,0 +1,19 @@
+.up {
+  color: var(--up);
+  font-variant-numeric: tabular-nums;
+}
+
+.down {
+  color: var(--down);
+  font-variant-numeric: tabular-nums;
+}
+
+.flat {
+  color: var(--body-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.neutral {
+  color: var(--body-text);
+  font-variant-numeric: tabular-nums;
+}

@@ -9,7 +9,12 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-use stock_pilot::{build_router, state::AppState, AppConfig};
+use stock_pilot::{
+    build_router,
+    jobs::run_market_sampler,
+    state::AppState,
+    AppConfig,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -37,10 +42,23 @@ async fn main() -> anyhow::Result<()> {
     // 3. Shared state.
     let state = AppState::new(cfg.clone()).await?;
 
-    // 4. Router.
+    // 4. Spawn the market data sampler (Issue #6, SPEC §5.7). It runs
+    //    forever, owns its own task, and never panics upstream. The cache
+    //    and health handle live on `AppState` so routes can read them.
+    {
+        let market = state.market.clone();
+        let cache = state.quotes.clone();
+        let health = state.market_health.clone();
+        let redis = state.redis.clone();
+        tokio::spawn(async move {
+            run_market_sampler(market, cache, health, redis).await;
+        });
+    }
+
+    // 5. Router.
     let app = build_router(state);
 
-    // 5. Bind + serve. auto-restart on TLS cert rotation is the responsibility
+    // 6. Bind + serve. auto-restart on TLS cert rotation is the responsibility
     //    of the upstream reverse proxy (nginx) in production.
     let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
         .parse()

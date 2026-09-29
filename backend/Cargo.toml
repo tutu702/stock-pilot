@@ -60,12 +60,15 @@ base64 = "0.22"
 aes-gcm = "0.10"
 hex = "0.4"
 
-# HTTP client — used by Issue #5 /settings/ai/test for the 1-token LLM ping.
-# The full LLM adapter lives in Issue #11.
+# HTTP client — used by Issue #5 /settings/ai/test for the 1-token LLM ping
+# and the Issue #6 TickFlow adapter. The full LLM adapter lives in Issue #11.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Cache / Rate limit
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
+
+# Concurrent map for the in-memory quote cache (Issue #6, SPEC §5.7).
+dashmap = "6"
 
 # Async traits
 async-trait = "0.1"
@@ -74,6 +77,8 @@ futures = "0.3"
 [dev-dependencies]
 tokio-test = "0.4"
 tower-test = "0.4"
+# Wiremock-style HTTP fake for the TickFlow adapter tests (Issue #6 AC).
+wiremock = "0.6"
 
 [profile.dev]
 opt-level = 0

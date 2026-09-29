@@ -2,3 +2,7 @@
 //!
 //! Concrete types (`User`, `Stock`, `WatchlistItem`, ...) are added in
 //! subsequent issues alongside the corresponding repositories.
+
+pub mod market;
+
+pub use market::*;

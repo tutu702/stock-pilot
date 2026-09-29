@@ -9,7 +9,9 @@ use redis::aio::ConnectionManager;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
+use crate::adapters::tickflow::{MarketSource, TickflowClient};
 use crate::config::AppConfig;
+use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
 
 /// Single bootstrap SQL — embedded at compile time so the runtime image
 /// does not need to carry a migrations directory. See `backend/init_db.sql`
@@ -31,6 +33,14 @@ pub struct AppStateInner {
     /// `None` in tests (`AppState::dummy`) so the rate-limit middleware
     /// can skip cleanly without needing a live Redis instance.
     pub redis: Option<ConnectionManager>,
+    /// Market data provider behind a trait so a fallback adapter can replace
+    /// TickFlow without touching call-sites (Issue #6 AC).
+    pub market: Arc<dyn MarketSource>,
+    /// Authoritative in-memory quote cache populated by the market sampler
+    /// job (Issue #6, SPEC §5.7).
+    pub quotes: QuoteCache,
+    /// Shared health flag toggled by the sampler (Issue #6 AC).
+    pub market_health: Arc<AtomicMarketHealth>,
 }
 
 impl AppState {
@@ -54,11 +64,24 @@ impl AppState {
         let redis_client = redis::Client::open(config.redis_url.clone())?;
         let redis = ConnectionManager::new(redis_client).await?;
 
+        // Market data source. `TICKFLOW_BASE_URL` unset → use a disabled
+        // client (every call → 502). Real deployments set both vars in
+        // `.env` (see `backend/.env.example`).
+        let market_client = match config.tickflow_base_url.as_deref() {
+            Some(url) if !url.is_empty() => TickflowClient::new(url, config.tickflow_api_key.clone())
+                .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?,
+            _ => TickflowClient::disabled(),
+        };
+        let market: Arc<dyn MarketSource> = Arc::new(market_client);
+
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
                 db,
                 redis: Some(redis),
+                market,
+                quotes: crate::jobs::market_sampler::new_quote_cache(),
+                market_health: Arc::new(AtomicMarketHealth::new()),
             }),
         })
     }
@@ -72,6 +95,9 @@ impl AppState {
                 config: AppConfig::dummy(),
                 db: dummy_pool(),
                 redis: None,
+                market: Arc::new(TickflowClient::disabled()),
+                quotes: crate::jobs::market_sampler::new_quote_cache(),
+                market_health: Arc::new(AtomicMarketHealth::new()),
             }),
         }
     }

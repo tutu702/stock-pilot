@@ -4,3 +4,9 @@
 //! - `backtest_worker` — long-running task runner (Issue #16)
 //! - `news_ingest`    — daily news scrape (Issue #17)
 //! - `cleanup`        — expired task / message cleanup
+
+pub mod market_sampler;
+
+pub use market_sampler::{
+    new_quote_cache, run as run_market_sampler, AtomicMarketHealth, QuoteCache,
+};

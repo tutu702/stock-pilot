@@ -24,6 +24,8 @@ import LoginPage from './pages/Login';
 import MarketPage from './pages/Market';
 import RegisterPage from './pages/Register';
 import StockPage from './pages/Stock';
+import StrategiesPage from './pages/Strategies';
+import StrategyDetailPage from './pages/StrategyDetail';
 import WatchlistPage from './pages/Watchlist';
 import {
   ForbiddenPage,
@@ -91,7 +93,9 @@ export default function App() {
             <Route path="/market" element={<MarketPage />} />
             <Route path="/watchlist" element={<WatchlistPage />} />
             <Route path="/stocks/:code" element={<StockPage />} />
-            <Route path="/strategies" element={<Placeholder name="策略" />} />
+            <Route path="/strategies" element={<StrategiesPage />} />
+            <Route path="/strategies/new" element={<StrategyDetailPage />} />
+            <Route path="/strategies/:id" element={<StrategyDetailPage />} />
             <Route path="/backtest" element={<Placeholder name="回测" />} />
             <Route path="/settings" element={<Placeholder name="设置" />} />
             {/* Tiny sanity-check route, used by Issue #26 smoke tests. */}

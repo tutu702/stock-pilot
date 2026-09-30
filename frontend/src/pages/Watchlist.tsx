@@ -51,7 +51,9 @@ export default function WatchlistPage() {
   const list = useQuery({
     queryKey: ['watchlist'],
     queryFn: watchlistApi.list,
-    refetchInterval: 3000,
+    // 8s — list membership doesn't move that fast, and per-row live
+    // prices come from useQuote (Issue #21 AC) on a tighter cadence.
+    refetchInterval: 8000,
   });
   const groups = useQuery({
     queryKey: ['watchlist', 'groups'],

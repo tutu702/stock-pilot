@@ -31,6 +31,8 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** Tag for `lastResponse` — used by tests. */
   label?: string;
+  /** Query-string params appended to the path (Issue #22 conversations list). */
+  query?: Record<string, string | number | boolean>;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -46,7 +48,19 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     if (token) headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_PREFIX}${path}`, {
+  let url = `${API_PREFIX}${path}`;
+  if (opts.query) {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts.query)) {
+      // Drop empty values so `?before_ts=` doesn't reach the wire.
+      if (v === '' || v === null || v === undefined) continue;
+      qs.set(k, String(v));
+    }
+    const serialised = qs.toString();
+    if (serialised) url += (url.includes('?') ? '&' : '?') + serialised;
+  }
+
+  const response = await fetch(url, {
     method: opts.method ?? 'GET',
     headers,
     body,

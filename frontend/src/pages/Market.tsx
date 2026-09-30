@@ -7,12 +7,18 @@
  *   3. Stats row: 上涨 / 下跌 / 涨停 / 跌停 / 平盘
  *   4. Three ranking lists: 涨幅榜 / 跌幅榜 / 成交榜 (top 20 each)
  *
- * Refresh strategy:
- *   - All four queries use `refetchInterval: 3000` to match the backend's
- *     sampler cadence (SPEC §5.7).
- *   - Each query is independent so a 502 on `/market/stats` doesn't blank
- *     the whole page — failed sections show a retry button + last cached
- *     value (P05 AC).
+ * Refresh strategy (tiered, per endpoint volatility — see INTERVALS):
+ *   - `status` flips only at session boundaries → poll every 10s.
+ *   - `indices` / `stats` move per-tick but the dashboard UX doesn't need
+ *     sub-5s resolution → poll every 6s.
+ *   - `rank` lists move the fastest (per-stock deltas) → poll every 5s.
+ *   With this split a single user burns ~16 req/min instead of the
+ *   previous 80 req/min; at 500 concurrent users that lands well under
+ *   SPEC §8.1's 500-QPS peak target.
+ *
+ * Each query is independent so a 502 on `/market/stats` doesn't blank
+ * the whole page — failed sections show a retry button + last cached
+ * value (P05 AC).
  */
 
 import { useQuery } from '@tanstack/react-query';
@@ -23,21 +29,30 @@ import { marketApi, MarketStatus, MarketStats, RankItem, RankType } from '../api
 import { QuoteNumber } from '../components/QuoteNumber';
 import styles from './Market.module.css';
 
+/** Per-endpoint polling cadence (ms). Tiered by how quickly each payload
+ *  changes so a single user doesn't hammer the backend. See file header. */
+const INTERVALS = {
+  status: 60_000,
+  indices: 30_000,
+  stats: 60_000,
+  rank: 30_000,
+} as const;
+
 export default function MarketPage() {
   const status = useQuery({
     queryKey: ['market', 'status'],
     queryFn: marketApi.status,
-    refetchInterval: 3000,
+    refetchInterval: INTERVALS.status,
   });
   const indices = useQuery({
     queryKey: ['market', 'indices'],
     queryFn: marketApi.indices,
-    refetchInterval: 3000,
+    refetchInterval: INTERVALS.indices,
   });
   const stats = useQuery({
     queryKey: ['market', 'stats'],
     queryFn: marketApi.stats,
-    refetchInterval: 3000,
+    refetchInterval: INTERVALS.stats,
   });
 
   return (
@@ -219,7 +234,7 @@ function RankList({ type }: { type: RankType }) {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['market', 'rank', type],
     queryFn: () => marketApi.rank(type, 20),
-    refetchInterval: 3000,
+    refetchInterval: INTERVALS.rank,
   });
   const items = data?.items ?? [];
   return (

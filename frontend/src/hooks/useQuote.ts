@@ -58,7 +58,7 @@ interface UseQuoteOptions {
  *  `useQuery` so callers can spread `{ data, isLoading, error }`. */
 export function useQuote(code: string | null | undefined, options: UseQuoteOptions = {}) {
   const queryClient = useQueryClient();
-  const { pollMs = 3000 } = options;
+  const { pollMs = 5000 } = options;
   const liveRef = useRef<Quote | null>(null);
 
   const query = useQuery<QuoteEntry>({

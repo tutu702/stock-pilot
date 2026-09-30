@@ -1,14 +1,14 @@
 //! Watchlist HTTP routes — Issue #10 (SPEC §4.6).
 //!
-//! Endpoints:
-//!   GET    /watchlist                → WatchlistListResponse (cached 5s)
-//!   POST   /watchlist                → WatchlistItem (201)
-//!   PATCH  /watchlist/:id            → WatchlistItem
-//!   DELETE /watchlist/:id            → 204
-//!   POST   /watchlist/batch-delete   → BatchDeleteResponse
-//!   GET    /watchlist/groups         → Vec<WatchlistGroupRow>
-//!   POST   /watchlist/groups         → WatchlistGroupRow (201)
-//!   GET    /watchlist/export.csv     → text/csv (UTF-8 BOM)
+//! Endpoints (relative to the `/api/v1/watchlist` mount):
+//!   GET    /                        → WatchlistListResponse (cached 5s)
+//!   POST   /                        → WatchlistItem (201)
+//!   PATCH  /:id                     → WatchlistItem
+//!   DELETE /:id                     → 204
+//!   POST   /batch-delete            → BatchDeleteResponse
+//!   GET    /groups                  → Vec<WatchlistGroupRow>
+//!   POST   /groups                  → WatchlistGroupRow (201)
+//!   GET    /export.csv              → text/csv (UTF-8 BOM)
 //!
 //! All endpoints sit behind the JWT middleware (the route layer is
 //! mounted under `/watchlist` inside `routes::api_v1::protected`).
@@ -34,14 +34,11 @@ use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/watchlist", get(list_watchlist).post(add_watchlist))
-        .route(
-            "/watchlist/:id",
-            patch(patch_watchlist).delete(remove_watchlist),
-        )
-        .route("/watchlist/batch-delete", post(batch_delete))
-        .route("/watchlist/groups", get(list_groups).post(add_group))
-        .route("/watchlist/export.csv", get(export_csv))
+        .route("/", get(list_watchlist).post(add_watchlist))
+        .route("/:id", patch(patch_watchlist).delete(remove_watchlist))
+        .route("/batch-delete", post(batch_delete))
+        .route("/groups", get(list_groups).post(add_group))
+        .route("/export.csv", get(export_csv))
         .with_state(state)
 }
 
@@ -64,7 +61,7 @@ fn make_service(state: &AppState) -> WatchlistService<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// GET /watchlist
+// GET /api/v1/watchlist
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -88,7 +85,7 @@ async fn list_watchlist(
 }
 
 // ---------------------------------------------------------------------------
-// POST /watchlist
+// POST /api/v1/watchlist
 // ---------------------------------------------------------------------------
 
 async fn add_watchlist(
@@ -103,7 +100,7 @@ async fn add_watchlist(
 }
 
 // ---------------------------------------------------------------------------
-// PATCH /watchlist/:id
+// PATCH /api/v1/watchlist/:id
 // ---------------------------------------------------------------------------
 
 async fn patch_watchlist(
@@ -120,7 +117,7 @@ async fn patch_watchlist(
 }
 
 // ---------------------------------------------------------------------------
-// DELETE /watchlist/:id
+// DELETE /api/v1/watchlist/:id
 // ---------------------------------------------------------------------------
 
 async fn remove_watchlist(
@@ -136,7 +133,7 @@ async fn remove_watchlist(
 }
 
 // ---------------------------------------------------------------------------
-// POST /watchlist/batch-delete
+// POST /api/v1/watchlist/batch-delete
 // ---------------------------------------------------------------------------
 
 async fn batch_delete(
@@ -151,7 +148,7 @@ async fn batch_delete(
 }
 
 // ---------------------------------------------------------------------------
-// GET /watchlist/groups
+// GET /api/v1/watchlist/groups
 // ---------------------------------------------------------------------------
 
 async fn list_groups(
@@ -165,7 +162,7 @@ async fn list_groups(
 }
 
 // ---------------------------------------------------------------------------
-// POST /watchlist/groups
+// POST /api/v1/watchlist/groups
 // ---------------------------------------------------------------------------
 
 async fn add_group(
@@ -180,7 +177,7 @@ async fn add_group(
 }
 
 // ---------------------------------------------------------------------------
-// GET /watchlist/export.csv
+// GET /api/v1/watchlist/export.csv
 // ---------------------------------------------------------------------------
 
 async fn export_csv(

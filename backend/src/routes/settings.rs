@@ -2,7 +2,9 @@
 //! `POST /api/v1/settings/ai/test`, `POST /api/v1/settings/risk-ack`.
 //!
 //! Issue #5. All endpoints require a valid access token (auth middleware).
-//! Layout mirrors SPEC §4.10.
+//! Layout mirrors SPEC §4.10. The router is mounted at `/settings` inside
+//! `routes::api_v1::protected`, so the routes below are relative to that
+//! mount.
 
 use axum::{
     extract::State,
@@ -17,9 +19,9 @@ use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/settings", get(get_settings).patch(patch_settings))
-        .route("/settings/ai/test", post(test_ai))
-        .route("/settings/risk-ack", post(risk_ack))
+        .route("/", get(get_settings).patch(patch_settings))
+        .route("/ai/test", post(test_ai))
+        .route("/risk-ack", post(risk_ack))
         .with_state(state)
 }
 

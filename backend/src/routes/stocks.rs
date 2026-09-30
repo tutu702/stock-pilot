@@ -1,11 +1,14 @@
 //! Stock routes — Issue #8 + #9 (SPEC §4.5).
 //!
 //! All endpoints validate `:code` first (returns 400
-//! `validation.required` on a malformed ticker); `/stocks/:code` requires a
-//! valid JWT so the `is_watchlisted` flag can be scoped to the caller.
+//! `validation.required` on a malformed ticker); `/api/v1/stocks/:code`
+//! requires a valid JWT so the `is_watchlisted` flag can be scoped to the
+//! caller.
 //!
 //! The other endpoints (kline, intraday, fundamentals, search) are also
 //! protected — SPEC §7.1 lists stock data under "any logged-in user".
+//! The router is mounted at `/stocks` inside `routes::api_v1::protected`,
+//! so the routes below are relative to that mount.
 
 use axum::{
     extract::{Path, Query, State},
@@ -24,11 +27,11 @@ use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/stocks/:code", get(detail))
-        .route("/stocks/:code/kline", get(kline))
-        .route("/stocks/:code/intraday", get(intraday))
-        .route("/stocks/:code/fundamentals", get(fundamentals))
-        .route("/stocks/search", get(search))
+        .route("/:code", get(detail))
+        .route("/:code/kline", get(kline))
+        .route("/:code/intraday", get(intraday))
+        .route("/:code/fundamentals", get(fundamentals))
+        .route("/search", get(search))
         .with_state(state)
 }
 

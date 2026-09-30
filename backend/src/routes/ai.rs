@@ -1,14 +1,14 @@
 //! AI HTTP routes — Issue #12 (SPEC §4.9).
 //!
-//! Endpoints (all JWT-protected):
-//!   POST   /ai/conversations                     → Conversation (201)
-//!   GET    /ai/conversations?scene=&starred=     → { items: Conversation[] }
-//!   GET    /ai/conversations/:id                 → ConversationDetail
-//!   PATCH  /ai/conversations/:id                  → Conversation
-//!   DELETE /ai/conversations/:id                  → 204
-//!   GET    /ai/conversations/:id/messages?before_ts= → { items: Message[] }
-//!   POST   /ai/conversations/:id/stream           → text/event-stream
-//!   POST   /ai/conversations/:id/stream/stop      → 204
+//! Endpoints (all JWT-protected, relative to the `/api/v1/ai` mount):
+//!   POST   /conversations                       → Conversation (201)
+//!   GET    /conversations?scene=&starred=       → { items: Conversation[] }
+//!   GET    /conversations/:id                   → ConversationDetail
+//!   PATCH  /conversations/:id                   → Conversation
+//!   DELETE /conversations/:id                   → 204
+//!   GET    /conversations/:id/messages?before_ts= → { items: Message[] }
+//!   POST   /conversations/:id/stream            → text/event-stream
+//!   POST   /conversations/:id/stream/stop       → 204
 //!
 //! The SSE stream endpoint produces:
 //!   - `Content-Type: text/event-stream`
@@ -40,14 +40,14 @@ use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/ai/conversations", get(list_handler).post(create_handler))
+        .route("/conversations", get(list_handler).post(create_handler))
         .route(
-            "/ai/conversations/:id",
+            "/conversations/:id",
             get(get_handler).patch(patch_handler).delete(delete_handler),
         )
-        .route("/ai/conversations/:id/messages", get(list_messages_handler))
-        .route("/ai/conversations/:id/stream", post(stream_handler))
-        .route("/ai/conversations/:id/stream/stop", post(stop_handler))
+        .route("/conversations/:id/messages", get(list_messages_handler))
+        .route("/conversations/:id/stream", post(stream_handler))
+        .route("/conversations/:id/stream/stop", post(stop_handler))
         .with_state(state)
 }
 

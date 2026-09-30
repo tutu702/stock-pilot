@@ -8,7 +8,9 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 
+use crate::adapters::llm::{LlmProvider, OpenAiCompatProvider};
 use crate::adapters::tickflow::{MarketSource, TickflowClient};
 use crate::config::AppConfig;
 use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
@@ -51,6 +53,14 @@ pub struct AppStateInner {
     pub ws_active: Arc<crate::routes::ws::ActiveConnections>,
     /// K-line cache hit/miss counters (Issue #9, SPEC §8.2 observability).
     pub kline_metrics: Arc<CacheMetrics>,
+    /// LLM provider behind a trait (Issue #11 + Issue #12). Selected
+    /// from `LLM_PROVIDER` env var at boot.
+    pub llm: Arc<dyn LlmProvider>,
+    /// Active AI streams keyed by `(user_id, conversation_id)`. The
+    /// `/stream/stop` route looks up the entry and fires the
+    /// cancellation token; the streaming task reacts by aborting the
+    /// upstream HTTP call (Issue #12).
+    pub ai_streams: Arc<dashmap::DashMap<(uuid::Uuid, uuid::Uuid), CancellationToken>>,
 }
 
 impl AppState {
@@ -104,6 +114,8 @@ impl AppState {
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),
+                llm: crate::adapters::llm::provider_from_env(),
+                ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         })
     }
@@ -124,8 +136,21 @@ impl AppState {
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),
+                llm: Arc::new(OpenAiCompatProvider::new()),
+                ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         }
+    }
+
+    /// Test-only — install a mock LLM provider so e2e tests can
+    /// drive the streaming endpoint without a real upstream. The
+    /// function is `#[allow(dead_code)]` because production builds
+    /// never call it; integration tests in `tests/` do.
+    #[allow(dead_code)]
+    pub fn set_llm_for_testing(&mut self, provider: Arc<dyn LlmProvider>) {
+        Arc::get_mut(&mut self.inner)
+            .expect("AppState must be the sole owner to swap llm")
+            .llm = provider;
     }
 }
 

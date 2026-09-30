@@ -10,6 +10,7 @@
 use axum::{extract::State, middleware::from_fn_with_state, routing::get, Json, Router};
 use serde_json::{json, Value};
 
+use super::ai as ai_routes;
 use super::auth as auth_routes;
 use super::market as market_routes;
 use super::settings as settings_routes;
@@ -37,6 +38,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let stock_router: Router<AppState> = stock_routes::router(state.clone());
     let market_router: Router<AppState> = market_routes::router(state.clone());
     let watchlist_router: Router<AppState> = watchlist_routes::router(state.clone());
+    let ai_router: Router<AppState> = ai_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
@@ -50,6 +52,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/stocks", stock_router)
         .nest("/market", market_router)
         .nest("/watchlist", watchlist_router)
+        .nest("/ai", ai_router)
         .route_layer(from_fn_with_state(
             state.clone(),
             middleware::rate_limit::middleware,

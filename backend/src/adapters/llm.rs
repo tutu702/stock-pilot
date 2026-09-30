@@ -97,7 +97,7 @@ pub enum StreamEvent {
     Error(AppError),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallRef {
     pub id: String,
     pub name: String,

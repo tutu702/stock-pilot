@@ -17,6 +17,8 @@ path = "src/main.rs"
 # Async runtime + web — `ws` for the market WebSocket gateway (Issue #7).
 axum = { version = "0.7", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
 tower = "0.5"
 tower-http = { version = "0.5", features = ["cors", "trace", "request-id", "util", "set-header"] }
 
@@ -75,6 +77,7 @@ dashmap = "6"
 
 # Async traits
 async-trait = "0.1"
+async-stream = "0.3"
 futures = "0.3"
 tickflow = "0.3.0"
 

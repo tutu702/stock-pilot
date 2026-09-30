@@ -4,6 +4,7 @@
 //! [`auth`] for register/login/refresh/logout, [`market`] for snapshot
 //! reading, [`watchlist`], [`strategy`], [`backtest`], [`ai`], [`settings`].
 
+pub mod ai;
 pub mod auth;
 pub mod indicators;
 pub mod kline;

@@ -6,7 +6,9 @@
 //! - `market`      — `/api/v1/market/*` (Issue #7)
 //! - `ws`          — `/api/v1/ws/market` WebSocket gateway (Issue #7)
 //! - `watchlist`   — `/watchlist/*` (Issue #10)
+//! - `ai`          — `/ai/*` (Issue #12)
 
+pub mod ai;
 pub mod api_v1;
 pub mod auth;
 pub mod market;

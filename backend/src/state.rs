@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use crate::adapters::tickflow::{MarketSource, TickflowClient};
 use crate::config::AppConfig;
 use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
+use crate::services::kline::CacheMetrics;
 use crate::services::stocks::{load_profiles, StockProfile};
 
 /// Single bootstrap SQL — embedded at compile time so the runtime image
@@ -48,6 +49,8 @@ pub struct AppStateInner {
     pub market_bus: crate::routes::ws::MarketBroadcaster,
     /// Per-user active connection registry for the WS gateway (Issue #7).
     pub ws_active: Arc<crate::routes::ws::ActiveConnections>,
+    /// K-line cache hit/miss counters (Issue #9, SPEC §8.2 observability).
+    pub kline_metrics: Arc<CacheMetrics>,
 }
 
 impl AppState {
@@ -98,6 +101,7 @@ impl AppState {
                 profiles,
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
+                kline_metrics: Arc::new(CacheMetrics::default()),
             }),
         })
     }
@@ -117,6 +121,7 @@ impl AppState {
                 profiles: Arc::new(dashmap::DashMap::new()),
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
+                kline_metrics: Arc::new(CacheMetrics::default()),
             }),
         }
     }

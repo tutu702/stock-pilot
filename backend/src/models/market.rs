@@ -82,6 +82,50 @@ pub struct KlineResponse {
     pub period: String,
     pub code: String,
     pub bars: Vec<KlineBar>,
+    /// Server-computed technicals (Issue #9). Always present in the
+    /// payload, with `null`-padding for warm-up periods where the
+    /// indicator is not yet defined.
+    pub indicators: KlineIndicators,
+}
+
+/// Server-computed technicals shipped with each kline response. Inner
+/// vectors are 1:1 with [`KlineResponse::bars`]; `null` entries correspond
+/// to warm-up samples (e.g. the first 5 bars for MA5) so the frontend
+/// can align index-by-index without skipping.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct KlineIndicators {
+    #[serde(default)]
+    pub ma5: Vec<Option<f64>>,
+    #[serde(default)]
+    pub ma10: Vec<Option<f64>>,
+    #[serde(default)]
+    pub ma20: Vec<Option<f64>>,
+    #[serde(default)]
+    pub ma60: Vec<Option<f64>>,
+    #[serde(default)]
+    pub macd: MacdSet,
+    #[serde(default)]
+    pub kdj: KdjSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MacdSet {
+    /// EMA(fast) − EMA(slow). `None` until slow-period samples exist.
+    pub diff: Vec<Option<f64>>,
+    /// Signal-line EMA of `diff`. `None` until signal-period samples exist.
+    pub dea: Vec<Option<f64>>,
+    /// `2 * (diff - dea)` histogram. `None` until signal-period samples exist.
+    pub hist: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct KdjSet {
+    /// %K — fast stochastic.
+    pub k: Vec<Option<f64>>,
+    /// %D — slow stochastic (SMA of K over the last 3 periods).
+    pub d: Vec<Option<f64>>,
+    /// %J — `3K - 2D`. Sometimes used as a leading signal.
+    pub j: Vec<Option<f64>>,
 }
 
 /// One minute-bar of intraday data.

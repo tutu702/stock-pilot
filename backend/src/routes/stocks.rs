@@ -1,10 +1,10 @@
-//! Stock routes — Issue #8 (SPEC §4.5).
+//! Stock routes — Issue #8 + #9 (SPEC §4.5).
 //!
-//! All four endpoints validate `:code` first (returns 400
+//! All endpoints validate `:code` first (returns 400
 //! `validation.required` on a malformed ticker); `/stocks/:code` requires a
 //! valid JWT so the `is_watchlisted` flag can be scoped to the caller.
 //!
-//! The other three endpoints (intraday, fundamentals, search) are also
+//! The other endpoints (kline, intraday, fundamentals, search) are also
 //! protected — SPEC §7.1 lists stock data under "any logged-in user".
 
 use axum::{
@@ -13,16 +13,19 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize as SerdeDeserialize;
+use std::sync::Arc;
 
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
-use crate::models::market::{Fundamentals, IntradayPoint, SearchHit};
+use crate::models::market::{Fundamentals, IntradayPoint, KlineResponse, SearchHit};
+use crate::services::kline::{self, CacheMetrics, KlineService};
 use crate::services::stocks::{self, StockDetail};
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/stocks/:code", get(detail))
+        .route("/stocks/:code/kline", get(kline))
         .route("/stocks/:code/intraday", get(intraday))
         .route("/stocks/:code/fundamentals", get(fundamentals))
         .route("/stocks/search", get(search))
@@ -34,6 +37,13 @@ pub fn router(state: AppState) -> Router<AppState> {
 #[derive(SerdeDeserialize)]
 struct SearchQuery {
     q: Option<String>,
+}
+
+#[derive(SerdeDeserialize)]
+struct KlineQuery {
+    period: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
 }
 
 async fn detail(
@@ -50,6 +60,28 @@ async fn detail(
     let svc = stocks::make_service(&state);
     let detail = svc.detail(&code, user_id, redis.as_mut()).await?;
     Ok(Json(detail))
+}
+
+/// `GET /stocks/:code/kline?period=&from=&to=` — Issue #9.
+async fn kline(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+    Query(q): Query<KlineQuery>,
+) -> AppResult<Json<KlineResponse>> {
+    if !stocks::is_valid_code(&code) {
+        return Err(AppError::ValidationRequired);
+    }
+    let period = q.period.as_deref().unwrap_or("day");
+    let mut redis = state.redis.clone();
+    let metrics = state.kline_metrics.clone();
+    let svc = KlineService {
+        market: &state.market,
+        metrics,
+    };
+    let resp = svc
+        .compute(&code, period, q.from.as_deref(), q.to.as_deref(), redis.as_mut())
+        .await?;
+    Ok(Json(resp))
 }
 
 async fn intraday(

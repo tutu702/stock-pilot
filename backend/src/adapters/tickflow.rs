@@ -327,6 +327,7 @@ impl MarketSource for TickflowClient {
             period: period_str,
             code: code.to_owned(),
             bars,
+            indicators: Default::default(),
         })
     }
 

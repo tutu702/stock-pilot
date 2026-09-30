@@ -5,6 +5,8 @@
 //! reading, [`watchlist`], [`strategy`], [`backtest`], [`ai`], [`settings`].
 
 pub mod auth;
+pub mod indicators;
+pub mod kline;
 pub mod settings;
 pub mod stocks;
 pub mod verify_code;

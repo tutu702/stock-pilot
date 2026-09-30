@@ -148,7 +148,12 @@ mod tests {
         let app = build_router(state);
 
         let response = app
-            .oneshot(HttpRequest::builder().uri("/me").body(Body::empty()).unwrap())
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/me")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 

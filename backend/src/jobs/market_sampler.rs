@@ -23,7 +23,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::adapters::tickflow::{MarketHealth, MarketSource};
 use crate::error::AppError;
-use crate::models::market::{CST, Quote};
+use crate::models::market::{Quote, CST};
 
 /// Refresh interval while a session is open (SPEC §5.7).
 const TICK_SECONDS: Duration = Duration::from_secs(3);
@@ -270,9 +270,17 @@ mod tests {
         assert_eq!(h.current(), MarketHealth::Healthy);
 
         h.record_failure();
-        assert_eq!(h.current(), MarketHealth::Healthy, "1 failure: still healthy");
+        assert_eq!(
+            h.current(),
+            MarketHealth::Healthy,
+            "1 failure: still healthy"
+        );
         h.record_failure();
-        assert_eq!(h.current(), MarketHealth::Healthy, "2 failures: still healthy");
+        assert_eq!(
+            h.current(),
+            MarketHealth::Healthy,
+            "2 failures: still healthy"
+        );
         h.record_failure();
         assert_eq!(h.current(), MarketHealth::Degraded, "3 failures: degraded");
 

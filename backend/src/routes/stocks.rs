@@ -54,8 +54,7 @@ async fn detail(
     if !stocks::is_valid_code(&code) {
         return Err(AppError::ValidationRequired);
     }
-    let user_id = uuid::Uuid::parse_str(&ctx.user_id)
-        .map_err(|_| AppError::AuthTokenExpired)?;
+    let user_id = uuid::Uuid::parse_str(&ctx.user_id).map_err(|_| AppError::AuthTokenExpired)?;
     let mut redis = state.redis.clone();
     let svc = stocks::make_service(&state);
     let detail = svc.detail(&code, user_id, redis.as_mut()).await?;
@@ -79,7 +78,13 @@ async fn kline(
         metrics,
     };
     let resp = svc
-        .compute(&code, period, q.from.as_deref(), q.to.as_deref(), redis.as_mut())
+        .compute(
+            &code,
+            period,
+            q.from.as_deref(),
+            q.to.as_deref(),
+            redis.as_mut(),
+        )
         .await?;
     Ok(Json(resp))
 }

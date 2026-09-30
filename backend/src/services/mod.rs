@@ -10,3 +10,4 @@ pub mod kline;
 pub mod settings;
 pub mod stocks;
 pub mod verify_code;
+pub mod watchlist;

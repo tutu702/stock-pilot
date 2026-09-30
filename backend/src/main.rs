@@ -9,12 +9,7 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-use stock_pilot::{
-    build_router,
-    jobs::run_market_sampler,
-    state::AppState,
-    AppConfig,
-};
+use stock_pilot::{build_router, jobs::run_market_sampler, state::AppState, AppConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

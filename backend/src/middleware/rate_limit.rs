@@ -56,7 +56,10 @@ pub async fn middleware(State(state): State<AppState>, req: Request, next: Next)
         return next.run(req).await;
     };
 
-    let key = bucket_key(&req, req.extensions().get::<ClientIp>().map(|c| c.0.as_str()));
+    let key = bucket_key(
+        &req,
+        req.extensions().get::<ClientIp>().map(|c| c.0.as_str()),
+    );
     let count: u32 = match conn.incr(&key, 1).await {
         Ok(n) => n,
         Err(e) => {
@@ -88,7 +91,10 @@ mod tests {
     #[test]
     fn bucket_key_prefers_user_id() {
         use axum::body::Body;
-        let mut req = axum::http::Request::builder().uri("/").body(Body::empty()).unwrap();
+        let mut req = axum::http::Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
         req.extensions_mut().insert(UserContext {
             user_id: "alice".into(),
             token_type: "access".into(),
@@ -101,7 +107,10 @@ mod tests {
     #[test]
     fn bucket_key_falls_back_to_ip() {
         use axum::body::Body;
-        let req = axum::http::Request::builder().uri("/").body(Body::empty()).unwrap();
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
 
         assert_eq!(bucket_key(&req, Some("9.9.9.9")), "rl:ip:9.9.9.9");
         assert_eq!(bucket_key(&req, None), "rl:ip:unknown");

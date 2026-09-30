@@ -45,8 +45,7 @@ async fn clean(pool: &sqlx::PgPool, email: &str) {
 }
 
 async fn body(resp: axum::response::Response) -> Value {
-    serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 65536).await.unwrap())
-        .unwrap()
+    serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap()
 }
 
 fn build_app(state: stock_pilot::AppState) -> axum::Router {
@@ -224,13 +223,12 @@ async fn e2e_ai_api_key_is_encrypted_at_rest_and_opaque_in_get() {
     assert_eq!(r.status(), StatusCode::OK);
 
     // 1) The plaintext MUST NOT appear in the database.
-    let raw: (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
-        "SELECT ai_api_key_cipher, ai_api_key_iv FROM settings WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let raw: (Option<Vec<u8>>, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT ai_api_key_cipher, ai_api_key_iv FROM settings WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let (Some(cipher), Some(iv)) = (raw.0.as_ref(), raw.1.as_ref()) else {
         panic!("cipher/iv must be present after PATCH");
     };
@@ -257,7 +255,10 @@ async fn e2e_ai_api_key_is_encrypted_at_rest_and_opaque_in_get() {
     let b = body(r).await;
     let ai = &b["ai_config"];
     assert_eq!(ai["has_api_key"], true);
-    assert!(ai.get("api_key").is_none(), "plaintext must not be returned");
+    assert!(
+        ai.get("api_key").is_none(),
+        "plaintext must not be returned"
+    );
     assert!(ai.get("api_key_cipher").is_none());
     assert!(ai.get("api_key_iv").is_none());
 
@@ -313,13 +314,12 @@ async fn e2e_risk_ack_stamps_timestamp() {
     let b = body(r).await;
     assert!(b["risk_acknowledged_at"].is_string());
 
-    let ts: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-        "SELECT risk_acknowledged_at FROM settings WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let ts: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT risk_acknowledged_at FROM settings WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(ts.timestamp() > 0);
 
     clean(&pool, &email).await;

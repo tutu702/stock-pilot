@@ -43,8 +43,7 @@ async fn fetch_code(email: &str, purpose: &str) -> Option<String> {
 }
 
 async fn drop_code(email: &str, purpose: &str) {
-    let url = std::env::var("REDIS_URL")
-        .unwrap_or_else(|_| "redis://localhost:6379".to_owned());
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".to_owned());
     if let Ok(client) = redis::Client::open(url) {
         if let Ok(mut conn) = client.get_multiplexed_async_connection().await {
             let key = format!("email_code:{}:{}", email.to_ascii_lowercase(), purpose);
@@ -88,10 +87,8 @@ async fn e2e_register_login_refresh_logout() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     let access = body["access_token"].as_str().unwrap().to_owned();
     let refresh = body["refresh_token"].as_str().unwrap().to_owned();
 
@@ -111,10 +108,8 @@ async fn e2e_register_login_refresh_logout() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     let refresh2 = body["refresh_token"].as_str().unwrap().to_owned();
 
     // 3) Refresh — old refresh becomes blacklisted, new pair issued
@@ -131,10 +126,8 @@ async fn e2e_register_login_refresh_logout() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     let access_new = body["access_token"].as_str().unwrap().to_owned();
     assert_ne!(access, access_new, "refresh must mint a new access token");
 
@@ -220,7 +213,9 @@ async fn e2e_register_rejects_duplicate_email() {
     let email = format!("dup+{}@example.com", uuid::Uuid::new_v4());
     clean_user(&pool, &email).await;
 
-    let state = stock_pilot::AppState::new(cfg.clone()).await.expect("state");
+    let state = stock_pilot::AppState::new(cfg.clone())
+        .await
+        .expect("state");
     let app = stock_pilot::build_router(state);
 
     // First register — succeeds (no verification code required).
@@ -256,10 +251,8 @@ async fn e2e_register_rejects_duplicate_email() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::CONFLICT);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     assert_eq!(body["code"], "auth.email_registered");
 
     clean_user(&pool, &email).await;
@@ -279,7 +272,9 @@ async fn e2e_forgot_password_full_flow() {
     drop_code(&email, "register").await;
     drop_code(&email, "reset").await;
 
-    let state = stock_pilot::AppState::new(cfg.clone()).await.expect("state");
+    let state = stock_pilot::AppState::new(cfg.clone())
+        .await
+        .expect("state");
     let app = stock_pilot::build_router(state);
 
     // 1) Register with a known password (no code needed).
@@ -315,7 +310,9 @@ async fn e2e_forgot_password_full_flow() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
-    let reset_code = fetch_code(&email, "reset").await.expect("reset code in redis");
+    let reset_code = fetch_code(&email, "reset")
+        .await
+        .expect("reset code in redis");
 
     // 3) Forgot-password with the wrong code → 400 auth.code_mismatch.
     let r = app
@@ -334,10 +331,8 @@ async fn e2e_forgot_password_full_flow() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     assert_eq!(body["code"], "auth.code_mismatch");
 
     // 4) Forgot-password with the right code + new password → 200.
@@ -407,7 +402,9 @@ async fn e2e_login_rate_limit_locks_after_5_failures() {
     let email = format!("lock+{}@example.com", uuid::Uuid::new_v4());
     clean_user(&pool, &email).await;
 
-    let state = stock_pilot::AppState::new(cfg.clone()).await.expect("state");
+    let state = stock_pilot::AppState::new(cfg.clone())
+        .await
+        .expect("state");
     let app = stock_pilot::build_router(state);
 
     // 5 failed logins with the same email.
@@ -445,9 +442,7 @@ async fn e2e_login_rate_limit_locks_after_5_failures() {
         .unwrap();
 
     assert_eq!(r.status(), StatusCode::LOCKED);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(r.into_body(), 65536).await.unwrap(),
-    )
-    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap()).unwrap();
     assert_eq!(body["code"], "auth.account_locked");
 }

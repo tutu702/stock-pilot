@@ -28,7 +28,10 @@ pub const NONCE_LEN: usize = 12;
 ///
 /// `master_key` must be exactly 32 bytes (the env-derived hex is decoded
 /// before this point). Returns `(ciphertext_with_tag, nonce)`.
-pub fn encrypt(master_key: &[u8; 32], plaintext: &[u8]) -> Result<(Vec<u8>, [u8; NONCE_LEN]), AppError> {
+pub fn encrypt(
+    master_key: &[u8; 32],
+    plaintext: &[u8],
+) -> Result<(Vec<u8>, [u8; NONCE_LEN]), AppError> {
     use rand::RngCore;
     let mut nonce = [0u8; NONCE_LEN];
     rand::thread_rng().fill_bytes(&mut nonce);
@@ -37,7 +40,10 @@ pub fn encrypt(master_key: &[u8; 32], plaintext: &[u8]) -> Result<(Vec<u8>, [u8;
     let ct = cipher
         .encrypt(
             GenericArray::from_slice(&nonce),
-            Payload { msg: plaintext, aad: b"" },
+            Payload {
+                msg: plaintext,
+                aad: b"",
+            },
         )
         .map_err(|e| AppError::Internal(format!("aes-gcm encrypt: {e}")))?;
     Ok((ct, nonce))
@@ -54,7 +60,10 @@ pub fn decrypt(
     cipher
         .decrypt(
             GenericArray::from_slice(nonce),
-            Payload { msg: ciphertext_with_tag, aad: b"" },
+            Payload {
+                msg: ciphertext_with_tag,
+                aad: b"",
+            },
         )
         .map_err(|e| AppError::Internal(format!("aes-gcm decrypt: {e}")))
 }
@@ -64,8 +73,8 @@ pub fn decrypt(
 /// validation already rejects malformed hex, so a failure here means the
 /// caller's hex string slipped past that check.
 pub fn decode_master_key(hex_str: &str) -> Result<[u8; 32], AppError> {
-    let bytes = hex::decode(hex_str)
-        .map_err(|e| AppError::Internal(format!("encryption key hex: {e}")))?;
+    let bytes =
+        hex::decode(hex_str).map_err(|e| AppError::Internal(format!("encryption key hex: {e}")))?;
     if bytes.len() != 32 {
         return Err(AppError::Internal(format!(
             "encryption key length: expected 32, got {}",

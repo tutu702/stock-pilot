@@ -123,7 +123,9 @@ impl TickflowClient {
             );
             sdk_err(e)
         })?;
-        Ok(Self { inner: Arc::new(inner) })
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     /// No-op client — every call returns `UpstreamTickflow` (502). Used
@@ -140,11 +142,13 @@ impl TickflowClient {
             .timeout(Duration::from_millis(100))
             .build()
             .expect("disabled tickflow client must build");
-        Self { inner: Arc::new(inner) }
+        Self {
+            inner: Arc::new(inner),
+        }
     }
 
     // (single TickFlow builder call ends with `.build()` → TickFlow; no other
-// helpers needed at construction time.)
+    // helpers needed at construction time.)
 }
 
 /// Bridge a `tickflow::error::Error` into our [`AppError::UpstreamTickflow`].
@@ -154,10 +158,14 @@ impl TickflowClient {
 /// debugger.
 fn sdk_err(e: SdkError) -> AppError {
     match &e {
-        SdkError::Network(_) => tracing::warn!(err = %e, "tickflow network error (DNS / TLS / connect)"),
+        SdkError::Network(_) => {
+            tracing::warn!(err = %e, "tickflow network error (DNS / TLS / connect)")
+        }
         SdkError::Api(body) => tracing::error!(status_body = %body, "tickflow api error (non-2xx)"),
         SdkError::Parse(detail) => tracing::error!(detail = %detail, "tickflow parse error"),
-        SdkError::DataFrame(detail) => tracing::error!(detail = %detail, "tickflow dataframe error"),
+        SdkError::DataFrame(detail) => {
+            tracing::error!(detail = %detail, "tickflow dataframe error")
+        }
         SdkError::Config(_) => tracing::error!(err = %e, "tickflow config error"),
     }
     AppError::UpstreamTickflow
@@ -260,14 +268,15 @@ impl MarketSource for TickflowClient {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
         };
-        let mut out: Vec<Quote> = map
-            .into_values()
-            .map(quote_from_sdk)
-            .collect();
+        let mut out: Vec<Quote> = map.into_values().map(quote_from_sdk).collect();
         // Sort by change_pct desc then take top_n. The SPEC describes the
         // ranking lists as the user-facing sort; the sampler only needs
         // a bounded snapshot.
-        out.sort_by(|a, b| b.change_pct.partial_cmp(&a.change_pct).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| {
+            b.change_pct
+                .partial_cmp(&a.change_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         out.truncate(top_n as usize);
         Ok(out)
     }
@@ -319,7 +328,9 @@ impl MarketSource for TickflowClient {
             .map_err(sdk_err)?;
         let data = match resp {
             tickflow::model::kline::KlineResponse::Raw(d) => d,
-            tickflow::model::kline::KlineResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+            tickflow::model::kline::KlineResponse::DataFrame(_) => {
+                return Err(AppError::UpstreamTickflow)
+            }
         };
         let period_str = period.as_str().to_owned();
         let bars = kline_data_to_bars(&data);
@@ -373,24 +384,28 @@ impl MarketSource for TickflowClient {
         // `ext.listing_date`, `exchange`, but no `main_business`. We use
         // the name as a fallback; the project-level StockDetail handler
         // owns the richer fundamentals (it joins our own DB).
-        let inst = self
-            .inner
-            .instruments()
-            .get(&sym)
-            .send()
-            .await
-            .ok();
-        let industry = inst.as_ref().map(|i| i.exchange.clone()).unwrap_or_default();
-        let name = inst.as_ref().and_then(|i| i.name.clone()).unwrap_or_default();
+        let inst = self.inner.instruments().get(&sym).send().await.ok();
+        let industry = inst
+            .as_ref()
+            .map(|i| i.exchange.clone())
+            .unwrap_or_default();
+        let name = inst
+            .as_ref()
+            .and_then(|i| i.name.clone())
+            .unwrap_or_default();
 
         Ok(Fundamentals {
             main_business: name,
             industry,
-            pe_ttm: q.ext.as_ref().and_then(|e| match e {
-                tickflow::model::quote::QuoteExtension::Cn(c)
-                | tickflow::model::quote::QuoteExtension::Us(c)
-                | tickflow::model::quote::QuoteExtension::Hk(c) => c.change_pct,
-            }).unwrap_or(0.0), // SDK exposes change_pct in ext; pe/pb come from a separate metrics endpoint we don't pull here
+            pe_ttm: q
+                .ext
+                .as_ref()
+                .and_then(|e| match e {
+                    tickflow::model::quote::QuoteExtension::Cn(c)
+                    | tickflow::model::quote::QuoteExtension::Us(c)
+                    | tickflow::model::quote::QuoteExtension::Hk(c) => c.change_pct,
+                })
+                .unwrap_or(0.0), // SDK exposes change_pct in ext; pe/pb come from a separate metrics endpoint we don't pull here
             pb: 0.0,
             roe: 0.0,
             profit_growth_5y: Vec::new(),
@@ -498,12 +513,24 @@ impl MarketSource for TickflowClient {
         };
         let mut quotes: Vec<Quote> = map.into_values().map(quote_from_sdk).collect();
         match rank_type {
-            "gainers" => quotes.sort_by(|a, b| b.change_pct.partial_cmp(&a.change_pct).unwrap_or(std::cmp::Ordering::Equal)),
-            "losers" => quotes.sort_by(|a, b| a.change_pct.partial_cmp(&b.change_pct).unwrap_or(std::cmp::Ordering::Equal)),
+            "gainers" => quotes.sort_by(|a, b| {
+                b.change_pct
+                    .partial_cmp(&a.change_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            "losers" => quotes.sort_by(|a, b| {
+                a.change_pct
+                    .partial_cmp(&b.change_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
             "volume" => quotes.sort_by(|a, b| b.volume.cmp(&a.volume)),
             other => {
                 warn!(rank_type = %other, "tickflow rank: unknown type, defaulting to gainers");
-                quotes.sort_by(|a, b| b.change_pct.partial_cmp(&a.change_pct).unwrap_or(std::cmp::Ordering::Equal));
+                quotes.sort_by(|a, b| {
+                    b.change_pct
+                        .partial_cmp(&a.change_pct)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
             }
         }
         let as_of = now_cst();
@@ -634,14 +661,18 @@ fn period_from_str(k: &str) -> Option<Period> {
 fn timestamp_to_cst(ts_ms: i64) -> DateTime<FixedOffset> {
     let secs = ts_ms / 1000;
     let nsec = ((ts_ms % 1000) * 1_000_000) as u32;
-    CST.timestamp_opt(secs, nsec).single().unwrap_or_else(now_cst)
+    CST.timestamp_opt(secs, nsec)
+        .single()
+        .unwrap_or_else(now_cst)
 }
 
 fn kline_data_to_bars(data: &KlineData) -> Vec<KlineBar> {
     let n = data.timestamp.len();
     (0..n)
         .map(|i| KlineBar {
-            ts: timestamp_to_cst(data.timestamp[i]).format("%Y-%m-%d").to_string(),
+            ts: timestamp_to_cst(data.timestamp[i])
+                .format("%Y-%m-%d")
+                .to_string(),
             open: data.open[i],
             high: data.high[i],
             low: data.low[i],

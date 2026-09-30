@@ -79,7 +79,10 @@ impl SettingsRow {
     /// `has_api_key: bool` flag — the cipher/IV are intentionally discarded.
     fn to_dto(&self, nickname: String, avatar: Option<String>) -> SettingsDto {
         SettingsDto {
-            account: AccountSettings { nickname, avatar_url: avatar },
+            account: AccountSettings {
+                nickname,
+                avatar_url: avatar,
+            },
             preference: PreferenceSettings {
                 theme: self.theme.clone(),
                 language: self.language.clone(),
@@ -515,13 +518,12 @@ pub async fn acknowledge_risk(state: &AppState, user_id: Uuid) -> Result<DateTim
         .await
         .map_err(|e| AppError::Internal(format!("risk ack: {e}")))?;
 
-    let ts: DateTime<Utc> = sqlx::query_scalar(
-        "SELECT risk_acknowledged_at FROM settings WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| AppError::Internal(format!("risk ack select: {e}")))?;
+    let ts: DateTime<Utc> =
+        sqlx::query_scalar("SELECT risk_acknowledged_at FROM settings WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(format!("risk ack select: {e}")))?;
     Ok(ts)
 }
 
@@ -559,7 +561,10 @@ pub async fn test_ai(state: &AppState, user_id: Uuid) -> Result<AiTestResult, Ap
         .ai_base_url
         .clone()
         .ok_or(AppError::ForbiddenAiKeyMissing)?;
-    let model = row.ai_model.clone().ok_or(AppError::ForbiddenAiKeyMissing)?;
+    let model = row
+        .ai_model
+        .clone()
+        .ok_or(AppError::ForbiddenAiKeyMissing)?;
 
     // Send the 1-token ping. /chat/completions is OpenAI-compatible; other
     // vendors (e.g. Anthropic-style) are not supported here — those would
@@ -585,7 +590,10 @@ pub async fn test_ai(state: &AppState, user_id: Uuid) -> Result<AiTestResult, Ap
     let latency_ms = started.elapsed().as_millis() as u64;
 
     match resp {
-        Ok(r) if r.status().is_success() => Ok(AiTestResult { ok: true, latency_ms }),
+        Ok(r) if r.status().is_success() => Ok(AiTestResult {
+            ok: true,
+            latency_ms,
+        }),
         Ok(r) if r.status().as_u16() == 429 => Err(AppError::UpstreamLlmRateLimit),
         Ok(r) if r.status().is_server_error() => Err(AppError::UpstreamLlmError),
         Ok(_) => Err(AppError::UpstreamLlmError),
@@ -645,11 +653,15 @@ mod tests {
     fn patch_clear_flags_default_to_false() {
         // Even when the bucket is present, every `clear_*` flag defaults
         // to false. This is what makes "absent field = no change" work.
-        let p: SettingsPatch =
-            serde_json::from_str(r#"{"account":{},"preference":{}}"#).unwrap();
+        let p: SettingsPatch = serde_json::from_str(r#"{"account":{},"preference":{}}"#).unwrap();
         assert!(!p.account.as_ref().unwrap().clear_avatar);
         assert!(!p.preference.as_ref().unwrap().clear_default_watchlist_group);
-        assert!(p.preference.as_ref().unwrap().default_watchlist_group.is_none());
+        assert!(p
+            .preference
+            .as_ref()
+            .unwrap()
+            .default_watchlist_group
+            .is_none());
     }
 
     #[test]

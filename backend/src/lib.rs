@@ -149,7 +149,12 @@ mod tests {
     async fn me_endpoint_rejects_missing_token() {
         let app = build_router(AppState::dummy());
         let response = app
-            .oneshot(Request::builder().uri("/api/v1/me").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/me")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

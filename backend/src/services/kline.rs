@@ -134,9 +134,8 @@ impl<'a> KlineService<'a> {
         //    still gets a correct response, we just lose the hit.
         if let Some(conn) = redis.as_mut() {
             if let Ok(payload) = serde_json::to_string(&resp) {
-                let _: redis::RedisResult<()> = conn
-                    .set_ex(&cache_key, payload, CACHE_TTL_SECONDS)
-                    .await;
+                let _: redis::RedisResult<()> =
+                    conn.set_ex(&cache_key, payload, CACHE_TTL_SECONDS).await;
             }
         }
         Ok(resp)
@@ -284,7 +283,10 @@ mod tests {
     #[tokio::test]
     async fn minute_period_multi_day_rejected() {
         let (market, metrics) = fixture();
-        let svc = KlineService { market: &market, metrics };
+        let svc = KlineService {
+            market: &market,
+            metrics,
+        };
         let today = today_date_cst();
         let yesterday = today.pred_opt().unwrap();
         let res = svc
@@ -296,7 +298,10 @@ mod tests {
     #[tokio::test]
     async fn minute_period_today_accepted() {
         let (market, metrics) = fixture();
-        let svc = KlineService { market: &market, metrics };
+        let svc = KlineService {
+            market: &market,
+            metrics,
+        };
         // Disabled client → upstream returns 502 → the disabled TickFlow
         // client propagates `UpstreamTickflow`. The point of this test is
         // that the period validation passes (not UpstreamTickflow).
@@ -310,7 +315,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_period_rejected() {
         let (market, metrics) = fixture();
-        let svc = KlineService { market: &market, metrics };
+        let svc = KlineService {
+            market: &market,
+            metrics,
+        };
         let res = svc.compute("SH600519", "2y", None, None, None).await;
         assert!(matches!(res, Err(AppError::ValidationRequired)));
     }
@@ -318,7 +326,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_date_format_rejected() {
         let (market, metrics) = fixture();
-        let svc = KlineService { market: &market, metrics };
+        let svc = KlineService {
+            market: &market,
+            metrics,
+        };
         let res = svc
             .compute("SH600519", "day", Some("not-a-date"), None, None)
             .await;
@@ -328,9 +339,18 @@ mod tests {
     #[tokio::test]
     async fn from_after_to_rejected() {
         let (market, metrics) = fixture();
-        let svc = KlineService { market: &market, metrics };
+        let svc = KlineService {
+            market: &market,
+            metrics,
+        };
         let res = svc
-            .compute("SH600519", "day", Some("2026-12-01"), Some("2026-11-01"), None)
+            .compute(
+                "SH600519",
+                "day",
+                Some("2026-12-01"),
+                Some("2026-11-01"),
+                None,
+            )
             .await;
         assert!(matches!(res, Err(AppError::ValidationOutOfRange)));
     }

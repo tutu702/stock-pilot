@@ -66,10 +66,7 @@ mod tests {
     fn masks_json_password_field() {
         let msg = r#"got body {"email":"a@b.c","password":"hunter2","x":1}"#;
         let scrubbed = redact(msg);
-        assert!(
-            !scrubbed.contains("hunter2"),
-            "password leaked: {scrubbed}"
-        );
+        assert!(!scrubbed.contains("hunter2"), "password leaked: {scrubbed}");
         assert!(scrubbed.contains(r#""password":"***""#), "got {scrubbed}");
     }
 
@@ -94,7 +91,10 @@ mod tests {
         let msg = r#"{"refresh_token":"rt_aaaa.bbbb.cccc","x":1}"#;
         let scrubbed = redact(msg);
         assert!(!scrubbed.contains("rt_aaaa"), "got {scrubbed}");
-        assert!(scrubbed.contains(r#""refresh_token":"***""#), "got {scrubbed}");
+        assert!(
+            scrubbed.contains(r#""refresh_token":"***""#),
+            "got {scrubbed}"
+        );
     }
 
     #[test]

@@ -254,12 +254,32 @@ mod tests {
     #[test]
     fn all_spec_error_codes_have_expected_status() {
         let cases: &[(AppError, &str, u16)] = &[
-            (AppError::ValidationInvalidEmail, "validation.invalid_email", 400),
-            (AppError::ValidationWeakPassword, "validation.weak_password", 400),
+            (
+                AppError::ValidationInvalidEmail,
+                "validation.invalid_email",
+                400,
+            ),
+            (
+                AppError::ValidationWeakPassword,
+                "validation.weak_password",
+                400,
+            ),
             (AppError::ValidationRequired, "validation.required", 400),
-            (AppError::ValidationOutOfRange, "validation.out_of_range", 400),
-            (AppError::AuthInvalidCredentials, "auth.invalid_credentials", 401),
-            (AppError::AuthEmailNotRegistered, "auth.email_not_registered", 401),
+            (
+                AppError::ValidationOutOfRange,
+                "validation.out_of_range",
+                400,
+            ),
+            (
+                AppError::AuthInvalidCredentials,
+                "auth.invalid_credentials",
+                401,
+            ),
+            (
+                AppError::AuthEmailNotRegistered,
+                "auth.email_not_registered",
+                401,
+            ),
             (AppError::AuthAccountLocked, "auth.account_locked", 423),
             (AppError::AuthTokenExpired, "auth.token_expired", 401),
             (AppError::AuthRefreshInvalid, "auth.refresh_invalid", 401),
@@ -267,27 +287,34 @@ mod tests {
             (AppError::AuthCodeMismatch, "auth.code_mismatch", 400),
             (AppError::AuthEmailRegistered, "auth.email_registered", 409),
             (AppError::ForbiddenNotOwner, "forbidden.not_owner", 403),
-            (AppError::ForbiddenAiKeyMissing, "forbidden.ai_key_missing", 400),
+            (
+                AppError::ForbiddenAiKeyMissing,
+                "forbidden.ai_key_missing",
+                400,
+            ),
             (AppError::NotFoundStock, "not_found.stock", 404),
             (AppError::NotFoundStrategy, "not_found.strategy", 404),
-            (AppError::NotFoundConversation, "not_found.conversation", 404),
+            (
+                AppError::NotFoundConversation,
+                "not_found.conversation",
+                404,
+            ),
             (AppError::NotFoundTask, "not_found.task", 404),
             (AppError::ConflictDuplicate, "conflict.duplicate", 409),
             (AppError::UpstreamTickflow, "upstream.tickflow", 502),
             (AppError::UpstreamLlmTimeout, "upstream.llm_timeout", 504),
-            (AppError::UpstreamLlmRateLimit, "upstream.llm_rate_limit", 429),
+            (
+                AppError::UpstreamLlmRateLimit,
+                "upstream.llm_rate_limit",
+                429,
+            ),
             (AppError::UpstreamLlmError, "upstream.llm_error", 502),
             (AppError::RateLimitExceeded, "rate_limit.exceeded", 429),
             (AppError::Internal("boom".into()), "internal", 500),
         ];
 
         for (err, expected_code, expected_status) in cases {
-            assert_eq!(
-                err.code(),
-                *expected_code,
-                "code mismatch for {:?}",
-                err
-            );
+            assert_eq!(err.code(), *expected_code, "code mismatch for {:?}", err);
             assert_eq!(
                 err.status().as_u16(),
                 *expected_status,

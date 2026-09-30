@@ -24,7 +24,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
-use crate::models::market::{MarketStatus, MarketStats, RankResponse};
+use crate::models::market::{MarketStats, MarketStatus, RankResponse};
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -51,9 +51,7 @@ async fn status(State(state): State<AppState>) -> AppResult<Json<MarketStatus>> 
         Ok(mut s) => {
             // Tag the response with our degraded flag so the dashboard
             // renders "数据滞后" without needing a separate /health probe.
-            if state.market_health.current()
-                == crate::adapters::tickflow::MarketHealth::Degraded
-            {
+            if state.market_health.current() == crate::adapters::tickflow::MarketHealth::Degraded {
                 s.data_source = "degraded".into();
             }
             Ok(Json(s))

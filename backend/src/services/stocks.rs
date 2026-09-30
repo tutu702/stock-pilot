@@ -249,14 +249,13 @@ impl<'a> StockService<'a> {
 
     /// Single-row JOIN against `watchlist` for `(user_id, code)` — no N+1.
     async fn watchlisted(&self, user_id: Uuid, code: &str) -> AppResult<bool> {
-        let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM watchlist WHERE user_id = $1 AND code = $2 LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(code)
-        .fetch_optional(self.db)
-        .await
-        .map_err(|e| AppError::Internal(format!("watchlist lookup: {e}")))?;
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM watchlist WHERE user_id = $1 AND code = $2 LIMIT 1")
+                .bind(user_id)
+                .bind(code)
+                .fetch_optional(self.db)
+                .await
+                .map_err(|e| AppError::Internal(format!("watchlist lookup: {e}")))?;
         Ok(row.is_some())
     }
 }
@@ -329,7 +328,7 @@ mod tests {
         assert!(!fuzzy_match("贵州茅台", "合九")); // 2 substitutions
         assert!(!fuzzy_match("abc", "")); // empty needle
         assert!(fuzzy_match("平安银行", "平安")); // exact substring (diffs = 0)
-        // Same length, every char differs — fuzzy should NOT match.
+                                                  // Same length, every char differs — fuzzy should NOT match.
         assert!(!fuzzy_match("abcd", "wxyz"));
     }
 

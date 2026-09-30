@@ -61,8 +61,5 @@ pub fn layer(state: &AppConfig) -> CorsLayer {
 /// Eavesdrop-free `X-Content-Type-Options: nosniff` header for every response.
 pub fn security_headers() -> SetResponseHeaderLayer<HeaderValue> {
     let value = HeaderValue::from_static("nosniff");
-    SetResponseHeaderLayer::if_not_present(
-        HeaderName::from_static("x-content-type-options"),
-        value,
-    )
+    SetResponseHeaderLayer::if_not_present(HeaderName::from_static("x-content-type-options"), value)
 }

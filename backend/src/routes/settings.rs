@@ -47,8 +47,8 @@ async fn patch_settings(
             }
         }
     }
-    let patch: svc::SettingsPatch = serde_json::from_value(input)
-        .map_err(|_| crate::error::AppError::ValidationRequired)?;
+    let patch: svc::SettingsPatch =
+        serde_json::from_value(input).map_err(|_| crate::error::AppError::ValidationRequired)?;
     let user_id = parse_uuid(&ctx.user_id)?;
     let dto = svc::patch(&state, user_id, patch).await?;
     Ok(Json(dto))

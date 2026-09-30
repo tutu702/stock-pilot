@@ -56,11 +56,7 @@ impl Purpose {
 /// Mints + stores a fresh code. Returns the TTL so the client can show a
 /// countdown. Validation of (purpose × email_exists) happens BEFORE this
 /// call (see routes::auth).
-pub async fn issue(
-    state: &AppState,
-    email: &str,
-    purpose: Purpose,
-) -> Result<u64, AppError> {
+pub async fn issue(state: &AppState, email: &str, purpose: Purpose) -> Result<u64, AppError> {
     let email = email.trim().to_lowercase();
 
     // Rate-limit guards
@@ -74,9 +70,7 @@ pub async fn issue(
     if let Some(redis) = state.redis.as_ref() {
         let mut conn = redis.clone();
         let key = format!("email_code:{}:{}", email, purpose.as_str());
-        let _: redis::RedisResult<()> = conn
-            .set_ex(&key, &code, CODE_TTL.as_secs())
-            .await;
+        let _: redis::RedisResult<()> = conn.set_ex(&key, &code, CODE_TTL.as_secs()).await;
     } else {
         // Fail-open is wrong here — the entire register/reset flow hinges
         // on the code being consumable later. Surface a 503 so the client
@@ -128,9 +122,10 @@ pub async fn consume(
     let mut conn = redis.clone();
     let key = format!("email_code:{}:{}", email, purpose.as_str());
 
-    let stored: Option<String> = conn.get(&key).await.map_err(|e| {
-        AppError::Internal(format!("redis get: {e}"))
-    })?;
+    let stored: Option<String> = conn
+        .get(&key)
+        .await
+        .map_err(|e| AppError::Internal(format!("redis get: {e}")))?;
 
     match stored {
         None => Err(AppError::AuthCodeExpired),
@@ -147,12 +142,11 @@ pub async fn consume(
 
 /// Reject `purpose=register` if the email is already taken (409).
 pub async fn check_email_unregistered(state: &AppState, email: &str) -> Result<(), AppError> {
-    let row: Option<(i32,)> =
-        sqlx::query_as("SELECT 1 FROM users WHERE email = $1 LIMIT 1")
-            .bind(email.trim().to_ascii_lowercase())
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| AppError::Internal(format!("db: {e}")))?;
+    let row: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM users WHERE email = $1 LIMIT 1")
+        .bind(email.trim().to_ascii_lowercase())
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| AppError::Internal(format!("db: {e}")))?;
     if row.is_some() {
         Err(AppError::AuthEmailRegistered)
     } else {
@@ -162,12 +156,11 @@ pub async fn check_email_unregistered(state: &AppState, email: &str) -> Result<(
 
 /// Reject `purpose=reset` if the email does not exist (400 `auth.email_not_registered`).
 pub async fn check_email_registered(state: &AppState, email: &str) -> Result<(), AppError> {
-    let row: Option<(i32,)> =
-        sqlx::query_as("SELECT 1 FROM users WHERE email = $1 LIMIT 1")
-            .bind(email.trim().to_ascii_lowercase())
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| AppError::Internal(format!("db: {e}")))?;
+    let row: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM users WHERE email = $1 LIMIT 1")
+        .bind(email.trim().to_ascii_lowercase())
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| AppError::Internal(format!("db: {e}")))?;
     if row.is_none() {
         Err(AppError::AuthEmailNotRegistered)
     } else {
@@ -178,7 +171,9 @@ pub async fn check_email_registered(state: &AppState, email: &str) -> Result<(),
 // --- rate-limit helpers ------------------------------------------------------
 
 async fn enforce_per_minute(state: &AppState, email: &str) -> Result<(), AppError> {
-    let Some(redis) = state.redis.as_ref() else { return Ok(()) };
+    let Some(redis) = state.redis.as_ref() else {
+        return Ok(());
+    };
     let mut conn = redis.clone();
     let key = format!("email_code_rate:{email}:min");
     let prior: redis::RedisResult<Option<String>> = conn.get(&key).await;
@@ -188,9 +183,7 @@ async fn enforce_per_minute(state: &AppState, email: &str) -> Result<(), AppErro
         bump_day(state, email).await;
         return Err(AppError::RateLimitExceeded);
     }
-    let _: redis::RedisResult<()> = conn
-        .set_ex(&key, "1", RATE_LIMIT_MIN.as_secs())
-        .await;
+    let _: redis::RedisResult<()> = conn.set_ex(&key, "1", RATE_LIMIT_MIN.as_secs()).await;
     Ok(())
 }
 
@@ -215,7 +208,9 @@ async fn enforce_per_day(state: &AppState, email: &str) -> Result<(), AppError> 
 }
 
 async fn bump_day(state: &AppState, email: &str) {
-    let Some(redis) = state.redis.as_ref() else { return };
+    let Some(redis) = state.redis.as_ref() else {
+        return;
+    };
     let mut conn = redis.clone();
     let key = format!("email_code_rate:{email}:day");
     let _: redis::RedisResult<i64> = conn.incr(&key, 1i64).await;
@@ -245,8 +240,8 @@ mod tests {
 
     #[test]
     fn constants_match_spec() {
-        assert_eq!(CODE_TTL, Duration::from_secs(300));          // 5 min
-        assert_eq!(RATE_LIMIT_MIN, Duration::from_secs(60));     // 1/min
-        assert_eq!(DAILY_CAP, 10);                                // 10/day
+        assert_eq!(CODE_TTL, Duration::from_secs(300)); // 5 min
+        assert_eq!(RATE_LIMIT_MIN, Duration::from_secs(60)); // 1/min
+        assert_eq!(DAILY_CAP, 10); // 10/day
     }
 }

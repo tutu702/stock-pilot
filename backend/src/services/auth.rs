@@ -164,7 +164,10 @@ pub async fn register(
 
 /// Login flow: validates credentials against the bcrypt hash, applies the
 /// per-email 5-attempts / 5-min rate-limit (SPEC §5.2), and issues tokens.
-pub async fn login(state: &AppState, input: LoginInput) -> Result<(UserPublic, AuthTokens), AppError> {
+pub async fn login(
+    state: &AppState,
+    input: LoginInput,
+) -> Result<(UserPublic, AuthTokens), AppError> {
     let email = input.email.trim().to_lowercase();
     let bucket = format!("login_attempt:{}", email);
 
@@ -213,10 +216,7 @@ pub async fn login(state: &AppState, input: LoginInput) -> Result<(UserPublic, A
 
 /// Refresh flow: validates the refresh token, refuses blacklisted JTIs,
 /// then issues a new pair. The old JTI is blacklisted on success.
-pub async fn refresh(
-    state: &AppState,
-    input: RefreshInput,
-) -> Result<AuthTokens, AppError> {
+pub async fn refresh(state: &AppState, input: RefreshInput) -> Result<AuthTokens, AppError> {
     use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 
     let mut validation = Validation::new(Algorithm::HS256);
@@ -293,14 +293,13 @@ pub async fn forgot_password(state: &AppState, input: ForgotPasswordInput) -> Re
     let new_hash = bcrypt::hash(&input.new_password, 12)
         .map_err(|e| AppError::Internal(format!("bcrypt: {e}")))?;
 
-    let updated = sqlx::query(
-        "UPDATE users SET password_hash = $1, updated_at = now() WHERE email = $2",
-    )
-    .bind(&new_hash)
-    .bind(input.email.trim().to_ascii_lowercase())
-    .execute(&state.db)
-    .await
-    .map_err(|e| AppError::Internal(format!("db update: {e}")))?;
+    let updated =
+        sqlx::query("UPDATE users SET password_hash = $1, updated_at = now() WHERE email = $2")
+            .bind(&new_hash)
+            .bind(input.email.trim().to_ascii_lowercase())
+            .execute(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(format!("db update: {e}")))?;
 
     if updated.rows_affected() == 0 {
         // Shouldn't happen — verify_code::consume implies the email existed
@@ -326,9 +325,7 @@ pub fn validate_email(email: &str) -> Result<(), AppError> {
 fn regex_lite_email() -> &'static regex::Regex {
     use std::sync::OnceLock;
     static R: OnceLock<regex::Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        regex::Regex::new(r"^[\w.+-]+@[\w-]+\.[\w.-]+$").unwrap()
-    })
+    R.get_or_init(|| regex::Regex::new(r"^[\w.+-]+@[\w-]+\.[\w.-]+$").unwrap())
 }
 
 pub fn validate_password(password: &str) -> Result<(), AppError> {
@@ -428,10 +425,7 @@ mod tests {
             validate_email("nope"),
             Err(AppError::ValidationInvalidEmail)
         );
-        assert_eq!(
-            validate_email("a@b"),
-            Err(AppError::ValidationInvalidEmail)
-        );
+        assert_eq!(validate_email("a@b"), Err(AppError::ValidationInvalidEmail));
         assert_eq!(
             validate_email("@b.c"),
             Err(AppError::ValidationInvalidEmail)
@@ -477,11 +471,17 @@ mod tests {
         v.set_required_spec_claims(&["exp", "sub", "typ"]);
 
         let a_dec = decode::<crate::middleware::auth::Claims>(
-            &a, &DecodingKey::from_secret(secret.as_bytes()), &v,
-        ).unwrap();
+            &a,
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &v,
+        )
+        .unwrap();
         let r_dec = decode::<crate::middleware::auth::Claims>(
-            &r, &DecodingKey::from_secret(secret.as_bytes()), &v,
-        ).unwrap();
+            &r,
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &v,
+        )
+        .unwrap();
 
         assert_eq!(a_dec.claims.typ, "access");
         assert_eq!(r_dec.claims.typ, "refresh");

@@ -52,7 +52,12 @@ pub fn ema(closes: &[f64], period: usize) -> Vec<Option<f64>> {
 /// MACD — 12/26/9 by default (Issue #9 AC: "MACD"). Returns aligned
 /// `diff` / `dea` / `hist` vectors; warm-up is `None` until each series
 /// has enough samples.
-pub fn macd(closes: &[f64], fast: usize, slow: usize, signal: usize) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+pub fn macd(
+    closes: &[f64],
+    fast: usize,
+    slow: usize,
+    signal: usize,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
     let ema_fast = ema(closes, fast);
     let ema_slow = ema(closes, slow);
     // diff = ema_fast - ema_slow; null-padded until slow EMA exists.
@@ -138,12 +143,7 @@ pub fn kdj(
     (k, d, j)
 }
 
-fn raw_stochastic(
-    highs: &[f64],
-    lows: &[f64],
-    closes: &[f64],
-    n: usize,
-) -> Vec<Option<f64>> {
+fn raw_stochastic(highs: &[f64], lows: &[f64], closes: &[f64], n: usize) -> Vec<Option<f64>> {
     let mut out = Vec::with_capacity(closes.len());
     for i in 0..closes.len() {
         if i + 1 < n {

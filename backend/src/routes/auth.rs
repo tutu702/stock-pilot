@@ -13,8 +13,8 @@
 //! **outside** the auth middleware (we can't require a token on register).
 //! Login applies its own per-email 5/5min rate-limit (see services::auth).
 
-use axum::{extract::State, http::StatusCode, Json, Router};
 use axum::routing::post;
+use axum::{extract::State, http::StatusCode, Json, Router};
 use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
@@ -95,10 +95,7 @@ async fn verify_code(
     };
 
     let expires_in = code_svc::issue(&state, &input.email, purpose).await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "expires_in": expires_in })),
-    ))
+    Ok((StatusCode::OK, Json(json!({ "expires_in": expires_in }))))
 }
 
 /// `POST /auth/forgot-password` — consume a `purpose=reset` code + write the
@@ -164,9 +161,6 @@ mod tests {
             token_type: "access".into(),
         };
         assert!(require_owner(&ctx, "u1").is_ok());
-        assert_eq!(
-            require_owner(&ctx, "u2"),
-            Err(AppError::ForbiddenNotOwner)
-        );
+        assert_eq!(require_owner(&ctx, "u2"), Err(AppError::ForbiddenNotOwner));
     }
 }

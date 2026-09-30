@@ -78,8 +78,10 @@ impl AppState {
         // client (every call → 502). Real deployments set both vars in
         // `.env` (see `backend/.env.example`).
         let market_client = match config.tickflow_base_url.as_deref() {
-            Some(url) if !url.is_empty() => TickflowClient::new(url, config.tickflow_api_key.clone())
-                .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?,
+            Some(url) if !url.is_empty() => {
+                TickflowClient::new(url, config.tickflow_api_key.clone())
+                    .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?
+            }
             _ => TickflowClient::disabled(),
         };
         let market: Arc<dyn MarketSource> = Arc::new(market_client);

@@ -46,9 +46,17 @@ const BROADCAST_CAPACITY: usize = 256;
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MarketEvent {
-    Quote { code: String, data: serde_json::Value },
-    Index { data: serde_json::Value },
-    Rank { rank_type: String, data: serde_json::Value },
+    Quote {
+        code: String,
+        data: serde_json::Value,
+    },
+    Index {
+        data: serde_json::Value,
+    },
+    Rank {
+        rank_type: String,
+        data: serde_json::Value,
+    },
 }
 
 /// Channel-bus used by the sampler (writer) and the WS handler (reader).
@@ -102,7 +110,11 @@ impl ActiveConnections {
     /// Register the new connection, returning the previous sender (if any)
     /// so the caller can drop it. The previous WS task will see its
     /// receiver return `RecvError::Closed` and exit cleanly.
-    fn replace(&self, user_id: &str, new_tx: broadcast::Sender<MarketEvent>) -> Option<broadcast::Sender<MarketEvent>> {
+    fn replace(
+        &self,
+        user_id: &str,
+        new_tx: broadcast::Sender<MarketEvent>,
+    ) -> Option<broadcast::Sender<MarketEvent>> {
         let mut entry = self.inner.entry(user_id.to_owned()).or_insert_with(|| {
             // Bootstrap: when the entry is missing, drop in a sentinel so
             // we have something to swap. It will be replaced immediately.
@@ -150,12 +162,7 @@ async fn ws_market(
                 "refresh token used as access".into(),
             ))
         }
-        Err(_) => {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                "invalid or expired token".into(),
-            ))
-        }
+        Err(_) => return Err((StatusCode::UNAUTHORIZED, "invalid or expired token".into())),
     };
 
     Ok(ws.on_upgrade(move |socket| async move {

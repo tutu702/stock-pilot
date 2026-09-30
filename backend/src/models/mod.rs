@@ -4,7 +4,9 @@
 //! subsequent issues alongside the corresponding repositories.
 
 pub mod market;
+pub mod strategy;
 pub mod watchlist;
 
 pub use market::*;
+pub use strategy::*;
 pub use watchlist::*;

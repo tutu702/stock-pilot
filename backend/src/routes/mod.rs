@@ -15,5 +15,6 @@ pub mod market;
 pub mod root;
 pub mod settings;
 pub mod stocks;
+pub mod strategy;
 pub mod watchlist;
 pub mod ws;

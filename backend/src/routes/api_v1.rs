@@ -15,6 +15,7 @@ use super::auth as auth_routes;
 use super::market as market_routes;
 use super::settings as settings_routes;
 use super::stocks as stock_routes;
+use super::strategy as strategy_routes;
 use super::watchlist as watchlist_routes;
 use super::ws as ws_routes;
 use crate::middleware;
@@ -38,6 +39,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let stock_router: Router<AppState> = stock_routes::router(state.clone());
     let market_router: Router<AppState> = market_routes::router(state.clone());
     let watchlist_router: Router<AppState> = watchlist_routes::router(state.clone());
+    let strategy_router: Router<AppState> = strategy_routes::router(state.clone());
     let ai_router: Router<AppState> = ai_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
@@ -52,6 +54,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/stocks", stock_router)
         .nest("/market", market_router)
         .nest("/watchlist", watchlist_router)
+        .nest("/strategies", strategy_router)
         .nest("/ai", ai_router)
         .route_layer(from_fn_with_state(
             state.clone(),

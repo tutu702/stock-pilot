@@ -17,6 +17,7 @@ import AppShell from './components/AppShell';
 import ResolutionGate from './components/ResolutionGate';
 import { ToastProvider } from './components/Toast';
 import { AnonymousOnly, ProtectedRoute } from './auth/guards';
+import BacktestPage from './pages/Backtest';
 import ForgotPasswordPage from './pages/ForgotPassword';
 import HealthProbePage from './pages/HealthProbe';
 import HomePage from './pages/Home';
@@ -96,7 +97,7 @@ export default function App() {
             <Route path="/strategies" element={<StrategiesPage />} />
             <Route path="/strategies/new" element={<StrategyDetailPage />} />
             <Route path="/strategies/:id" element={<StrategyDetailPage />} />
-            <Route path="/backtest" element={<Placeholder name="回测" />} />
+            <Route path="/backtest" element={<BacktestPage />} />
             <Route path="/settings" element={<Placeholder name="设置" />} />
             {/* Tiny sanity-check route, used by Issue #26 smoke tests. */}
             <Route path="/health" element={<HealthProbePage />} />

@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod auth;
+pub mod backtest;
 pub mod indicators;
 pub mod kline;
 pub mod sandbox;

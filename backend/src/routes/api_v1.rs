@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::ai as ai_routes;
 use super::auth as auth_routes;
+use super::backtest as backtest_routes;
 use super::market as market_routes;
 use super::settings as settings_routes;
 use super::stocks as stock_routes;
@@ -40,6 +41,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let market_router: Router<AppState> = market_routes::router(state.clone());
     let watchlist_router: Router<AppState> = watchlist_routes::router(state.clone());
     let strategy_router: Router<AppState> = strategy_routes::router(state.clone());
+    let backtest_router: Router<AppState> = backtest_routes::router(state.clone());
     let ai_router: Router<AppState> = ai_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
@@ -55,6 +57,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/market", market_router)
         .nest("/watchlist", watchlist_router)
         .nest("/strategies", strategy_router)
+        .nest("/backtest", backtest_router)
         .nest("/ai", ai_router)
         .route_layer(from_fn_with_state(
             state.clone(),

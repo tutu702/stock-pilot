@@ -14,6 +14,7 @@ use super::ai as ai_routes;
 use super::auth as auth_routes;
 use super::backtest as backtest_routes;
 use super::market as market_routes;
+use super::news as news_routes;
 use super::settings as settings_routes;
 use super::stocks as stock_routes;
 use super::strategy as strategy_routes;
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let strategy_router: Router<AppState> = strategy_routes::router(state.clone());
     let backtest_router: Router<AppState> = backtest_routes::router(state.clone());
     let ai_router: Router<AppState> = ai_routes::router(state.clone());
+    let news_router: Router<AppState> = news_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
@@ -58,6 +60,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/watchlist", watchlist_router)
         .nest("/strategies", strategy_router)
         .nest("/backtest", backtest_router)
+        .nest("/news", news_router)
         .nest("/ai", ai_router)
         .route_layer(from_fn_with_state(
             state.clone(),

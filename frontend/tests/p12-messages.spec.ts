@@ -3,8 +3,9 @@
  *
  * Covers the AC item that has frontend-only assertions:
  *   AC §2 — unread badge updates without manual refresh (polling 10s
- *           or React Query refetch on focus) — exercised via the bell
- *           badge in the AppShell.
+ *           or React Query refetch on focus). We exercise the second
+ *           OR-clause via the bell badge in the AppShell, since the
+ *           10s background poll has been removed.
  *
  * Backend dependency (Issue #18) is not yet implemented. The page
  * renders a graceful notice on 404/501; we stub the GET + unread-count

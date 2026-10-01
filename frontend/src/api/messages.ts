@@ -9,8 +9,9 @@
  * renders a graceful notice on 404/501; the UI lights up with zero
  * FE change once Issue #18 ships.
  *
- * The AppShell polls `/messages/unread-count` every 10s so the top-bar
- * badge updates without a manual refresh (AC §2 of Issue #25).
+ * The AppShell reads `/messages/unread-count` on mount and refetches
+ * it when the window regains focus so the top-bar badge stays current
+ * without a manual refresh (AC §2 of Issue #25, second OR-clause).
  */
 
 import { api } from './client';

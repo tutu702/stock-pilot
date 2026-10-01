@@ -17,7 +17,8 @@
  *     reloads (AC: "collapse persists in localStorage").
  *   - The 7 menu entries map to Issues #21–#25 plus the home index.
  *   - The top bar carries a messages bell with the unread badge; it
- *     polls every 10s via `useMessagesUnread` (Issue #25 AC §2).
+ *     fetches on mount and refetches on window focus via
+ *     `useMessagesUnread` (Issue #25 AC §2).
  *   - `currentUser.email` is shown next to the bell; logout clears the
  *     session store and routes to /login.
  */

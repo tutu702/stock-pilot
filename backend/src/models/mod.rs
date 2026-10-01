@@ -5,12 +5,14 @@
 
 pub mod backtest;
 pub mod market;
+pub mod messages;
 pub mod news;
 pub mod strategy;
 pub mod watchlist;
 
 pub use backtest::*;
 pub use market::*;
+pub use messages::*;
 pub use news::*;
 pub use strategy::*;
 pub use watchlist::*;

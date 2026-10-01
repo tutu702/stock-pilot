@@ -9,6 +9,7 @@ pub mod auth;
 pub mod backtest;
 pub mod indicators;
 pub mod kline;
+pub mod messages;
 pub mod news;
 pub mod sandbox;
 pub mod settings;

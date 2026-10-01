@@ -37,6 +37,8 @@ use crate::models::backtest::{
     BacktestCost, BacktestEnvelope, BacktestListResponse, BacktestQueuedResponse,
     BacktestReportDto, BacktestStatus, BacktestTaskDto, BacktestTaskRow, CreateBacktestRequest,
 };
+use crate::models::messages::MessageCategory;
+use crate::services::messages as msg_svc;
 
 // ============================================================================
 // Public entry points
@@ -392,10 +394,10 @@ async fn run_worker(
             .execute(&db)
             .await;
             // Post a notification.
-            post_notification(
+            let _ = msg_svc::insert_notification(
                 &db,
                 user_id,
-                "backtest_done",
+                MessageCategory::BacktestDone,
                 &format!("回测已完成：策略 {}", req.strategy_id),
                 Some(&format!("总收益 {:.2}% · 最大回撤 {:.2}%",
                     report.metrics.total_return * 100.0,
@@ -420,37 +422,14 @@ async fn fail_task(db: &PgPool, task_id: Uuid, user_id: Uuid, msg: &str) {
     .bind(Utc::now())
     .execute(db)
     .await;
-    post_notification(
+    let _ = msg_svc::insert_notification(
         db,
         user_id,
-        "backtest_done",
+        MessageCategory::BacktestDone,
         "回测失败",
         Some(msg),
         Some(&format!("/backtest/{task_id}")),
     )
-    .await;
-}
-
-/// Insert a notification into the user-facing inbox. Errors are
-/// swallowed — a failed notification must not fail the worker.
-async fn post_notification(
-    db: &PgPool,
-    user_id: Uuid,
-    category: &str,
-    title: &str,
-    body: Option<&str>,
-    link: Option<&str>,
-) {
-    let _ = sqlx::query(
-        "INSERT INTO notifications (user_id, category, title, body, link)
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(user_id)
-    .bind(category)
-    .bind(title)
-    .bind(body)
-    .bind(link)
-    .execute(db)
     .await;
 }
 

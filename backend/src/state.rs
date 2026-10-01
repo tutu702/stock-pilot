@@ -22,6 +22,28 @@ use crate::services::stocks::{load_profiles, StockProfile};
 /// for the full schema (was previously split into 8 sqlx migrations).
 const INIT_SQL: &str = include_str!("../init_db.sql");
 
+/// Idempotent ALTERs applied AFTER the schema bootstrap. These cover
+/// columns that were appended to `init_db.sql` after the live DB was
+/// first initialised. Postgres' `ADD COLUMN IF NOT EXISTS` (>= 9.6)
+/// makes every entry a no-op when the column already exists — safe to
+/// run on every boot.
+///
+/// Production envs should bypass this and run `make migrate` instead.
+const SCHEMA_PATCHES: &str = r#"
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS default_watchlist_group varchar(64);
+ALTER TABLE news      ADD COLUMN IF NOT EXISTS url text;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link text;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS weight_method varchar(16) NOT NULL DEFAULT 'equal';
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS rebalance varchar(16) NOT NULL DEFAULT 'daily';
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS benchmark varchar(16) NOT NULL DEFAULT 'SH000300';
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS started_at timestamptz;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error text;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS progress int NOT NULL DEFAULT 0;
+ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS tags varchar(32)[] NOT NULL DEFAULT '{}';
+ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS star_count int NOT NULL DEFAULT 0;
+"#;
+
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
@@ -76,6 +98,30 @@ impl AppState {
         // populated database doesn't fail on every restart.
         if config.env != "production" && !schema_initialized(&db).await? {
             sqlx::raw_sql(INIT_SQL).execute(&db).await?;
+        }
+
+        // Schema patches — idempotent `ADD COLUMN IF NOT EXISTS` for any
+        // column added to `init_db.sql` after the live DB was first
+        // initialised. Skipped in production where migrations are
+        // operator-controlled via `make migrate`.
+        if config.env != "production" && schema_initialized(&db).await? {
+            for stmt in SCHEMA_PATCHES.split(';') {
+                let trimmed = stmt.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Err(e) = sqlx::query(trimmed).execute(&db).await {
+                    // Patches must NEVER block boot — log and continue.
+                    // Most likely cause for an error is "column already
+                    // exists with a different type", which is benign in
+                    // dev sandboxes.
+                    tracing::warn!(
+                        err = %e,
+                        stmt = trimmed,
+                        "schema patch failed (continuing)"
+                    );
+                }
+            }
         }
 
         // Redis. ConnectionManager wraps a single multiplexed connection

@@ -1,9 +1,9 @@
 /**
- * AppShell — Issue #19.
+ * AppShell — Issue #19 + Issue #25.
  *
  * The fixed layout used by every authenticated route:
  *   ┌─────────┬──────────────────────────────┐
- *   │ Brand   │  Top bar (user + logout)    │
+ *   │ Brand   │  Top bar (unread + logout)  │
  *   │         ├──────────────────────────────┤
  *   │ Nav     │                              │
  *   │ (220px) │  Page content                │
@@ -13,19 +13,20 @@
  *   └─────────┴──────────────────────────────┘
  *
  * Behaviour notes:
- *   - Sidebar collapses 220 → 60 px via the localStorage-backed
- *     `useUiStore`. Persists across reloads (AC: "collapse persists in
- *     localStorage").
- *   - `currentUser.email` is shown in the top bar; logout clears the
+ *   - Sidebar collapses 220 → 60 px via localStorage. Persists across
+ *     reloads (AC: "collapse persists in localStorage").
+ *   - The 7 menu entries map to Issues #21–#25 plus the home index.
+ *   - The top bar carries a messages bell with the unread badge; it
+ *     polls every 10s via `useMessagesUnread` (Issue #25 AC §2).
+ *   - `currentUser.email` is shown next to the bell; logout clears the
  *     session store and routes to /login.
- *   - The 6 menu entries map 1:1 to Issues #22–#25 — placeholders exist
- *     for the not-yet-built routes so the shell renders end-to-end.
  */
 
 import { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 
 import { useSessionStore } from '../auth/store';
+import { useMessagesUnread } from '../hooks/useMessagesUnread';
 import styles from './AppShell.module.css';
 
 interface NavEntry {
@@ -40,6 +41,8 @@ const NAV: NavEntry[] = [
   { to: '/watchlist', label: '自选', icon: '⭐' },
   { to: '/strategies', label: '策略', icon: '🎯' },
   { to: '/backtest', label: '回测', icon: '🧪' },
+  { to: '/news', label: '资讯', icon: '📰' },
+  { to: '/messages', label: '消息', icon: '🔔' },
   { to: '/settings', label: '设置', icon: '⚙️' },
 ];
 
@@ -55,6 +58,8 @@ export default function AppShell() {
   const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed());
   const email = useSessionStore((s) => s.email);
   const clearSession = useSessionStore((s) => s.clearSession);
+  const unread = useMessagesUnread();
+  const unreadCount = unread.data?.unread ?? 0;
 
   const toggle = () => {
     setCollapsed((prev) => {
@@ -123,6 +128,19 @@ export default function AppShell() {
       <header className={styles.topbar}>
         <div /> {/* spacer — left side intentionally empty for now */}
         <div className={styles.topbarRight}>
+          <Link
+            to="/messages"
+            className={styles.bellLink}
+            aria-label={`消息中心，未读 ${unreadCount}`}
+            data-testid="messages-bell"
+          >
+            <span aria-hidden="true">🔔</span>
+            {unreadCount > 0 && (
+              <span className={styles.bellBadge} data-testid="messages-bell-badge">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </Link>
           {email && <span className={styles.userEmail}>{email}</span>}
           <button
             type="button"

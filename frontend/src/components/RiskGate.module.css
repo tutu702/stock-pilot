@@ -1,0 +1,86 @@
+/* RiskGate — full-screen overlay card (Issue #25 AC §3). */
+
+.wrap {
+  position: fixed;
+  inset: 0;
+  background: var(--body-bg);
+  display: grid;
+  place-items: center;
+  z-index: var(--z-modal);
+  padding: var(--space-6);
+}
+
+.title {
+  margin: 0 0 var(--space-2) 0;
+  font-size: var(--font-size-2xl);
+  color: var(--body-text);
+}
+
+.subtitle {
+  margin: 0 0 var(--space-4) 0;
+  color: var(--body-text-muted);
+  line-height: var(--line-height-loose);
+}
+
+.card {
+  width: min(560px, 100%);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: var(--space-8);
+  box-shadow: var(--shadow-lg);
+}
+
+.list {
+  margin: 0 0 var(--space-6) 0;
+  padding-left: var(--space-6);
+  color: var(--body-text);
+  line-height: var(--line-height-loose);
+}
+
+.list li + li {
+  margin-top: var(--space-2);
+}
+
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  margin-bottom: var(--space-4);
+}
+
+.checkbox input {
+  width: 18px;
+  height: 18px;
+}
+
+.submit {
+  width: 100%;
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+  border: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-weight: var(--font-weight-semibold);
+  transition: background var(--motion-fast) var(--ease-standard);
+}
+
+.submit:hover:not(:disabled) {
+  background: var(--color-primary-600);
+}
+
+.error {
+  margin-bottom: var(--space-3);
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.note {
+  margin: var(--space-3) 0 0 0;
+  color: var(--body-text-muted);
+  font-size: var(--font-size-sm);
+}

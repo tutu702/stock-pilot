@@ -196,6 +196,42 @@
   background-color: var(--color-n-100);
 }
 
+.bellLink {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  color: var(--body-text);
+  text-decoration: none;
+  font-size: var(--font-size-md);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.bellLink:hover {
+  background-color: var(--color-n-100);
+  text-decoration: none;
+}
+
+.bellBadge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-danger);
+  color: var(--color-n-0);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+
 /* ── Content ─────────────────────────────────────────────────────── */
 
 .content {

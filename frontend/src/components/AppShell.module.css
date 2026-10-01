@@ -1,10 +1,19 @@
+/**
+ * AppShell styles — sidebar-only layout (Issue #19 + Issue #25).
+ *
+ * The shell owns just the left navigation column; each page renders
+ * its own header inside `.content`. The sidebar carries:
+ *   - brand
+ *   - primary nav
+ *   - "系统" section label + secondary nav
+ *   - user card (avatar + email + tier + logout)
+ *   - collapse toggle
+ */
+
 .shell {
   display: grid;
   grid-template-columns: var(--shell-width) 1fr;
-  grid-template-rows: var(--topbar-height) 1fr;
-  grid-template-areas:
-    'sidebar topbar'
-    'sidebar content';
+  grid-template-areas: 'sidebar content';
   min-height: 100vh;
   background-color: var(--body-bg);
   color: var(--body-text);
@@ -24,6 +33,8 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding: var(--space-3) var(--space-2);
+  gap: var(--space-2);
 }
 
 .brand {
@@ -31,8 +42,7 @@
   align-items: center;
   gap: var(--space-3);
   height: var(--topbar-height);
-  padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--border-color);
+  padding: 0 var(--space-3);
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
   color: var(--body-text);
@@ -40,15 +50,15 @@
 
 .brandLogo {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   background: var(--color-primary-500);
   color: var(--color-n-0);
   border-radius: var(--radius-md);
   font-weight: var(--font-weight-bold);
-  font-size: var(--font-size-base);
+  font-size: var(--font-size-md);
 }
 
 .brandText {
@@ -61,21 +71,20 @@
   display: none;
 }
 
+/* ── Nav ─────────────────────────────────────────────────────────── */
+
 .nav {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  padding: var(--space-3) 0;
-  gap: var(--space-1);
+  gap: 2px;
 }
 
 .navItem {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 var(--space-4);
-  height: 40px;
-  margin: 0 var(--space-2);
+  padding: 0 var(--space-3);
+  height: 38px;
   border-radius: var(--radius-md);
   color: var(--body-text-muted);
   font-size: var(--font-size-base);
@@ -84,6 +93,7 @@
   transition:
     background-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard);
+  position: relative;
 }
 
 .navItem:hover {
@@ -109,7 +119,6 @@
   height: 20px;
   display: grid;
   place-items: center;
-  font-size: 16px;
 }
 
 .navLabel {
@@ -121,28 +130,138 @@
   display: none;
 }
 
-/* ── Sidebar footer (collapse + avatar) ─────────────────────────── */
+.navBadge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-danger);
+  color: var(--color-n-0);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
 
-.sidebarFooter {
-  padding: var(--space-3);
-  border-top: 1px solid var(--border-color);
+/* ── Nav section (system) ────────────────────────────────────────── */
+
+.navSection {
+  margin-top: var(--space-2);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
+
+.navSectionLabel {
+  padding: 0 var(--space-3);
+  font-size: 12px;
+  color: var(--body-text-muted);
+  letter-spacing: 0.04em;
+}
+
+.navSectionLabelHidden {
+  display: none;
+}
+
+/* ── User card ───────────────────────────────────────────────────── */
+
+.userCard {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2);
+  border-top: 1px solid var(--border-color);
+  padding-top: var(--space-3);
+}
+
+.userAvatar {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+  display: grid;
+  place-items: center;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-base);
+}
+
+.userInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.userInfoHidden {
+  display: none;
+}
+
+.userEmail {
+  font-size: var(--font-size-sm);
+  color: var(--body-text);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.userTier {
+  appearance: none;
+  align-self: flex-start;
+  background: linear-gradient(135deg, #f5a623, #f08b6c);
+  color: #fff;
+  border: none;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  border-radius: var(--radius-pill);
+  cursor: default;
+  letter-spacing: 0.02em;
+}
+
+.userLogout {
+  flex-shrink: 0;
+  appearance: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--body-text-muted);
+  border-radius: var(--radius-md);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.userLogout:hover {
+  background-color: var(--color-n-100);
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+/* ── Collapse toggle ─────────────────────────────────────────────── */
 
 .collapseBtn {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  width: 100%;
-  height: 36px;
+  width: calc(100% - var(--space-3));
+  margin: 0 var(--space-1) var(--space-1);
+  height: 32px;
   background: transparent;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
+  border: none;
   color: var(--body-text-muted);
   font-size: var(--font-size-sm);
+  border-radius: var(--radius-md);
+  cursor: pointer;
 }
 
 .collapseBtn:hover {
@@ -158,89 +277,14 @@
   display: none;
 }
 
-/* ── Top bar ─────────────────────────────────────────────────────── */
-
-.topbar {
-  grid-area: topbar;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 var(--space-6);
-  background-color: var(--surface-bg);
-  border-bottom: 1px solid var(--border-color);
-  box-shadow: var(--shadow-xs);
-}
-
-.topbarRight {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.userEmail {
-  font-size: var(--font-size-sm);
-  color: var(--body-text-muted);
-}
-
-.logoutBtn {
-  height: 32px;
-  padding: 0 var(--space-3);
-  background: transparent;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  color: var(--body-text);
-  font-size: var(--font-size-sm);
-}
-
-.logoutBtn:hover {
-  background-color: var(--color-n-100);
-}
-
-.bellLink {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  color: var(--body-text);
-  text-decoration: none;
-  font-size: var(--font-size-md);
-  transition: background-color var(--motion-fast) var(--ease-standard);
-}
-
-.bellLink:hover {
-  background-color: var(--color-n-100);
-  text-decoration: none;
-}
-
-.bellBadge {
-  position: absolute;
-  top: 0;
-  right: 0;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: var(--radius-pill);
-  background: var(--color-danger);
-  color: var(--color-n-0);
-  font-size: 10px;
-  font-weight: var(--font-weight-semibold);
-  display: grid;
-  place-items: center;
-  line-height: 1;
-}
-
 /* ── Content ─────────────────────────────────────────────────────── */
 
 .content {
   grid-area: content;
   overflow: auto;
-  padding: var(--space-6);
+  background: var(--body-bg);
 }
 
 .contentInner {
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  height: 100%;
 }

@@ -24,6 +24,7 @@ import { AnonymousOnly, ProtectedRoute } from './auth/guards';
 import BacktestPage from './pages/Backtest';
 import ForgotPasswordPage from './pages/ForgotPassword';
 import HealthProbePage from './pages/HealthProbe';
+import AboutPage from './pages/About';
 import HomePage from './pages/Home';
 import LoginPage from './pages/Login';
 import MarketPage from './pages/Market';
@@ -104,6 +105,7 @@ export default function App() {
             <Route path="/news" element={<NewsPage />} />
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/about" element={<AboutPage />} />
             {/* Tiny sanity-check route, used by Issue #26 smoke tests. */}
             <Route path="/health" element={<HealthProbePage />} />
           </Route>

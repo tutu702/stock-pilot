@@ -94,14 +94,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const removeOne = useCallback((id: number) => dismiss(id), []);
 
   return (
-    <ToastCtx.Provider value={api}>
+    <ToastCtx value={api}>
       {children}
       <div className={styles.toastRegion} aria-live="polite" aria-atomic="true">
         {items.map((t) => (
           <ToastView key={t.id} toast={t} onDismiss={removeOne} />
         ))}
       </div>
-    </ToastCtx.Provider>
+    </ToastCtx>
   );
 }
 

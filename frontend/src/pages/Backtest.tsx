@@ -713,7 +713,7 @@ function MetricCard({
 }
 
 function EquityCurve({ points }: { points: { ts: string; equity: string; benchmark: string }[] }) {
-  const ref = useRef<SVGSVGElement>(null);
+  const ref = useRef<SVGSVGElement | null>(null);
   const size = useChartSize(ref);
 
   if (points.length < 2) {
@@ -960,7 +960,7 @@ function CopyModal({
 
 /** Track the SVG's actual rendered size so the equity curve draws
  *  at full container width. */
-function useChartSize(ref: React.RefObject<SVGSVGElement>) {
+function useChartSize(ref: React.RefObject<SVGSVGElement | null>) {
   const [size, setSize] = useState({ w: 0, h: 0 });
   useEffect(() => {
     if (!ref.current) return;

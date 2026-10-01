@@ -19,13 +19,14 @@
 
 import { api } from './client';
 
-/** Per SPEC §4.9 — the 4 supported AI scenes. */
-export type Scene = 'market' | 'stock' | 'industry' | 'free';
+/** Per SPEC §4.9 — the 5 supported AI scenes. */
+export type Scene = 'market' | 'stock' | 'industry' | 'strategy' | 'free';
 
 export const SCENE_LABELS: Record<Scene, string> = {
   market: '大盘复盘',
   stock: '个股分析',
   industry: '行业研究',
+  strategy: '策略生成',
   free: '自由提问',
 };
 

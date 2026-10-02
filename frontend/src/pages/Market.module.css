@@ -1,276 +1,569 @@
+/**
+ * Market dashboard (P05) — Issue #21.
+ *
+ * Pen P05 rev layout:
+ *   .page      ← outer shell (full viewport height)
+ *   .body      ← content gutter (12pt below header bar)
+ *   .hero       ← title row with refresh button
+ *   .indexRow   ← 4 index cards (auto-fit)
+ *   .statsRow   ← 3 summary cards
+ *   .rankRow    ← 2-up section (sector + stock rank)
+ *
+ * Token usage:
+ *   - up/down   → only on price / pct values (A-share rule)
+ *   - primary   → active tab indicator, refresh button border
+ *   - surface   → card backgrounds
+ *   - spacing   → 4-pt scale (--space-*)
+ */
+
 .page {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  min-height: 100%;
+  background: var(--body-bg);
 }
 
-.header {
+.body {
+  padding: var(--space-6) var(--space-8);
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  min-height: 100%;
+}
+
+/* ── Hero ──────────────────────────────────────────────────────────── */
+
+.hero {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
 }
 
-.title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--font-size-2xl);
-  font-weight: var(--font-weight-semibold);
-}
-
-.statusBar {
+.heroLeft {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--space-3);
   flex-wrap: wrap;
 }
 
-.statusBadge {
+.heroTitle {
+  margin: 0;
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--body-text);
+}
+
+.heroDate {
+  font-size: var(--font-size-base);
+  color: var(--body-text-muted);
+  font-family: var(--font-mono);
+}
+
+.sessionBadge {
   display: inline-flex;
   align-items: center;
-  padding: 2px var(--space-2);
-  font-size: var(--font-size-xs);
+  padding: 2px 10px;
+  font-size: 11px;
   border-radius: var(--radius-pill);
   font-weight: var(--font-weight-medium);
 }
 
-.statusBadgeOpen {
-  background: var(--color-success);
-  color: var(--color-n-0);
+.sessionBadgeOpen {
+  background: rgba(31, 166, 84, 0.12);
+  color: var(--color-success);
 }
 
-.statusBadgeClosed {
+.sessionBadgeClosed {
   background: var(--color-n-200);
-  color: var(--body-text);
+  color: var(--body-text-muted);
 }
 
-.degradedBadge {
+[data-theme='dark'] .sessionBadgeClosed {
+  background: var(--color-n-200);
+}
+
+.refreshBtn {
+  appearance: none;
   display: inline-flex;
   align-items: center;
-  padding: 2px var(--space-2);
-  font-size: var(--font-size-xs);
-  border-radius: var(--radius-pill);
-  background: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-
-.statusTime {
-  color: var(--body-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.statusError {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--color-danger);
-}
-
-.statusError button {
-  padding: var(--space-1) var(--space-3);
-  background: var(--color-danger);
-  color: var(--color-n-0);
-  border: none;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-
-.section {
-  background: var(--surface-bg);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  padding: var(--space-4);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
 }
 
-.sectionTitle {
-  margin: 0 0 var(--space-4);
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
+.refreshBtn:hover {
+  border-color: var(--color-primary-500);
+  color: var(--color-primary-600);
 }
 
-.indexGrid {
+/* ── Index row ─────────────────────────────────────────────────────── */
+
+.indexRow {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(4, 1fr);
   gap: var(--space-4);
 }
 
+@media (max-width: 1100px) {
+  .indexRow { grid-template-columns: repeat(2, 1fr); }
+}
+
 .indexCard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-3);
-  background: var(--body-bg);
+  background: var(--surface-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  position: relative;
+  overflow: hidden;
+}
+
+.indexHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.indexTitle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
 }
 
 .indexName {
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
+.indexCode {
+  font-size: 11px;
   color: var(--body-text-muted);
+  font-family: var(--font-mono);
+}
+
+.indexMarketTag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-n-100);
+  color: var(--body-text-muted);
+  letter-spacing: 0.02em;
 }
 
 .indexPrice {
-  font-size: var(--font-size-2xl);
-  font-weight: var(--font-weight-semibold);
+  font-size: 26px;
+  font-weight: var(--font-weight-bold);
+  color: var(--body-text);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
 }
 
 .indexChange {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  font-size: var(--font-size-sm);
+  font-size: 13px;
   font-weight: var(--font-weight-medium);
-}
-
-.indexChangePct {
-  color: inherit;
-}
-
-.statsRow {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: var(--space-4);
-}
-
-.statCell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: var(--space-3);
-  background: var(--body-bg);
-  border-radius: var(--radius-md);
-}
-
-.statLabel {
-  font-size: var(--font-size-xs);
-  color: var(--body-text-muted);
-  margin-bottom: var(--space-1);
-}
-
-.statValue {
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
-.statValue.up {
-  color: var(--up);
+.indexDot {
+  color: var(--body-text-muted);
+  font-size: 11px;
 }
 
-.statValue.down {
-  color: var(--down);
+.indexSpark {
+  height: 28px;
+  width: 100%;
+  margin-top: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-n-100);
 }
 
-.rankGrid {
+.sparkUp {
+  background: linear-gradient(180deg, rgba(200, 50, 58, 0.10) 0%, rgba(200, 50, 58, 0.03) 100%);
+  border-top: 1px solid rgba(200, 50, 58, 0.18);
+}
+
+.sparkDown {
+  background: linear-gradient(180deg, rgba(17, 122, 63, 0.10) 0%, rgba(17, 122, 63, 0.03) 100%);
+  border-top: 1px solid rgba(17, 122, 63, 0.18);
+}
+
+.sparkFlat {
+  background: var(--color-n-100);
+  border-top: 1px solid var(--border-color);
+}
+
+.indexError {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 13px;
+  color: var(--body-text-muted);
+}
+
+.indexRetry {
+  appearance: none;
+  padding: 2px var(--space-3);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--body-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.indexRetry:hover {
+  border-color: var(--color-primary-500);
+  color: var(--color-primary-600);
+}
+
+/* ── Stats row ─────────────────────────────────────────────────────── */
+
+.statsRow {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(3, 1fr);
   gap: var(--space-4);
 }
 
-.rankCard {
-  background: var(--body-bg);
+@media (max-width: 1100px) {
+  .statsRow { grid-template-columns: 1fr; }
+}
+
+.statsCard {
+  background: var(--surface-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: var(--space-3);
+  padding: var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.statsIcon {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-md);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.icon_pulse {
+  background: rgba(200, 50, 58, 0.12);
+  color: var(--up);
+}
+
+.icon_bolt {
+  background: rgba(31, 166, 84, 0.12);
+  color: var(--color-success);
+}
+
+.icon_amount {
+  background: rgba(30, 94, 255, 0.12);
+  color: var(--color-primary-500);
+}
+
+.statsBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1;
+}
+
+.statsLabel {
+  font-size: 13px;
+  color: var(--body-text-muted);
+}
+
+.statsInline {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 20px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.statsLoading {
+  font-size: 20px;
+  color: var(--body-text-muted);
+}
+
+.statsError {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 13px;
+  color: var(--body-text-muted);
+}
+
+.dotSep,
+.up,
+.down {
+  color: var(--body-text-muted);
+}
+
+.up { color: var(--up); }
+.down { color: var(--down); }
+
+.slashSep {
+  margin: 0 4px;
+  color: var(--body-text-muted);
+}
+
+/* ── Rank row ──────────────────────────────────────────────────────── */
+
+.rankRow {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: var(--space-4);
+}
+
+@media (max-width: 1100px) {
+  .rankRow { grid-template-columns: 1fr; }
+}
+
+.rankCard {
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 .rankHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-2);
+  gap: var(--space-3);
 }
 
 .rankTitle {
   margin: 0;
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
 }
 
-.rankRetry {
-  font-size: var(--font-size-xs);
-  padding: 2px var(--space-2);
-  border: 1px solid var(--border-color);
-  background: var(--surface-bg);
-  border-radius: var(--radius-sm);
+.tabs {
+  display: flex;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.tab {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--body-text-muted);
   cursor: pointer;
+  position: relative;
+  transition: color 120ms ease;
 }
 
-.rankList {
+.tab:hover {
+  color: var(--body-text);
+}
+
+.tabActive {
+  color: var(--color-primary-600);
+  font-weight: var(--font-weight-semibold);
+}
+
+.tabActive::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--color-primary-500);
+  border-radius: 2px;
+}
+
+/* ── Sector list ───────────────────────────────────────────────────── */
+
+.sectorList {
   list-style: none;
-  padding: 0;
   margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
+}
+
+.sectorRow {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.sectorRow:last-of-type {
+  border-bottom: none;
+}
+
+.sectorRank {
+  font-size: 13px;
+  color: var(--body-text-muted);
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+.sectorMid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sectorName {
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.sectorLeader {
+  font-size: 11px;
+  color: var(--body-text-muted);
+  display: flex;
+  align-items: baseline;
   gap: var(--space-1);
 }
 
-.rankRow {
-  display: grid;
-  grid-template-columns: 28px 1fr 80px 80px;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
-}
-
-.rankRow:hover {
-  background: var(--surface-bg);
-}
-
-.rankRank {
-  text-align: center;
-  font-weight: var(--font-weight-medium);
+.sectorLeaderCode {
+  font-family: var(--font-mono);
   color: var(--body-text-muted);
-  font-size: var(--font-size-xs);
 }
 
-.rankName {
+.sectorLeaderName {
+  color: var(--body-text-muted);
+}
+
+.sectorPct {
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.sectorHint {
+  padding: var(--space-2) var(--space-3);
+  font-size: 12px;
+  color: var(--body-text-muted);
+  background: var(--body-bg);
+  border-radius: var(--radius-sm);
+  text-align: center;
+}
+
+/* ── Stock rank table ───────────────────────────────────────────────── */
+
+.stockTableWrap {
   display: flex;
   flex-direction: column;
-  color: var(--body-text);
+  gap: var(--space-2);
+}
+
+.stockTableHead,
+.stockRow {
+  display: grid;
+  grid-template-columns: 84px 1fr 1fr 1fr 80px;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.stockTableHead {
+  padding: 0 var(--space-2) var(--space-2);
+  font-size: 11px;
+  color: var(--body-text-muted);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.stockTableBody {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stockRow {
+  padding: var(--space-2) var(--space-2);
+  font-size: 13px;
+  border-radius: var(--radius-sm);
   text-decoration: none;
 }
 
-.rankCode {
-  color: var(--body-text-muted);
-  font-size: var(--font-size-xs);
+.stockRow:hover {
+  background: var(--body-bg);
+}
+
+.stockCode {
   font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--body-text-muted);
+  text-decoration: none;
 }
 
-.rankMetric {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.stockName {
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.rankPct {
-  text-align: right;
+.stockPrice {
   font-variant-numeric: tabular-nums;
   font-weight: var(--font-weight-medium);
+  color: var(--body-text);
 }
 
-.rankEmpty {
-  padding: var(--space-3);
+.stockRatio {
+  font-variant-numeric: tabular-nums;
+  color: var(--body-text-muted);
+  font-size: 12px;
+}
+
+.right {
+  text-align: right;
+}
+
+.stockTableLoading {
+  padding: var(--space-4);
   text-align: center;
+  font-size: 13px;
   color: var(--body-text-muted);
 }
 
-.sectionError {
+.stockTableError {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3);
-  color: var(--color-danger);
-  background: var(--color-danger-bg);
-  border-radius: var(--radius-md);
-}
-
-.sectionError button {
-  margin-left: auto;
-  padding: var(--space-1) var(--space-3);
-  background: var(--color-danger);
-  color: var(--color-n-0);
-  border: none;
-  border-radius: var(--radius-md);
-  cursor: pointer;
+  font-size: 13px;
+  color: var(--body-text-muted);
 }

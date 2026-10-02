@@ -60,7 +60,6 @@ export default function WatchlistPage() {
   const list = useQuery({
     queryKey: ['watchlist'],
     queryFn: watchlistApi.list,
-    refetchInterval: 8000,
     retry: false,
   });
   const groups = useQuery({

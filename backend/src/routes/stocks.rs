@@ -1,14 +1,12 @@
-//! Stock routes — Issue #8 + #9 (SPEC §4.5).
+//! 个股路由。
 //!
-//! All endpoints validate `:code` first (returns 400
-//! `validation.required` on a malformed ticker); `/api/v1/stocks/:code`
-//! requires a valid JWT so the `is_watchlisted` flag can be scoped to the
-//! caller.
+//! 所有端点先校验 `:code`(不合法直接返回 400 `validation.required`);
+//! `/api/v1/stocks/:code` 需要有效 JWT,因为 `is_watchlisted` 标志
+//! 需要按调用者 scope。
 //!
-//! The other endpoints (kline, intraday, fundamentals, search) are also
-//! protected — SPEC §7.1 lists stock data under "any logged-in user".
-//! The router is mounted at `/stocks` inside `routes::api_v1::protected`,
-//! so the routes below are relative to that mount.
+//! 其它端点(kline,intraday,fundamentals)同样受保护,要求登录。
+//! 路由挂在 `/stocks` 下,位于 `routes::api_v1::protected` 内,以下
+//! 路径相对该 mount。
 
 use axum::{
     extract::{Path, Query, State},
@@ -16,12 +14,11 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize as SerdeDeserialize;
-use std::sync::Arc;
 
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
-use crate::models::market::{Fundamentals, IntradayPoint, KlineResponse, SearchHit};
-use crate::services::kline::{self, CacheMetrics, KlineService};
+use crate::models::market::{Fundamentals, IntradayPoint, KlineResponse};
+use crate::services::kline::{self, KlineService};
 use crate::services::stocks::{self, StockDetail};
 use crate::state::AppState;
 
@@ -31,16 +28,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/:code/kline", get(kline))
         .route("/:code/intraday", get(intraday))
         .route("/:code/fundamentals", get(fundamentals))
-        .route("/search", get(search))
         .with_state(state)
 }
 
 // ---------------------------------------------------------------------------
-
-#[derive(SerdeDeserialize)]
-struct SearchQuery {
-    q: Option<String>,
-}
 
 #[derive(SerdeDeserialize)]
 struct KlineQuery {
@@ -64,7 +55,7 @@ async fn detail(
     Ok(Json(detail))
 }
 
-/// `GET /stocks/:code/kline?period=&from=&to=` — Issue #9.
+/// `GET /stocks/:code/kline?period=&from=&to=`
 async fn kline(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -114,17 +105,4 @@ async fn fundamentals(
     let svc = stocks::make_service(&state);
     let f = svc.fundamentals(&code).await?;
     Ok(Json(f))
-}
-
-async fn search(
-    State(state): State<AppState>,
-    Query(q): Query<SearchQuery>,
-) -> AppResult<Json<Vec<SearchHit>>> {
-    let query = q.q.unwrap_or_default();
-    if query.is_empty() {
-        return Err(AppError::ValidationRequired);
-    }
-    let svc = stocks::make_service(&state);
-    let hits = svc.search(&query)?;
-    Ok(Json(hits))
 }

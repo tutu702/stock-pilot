@@ -1,10 +1,9 @@
-//! Application error type.
+//! 应用错误类型。
 //!
-//! Maps to SPEC §4.2 codes + HTTP status. Every variant carries the
-//! exact code string required by the spec, so downstream handlers never
-//! have to think about which category a particular error lives in.
+//! 每个变体携带固定的错误码字符串,处理函数不需要关心变体属于哪一类。
+//! HTTP 状态由 `status()` 派生。
 //!
-//! Response envelope (per SPEC §4.1):
+//! 响应 envelope:
 //! ```json
 //! { "code": "auth.invalid_credentials",
 //!   "message": "邮箱或密码错误",
@@ -20,10 +19,9 @@ use serde_json::json;
 
 pub type AppResult<T> = std::result::Result<T, AppError>;
 
-/// All errors surfaced to the client. Variant names mirror the SPEC §4.2
-/// category codes — dropping the prefix in favour of the full code keeps
-/// handler call-sites short (`AppError::AuthInvalidCredentials`)
-/// while preserving the exact response code.
+/// All errors surfaced to the client. 变体名保留完整错误码前缀,
+/// 让 handler 调用处更短(`AppError::AuthInvalidCredentials`),
+/// 同时保持响应中的 code 与变体一致。
 ///
 /// `PartialEq` is derived to support `assert_eq!` in tests; the variants
 /// carry no payload beyond `String` (also compared by value).
@@ -87,9 +85,27 @@ pub enum AppError {
     #[error("回测任务不存在")]
     NotFoundTask,
 
+    #[error("股票 symbol 不存在")]
+    NotFoundSymbol,
+
+    #[error("部分股票 symbol 不存在: {0:?}")]
+    NotFoundSomeSymbols(Vec<String>),
+
+    #[error("分组不存在")]
+    NotFoundGroup,
+
     // --- conflict.* (409) ---------------------------------------------------
     #[error("资源已存在")]
     ConflictDuplicate,
+
+    #[error("自选已达上限")]
+    QuotaExceeded,
+
+    #[error("导入图片过多(上限 10 张)")]
+    ImportTooManyImages,
+
+    #[error("导入内容全部识别不出")]
+    ImportUnrecognized,
 
     // --- upstream.* (429 / 502 / 504) ---------------------------------------
     #[error("行情服务不可用")]
@@ -114,7 +130,7 @@ pub enum AppError {
 }
 
 impl AppError {
-    /// Returns the canonical SPEC §4.2 code for this error.
+    /// Returns the canonical error code for this error.
     pub fn code(&self) -> &'static str {
         match self {
             Self::ValidationInvalidEmail => "validation.invalid_email",
@@ -138,8 +154,15 @@ impl AppError {
             Self::NotFoundStrategy => "not_found.strategy",
             Self::NotFoundConversation => "not_found.conversation",
             Self::NotFoundTask => "not_found.task",
+            Self::NotFoundSymbol => "not_found.symbol",
+            Self::NotFoundSomeSymbols(_) => "not_found.some_symbols",
+            Self::NotFoundGroup => "not_found.group",
 
             Self::ConflictDuplicate => "conflict.duplicate",
+            Self::QuotaExceeded => "quota.exceeded",
+
+            Self::ImportTooManyImages => "import.too_many_images",
+            Self::ImportUnrecognized => "import.unrecognized",
 
             Self::UpstreamTickflow => "upstream.tickflow",
             Self::UpstreamLlmTimeout => "upstream.llm_timeout",
@@ -176,7 +199,15 @@ impl AppError {
             Self::NotFoundStock
             | Self::NotFoundStrategy
             | Self::NotFoundConversation
-            | Self::NotFoundTask => StatusCode::NOT_FOUND,
+            | Self::NotFoundTask
+            | Self::NotFoundSymbol
+            | Self::NotFoundGroup => StatusCode::NOT_FOUND,
+            Self::NotFoundSomeSymbols(_) => StatusCode::NOT_FOUND,
+
+            Self::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
+
+            Self::ImportTooManyImages => StatusCode::BAD_REQUEST,
+            Self::ImportUnrecognized => StatusCode::UNPROCESSABLE_ENTITY,
 
             // 409
             Self::AuthEmailRegistered | Self::ConflictDuplicate => StatusCode::CONFLICT,
@@ -248,9 +279,8 @@ impl From<anyhow::Error> for AppError {
 mod tests {
     use super::*;
 
-    /// SPEC §10.4 / Issue #2 AC: every §4.2 code reachable + maps to the
-    /// expected HTTP status. This is the single AC assertion point — failures
-    /// here mean an endpoint that *uses* the affected variant is mis-wired.
+    /// 所有错误码可达,且映射到预期 HTTP status。如果这个测试失败,
+    /// 说明有 endpoint 用到的变体和 status 对不上。
     #[test]
     fn all_spec_error_codes_have_expected_status() {
         let cases: &[(AppError, &str, u16)] = &[
@@ -322,7 +352,7 @@ mod tests {
                 err
             );
         }
-        // 25 cases total — matches SPEC §4.2 + rate_limit + internal fallback.
+        // 25 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
         assert_eq!(cases.len(), 25);
     }
 

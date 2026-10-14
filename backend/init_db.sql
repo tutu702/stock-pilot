@@ -49,8 +49,13 @@ CREATE INDEX idx_stock_basic_name ON stock_basic (name);
 CREATE INDEX idx_stock_basic_market ON stock_basic (market);
 
 -- ============================================================================
--- 002: watchlist + watchlist_group
--- Source: SPEC §3.2, PRD §7.3 + §7.4.
+-- 002: watchlist + watchlist_group (v2 — 多组并存 + enriched 字段)
+-- Source: SPEC §3.1, PRD §7.3 + §7.4 (Issue #028 重构).
+--
+-- 完全重构后的 schema：旧的 `group_name varchar(64)` 反范式字段废弃，
+-- 改为 `group_ids uuid[]` 多组并存；symbol/name/asset_type 冗余存，
+-- 避免 enriched 时回查 stock_basic。
+-- 单股单行：UNIQUE (user_id, code) — 多组通过 group_ids[] 实现。
 -- ============================================================================
 
 -- ---------- watchlist_group ------------------------------------------------
@@ -59,6 +64,7 @@ CREATE TABLE watchlist_group (
     id          uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id     uuid            NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name        varchar(64)     NOT NULL,
+    color       varchar(16),                               -- '#RRGGBB' 形式
     sort        int             NOT NULL DEFAULT 0,
     created_at  timestamptz     NOT NULL DEFAULT now(),
     updated_at  timestamptz     NOT NULL DEFAULT now(),
@@ -72,18 +78,29 @@ CREATE INDEX idx_watchlist_group_user ON watchlist_group (user_id, sort);
 CREATE TABLE watchlist (
     id          uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id     uuid            NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    group_name  varchar(64)     NOT NULL DEFAULT '默认分组',
-    code        varchar(8)      NOT NULL REFERENCES stock_basic (code) ON DELETE RESTRICT,
-    remark      varchar(100),
+    code        varchar(8)      NOT NULL,                  -- e.g. '600519'
+    symbol      varchar(16)     NOT NULL,                  -- e.g. 'SH600519'
+    name        varchar(64)     NOT NULL,                  -- 冗余,避免 enriched 时回查
+    asset_type  varchar(16)     NOT NULL DEFAULT 'stock',  -- stock | etf | index
+    group_ids   uuid[]          NOT NULL DEFAULT '{}',     -- 多组并存,数组顺序即 UI 顺序
+    note        varchar(200),
+    starred     boolean         NOT NULL DEFAULT false,
+    added_at    timestamptz     NOT NULL DEFAULT now(),
     created_at  timestamptz     NOT NULL DEFAULT now(),
-    -- SPEC §3.2: 同一分组下同一股票只能存在一条
-    UNIQUE (user_id, code, group_name)
+    updated_at  timestamptz     NOT NULL DEFAULT now(),
+    -- 单股票单行 — 多组通过 group_ids[] 实现并存
+    UNIQUE (user_id, code)
 );
 
-CREATE INDEX idx_watchlist_user_group ON watchlist (user_id, group_name);
-CREATE INDEX idx_watchlist_user_code  ON watchlist (user_id, code);
+CREATE INDEX idx_watchlist_user_group_ids ON watchlist (user_id, group_ids);
+CREATE INDEX idx_watchlist_user_added_at  ON watchlist (user_id, added_at DESC, id DESC);
 
--- updated_at trigger helper for users + watchlist_group + others.
+-- ---------- stock_basic.asset_type 列(若缺) ------------------------------
+
+ALTER TABLE stock_basic ADD COLUMN IF NOT EXISTS asset_type varchar(16) NOT NULL DEFAULT 'stock';
+
+-- ---------- updated_at trigger helper --------------------------------------
+
 CREATE OR REPLACE FUNCTION touch_updated_at()
 RETURNS trigger AS $$
 BEGIN
@@ -98,6 +115,10 @@ CREATE TRIGGER users_touch
 
 CREATE TRIGGER watchlist_group_touch
     BEFORE UPDATE ON watchlist_group
+    FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+CREATE TRIGGER watchlist_touch
+    BEFORE UPDATE ON watchlist
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 
 -- ============================================================================
@@ -382,3 +403,37 @@ CREATE TABLE news_subscriptions (
 );
 
 CREATE INDEX idx_news_subs_user ON news_subscriptions (user_id);
+-- ============================================================================
+-- 009: watchlist v2 — user_preference + import_log + 数据迁移
+-- Source: SPEC §3.1, Issue #028.
+--
+-- 本 block 仅在 init_db.sql 首次执行(fresh install)时生效。
+-- 已有 dev DB 的数据迁移逻辑放在 backend/src/state.rs SCHEMA_PATCHES 里
+-- (每次启动跑一次,幂等)。
+-- ============================================================================
+
+-- ---------- user_preference — 用户偏好 KV (列自定义 / 视图配置) ----------
+
+CREATE TABLE user_preference (
+    user_id    uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    key        varchar(64)  NOT NULL,
+    value      jsonb        NOT NULL,
+    updated_at timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
+);
+
+CREATE INDEX idx_user_pref_user ON user_preference (user_id);
+
+-- ---------- watchlist_import_log — 导入幂等记录 ------------------------
+
+CREATE TABLE watchlist_import_log (
+    id         uuid         PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id    uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider   varchar(32)  NOT NULL,    -- 'tesseract' | 'paddle' | 'baidu' | 'csv' | 'text'
+    source     varchar(16)  NOT NULL,    -- 'image' | 'csv' | 'codes'
+    candidates jsonb        NOT NULL,
+    accepted   int          NOT NULL DEFAULT 0,
+    created_at timestamptz  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);

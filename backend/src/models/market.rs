@@ -1,11 +1,9 @@
-//! Market data domain types.
+//! 行情领域类型。
 //!
-//! Shared by the TickFlow adapter (`adapters::tickflow`), the in-memory cache
-//! (`jobs::market_sampler`), and the upcoming market routes (Issue #7).
+//! TickFlow 适配器(`adapters::tickflow`)、内存行情缓存
+//! (`jobs::market_sampler`)、行情路由共享这组类型。
 //!
-//! Mirrors SPEC §4.4 / §4.5 JSON shapes exactly — every public field name
-//! matches the response key the SPEC documents so handler code stays a
-//! thin pass-through.
+//! 字段名与 JSON 响应键一致,handler 保持薄壳不做额外映射。
 
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -45,8 +43,8 @@ pub struct Quote {
 }
 
 impl Quote {
-    /// A-share colour rule (SPEC §11.3 A6): red ↑ / green ↓. Encoded here so
-    /// handlers don't need to think about it; tests verify the boundary.
+    /// A 股配色:红涨绿跌。统一封装在这里,handler 不需要关心;
+    /// 边界值由单元测试覆盖。
     pub fn direction(&self) -> QuoteDirection {
         if self.change > 0.0 {
             QuoteDirection::Up
@@ -82,9 +80,8 @@ pub struct KlineResponse {
     pub period: String,
     pub code: String,
     pub bars: Vec<KlineBar>,
-    /// Server-computed technicals (Issue #9). Always present in the
-    /// payload, with `null`-padding for warm-up periods where the
-    /// indicator is not yet defined.
+    /// 服务端计算的技术指标。响应中始终存在,warm-up 期间未定义的
+    /// 指标以 `null` 占位。
     pub indicators: KlineIndicators,
 }
 
@@ -205,13 +202,4 @@ pub struct Fundamentals {
     pub profit_growth_5y: Vec<f64>,
     pub dividend_yield: f64,
     pub as_of: String,
-}
-
-/// One hit from the ticker search endpoint.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SearchHit {
-    pub code: String,
-    pub name: String,
-    pub market: String,
-    pub status: String,
 }

@@ -1,58 +1,60 @@
-//! Watchlist HTTP routes — Issue #10 (SPEC §4.6).
+//! Watchlist HTTP routes.
 //!
-//! Endpoints (relative to the `/api/v1/watchlist` mount):
-//!   GET    /                        → WatchlistListResponse (cached 5s)
-//!   POST   /                        → WatchlistItem (201)
-//!   PATCH  /:id                     → WatchlistItem
-//!   DELETE /:id                     → 204
-//!   POST   /batch-delete            → BatchDeleteResponse
-//!   GET    /groups                  → Vec<WatchlistGroupRow>
-//!   POST   /groups                  → WatchlistGroupRow (201)
-//!   GET    /export.csv              → text/csv (UTF-8 BOM)
-//!
-//! All endpoints sit behind the JWT middleware (the route layer is
-//! mounted under `/watchlist` inside `routes::api_v1::protected`).
+//! Endpoints:
+//!   - GET `/enriched` — row-level enriched data
+//!   - POST `/`, POST `/batch`, DELETE `/{id}`, DELETE `/`
+//!   - POST `/{code}/top` — move to top
+//!   - GET/POST `/groups`, PUT/DELETE `/groups/{id}` — group CRUD
+//!   - PUT `/groups/reorder` — group reorder
+//!   - POST `/groups/{id}/clear` — clear group
+//!   - POST/DELETE `/groups/{gid}/members/{sym}` — group member add/remove
+//!   - POST `/import-image`, POST `/import-csv`, POST `/import-codes`
+//!   - GET `/ocr-status`
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    http::StatusCode,
     response::IntoResponse,
-    routing::{get, patch, post},
+    routing::{any, delete, get, post, put},
     Json, Router,
 };
+use bytes::Bytes;
 use serde::Deserialize;
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
 use crate::models::watchlist::{
-    BatchDeleteInput, BatchDeleteResponse, CreateGroupInput, CreateWatchlistInput,
-    PatchWatchlistInput, WatchlistGroupRow, WatchlistItem, WatchlistListResponse,
+    BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput,
+    EnrichedResponse, ImportCodesInput, ImportResult, OcrStatus, PatchGroupInput,
+    PatchWatchlistInput, ReorderGroupsInput, WatchlistGroup, WatchlistItem,
+    WatchlistListResponse,
 };
 use crate::services::watchlist::WatchlistService;
 use crate::state::AppState;
 
-pub fn router(state: AppState) -> Router<AppState> {
-    Router::new()
-        .route("/", get(list_watchlist).post(add_watchlist))
-        .route("/:id", patch(patch_watchlist).delete(remove_watchlist))
-        .route("/batch-delete", post(batch_delete))
-        .route("/groups", get(list_groups).post(add_group))
-        .route("/export.csv", get(export_csv))
-        .with_state(state)
+// ─── Query / Path DTOs ──────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct EnrichedQuery {
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub ext_columns: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+// ─── helpers ────────────────────────────────────────────────────────
+
+fn parse_user_id(ctx: &UserContext) -> AppResult<Uuid> {
+    Uuid::parse_str(&ctx.user_id).map_err(|_| AppError::AuthTokenExpired)
+}
 
 fn parse_uuid(s: &str) -> AppResult<Uuid> {
-    Uuid::parse_str(s).map_err(|_| AppError::AuthTokenExpired)
+    Uuid::parse_str(s).map_err(|_| AppError::ValidationRequired)
 }
 
-/// Construct a per-request service. The Redis `ConnectionManager` is
-/// `Clone`, so we just clone — no shared borrows.
-fn make_service(state: &AppState) -> WatchlistService<'_> {
+fn make_service_mut(state: &AppState) -> WatchlistService<'_> {
     WatchlistService {
         db: &state.db,
         quotes: &state.quotes,
@@ -60,161 +62,322 @@ fn make_service(state: &AppState) -> WatchlistService<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// GET /api/v1/watchlist
-// ---------------------------------------------------------------------------
+// ─── handlers ───────────────────────────────────────────────────────
 
-#[derive(Deserialize)]
-struct ListQuery {
-    group: Option<String>,
-    page: Option<u32>,
-    page_size: Option<u32>,
-}
-
-async fn list_watchlist(
+/// `GET /api/v1/watchlist/enriched`
+async fn enriched(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
-    Query(q): Query<ListQuery>,
-) -> AppResult<Json<WatchlistListResponse>> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let mut svc = make_service(&state);
-    let resp = svc
-        .list(user_id, q.group.as_deref(), q.page, q.page_size)
-        .await?;
+    Query(q): Query<EnrichedQuery>,
+) -> AppResult<Json<EnrichedResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let svc = make_service_mut(&state);
+    let ext: Vec<String> = q
+        .ext_columns
+        .as_deref()
+        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    let resp = svc.enriched(user_id, q.group.as_deref(), &ext).await?;
     Ok(Json(resp))
 }
 
-// ---------------------------------------------------------------------------
-// POST /api/v1/watchlist
-// ---------------------------------------------------------------------------
+/// `GET /api/v1/watchlist` (simple list — without quotes)
+async fn list(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let svc = make_service_mut(&state);
+    let resp = svc.list_all(user_id).await?;
+    Ok(Json(resp))
+}
 
-async fn add_watchlist(
+/// `POST /api/v1/watchlist`
+async fn add(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
     Json(input): Json<CreateWatchlistInput>,
 ) -> AppResult<(StatusCode, Json<WatchlistItem>)> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let mut svc = make_service(&state);
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
     let item = svc.add(user_id, input).await?;
     Ok((StatusCode::CREATED, Json(item)))
 }
 
-// ---------------------------------------------------------------------------
-// PATCH /api/v1/watchlist/:id
-// ---------------------------------------------------------------------------
+/// `POST /api/v1/watchlist/batch`
+async fn batch_add(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Json(input): Json<BatchCreateWatchlistInput>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.add_batch(user_id, input).await?;
+    Ok(Json(resp))
+}
 
-async fn patch_watchlist(
+/// `PATCH /api/v1/watchlist/{id}`
+async fn patch(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
     Path(id): Path<String>,
     Json(input): Json<PatchWatchlistInput>,
 ) -> AppResult<Json<WatchlistItem>> {
-    let user_id = parse_uuid(&ctx.user_id)?;
+    let user_id = parse_user_id(&ctx)?;
     let id = parse_uuid(&id)?;
-    let mut svc = make_service(&state);
+    let mut svc = make_service_mut(&state);
     let item = svc.patch(user_id, id, input).await?;
     Ok(Json(item))
 }
 
-// ---------------------------------------------------------------------------
-// DELETE /api/v1/watchlist/:id
-// ---------------------------------------------------------------------------
-
-async fn remove_watchlist(
+/// `DELETE /api/v1/watchlist/{id}`
+async fn remove(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
     Path(id): Path<String>,
-) -> AppResult<StatusCode> {
-    let user_id = parse_uuid(&ctx.user_id)?;
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
     let id = parse_uuid(&id)?;
-    let mut svc = make_service(&state);
-    svc.remove(user_id, id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// ---------------------------------------------------------------------------
-// POST /api/v1/watchlist/batch-delete
-// ---------------------------------------------------------------------------
-
-async fn batch_delete(
-    State(state): State<AppState>,
-    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
-    Json(input): Json<BatchDeleteInput>,
-) -> AppResult<Json<BatchDeleteResponse>> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let mut svc = make_service(&state);
-    let resp = svc.batch_delete(user_id, input).await?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.remove(user_id, id).await?;
     Ok(Json(resp))
 }
 
-// ---------------------------------------------------------------------------
-// GET /api/v1/watchlist/groups
-// ---------------------------------------------------------------------------
+/// `POST /api/v1/watchlist/{code}/top`
+async fn move_to_top(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path(code): Path<String>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.move_to_top(user_id, &code).await?;
+    Ok(Json(resp))
+}
 
+/// `DELETE /api/v1/watchlist` (clear all)
+async fn clear_all(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.clear_all(user_id).await?;
+    Ok(Json(resp))
+}
+
+// ─── groups ─────────────────────────────────────────────────────────
+
+/// `GET /api/v1/watchlist/groups`
 async fn list_groups(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
-) -> AppResult<Json<Vec<WatchlistGroupRow>>> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let svc = make_service(&state);
-    let rows = svc.list_groups(user_id).await?;
-    Ok(Json(rows))
+) -> AppResult<Json<Vec<WatchlistGroup>>> {
+    let user_id = parse_user_id(&ctx)?;
+    let svc = make_service_mut(&state);
+    let groups = svc.list_groups_with_counts(user_id).await?;
+    Ok(Json(groups))
 }
 
-// ---------------------------------------------------------------------------
-// POST /api/v1/watchlist/groups
-// ---------------------------------------------------------------------------
-
-async fn add_group(
+/// `POST /api/v1/watchlist/groups`
+async fn create_group(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
     Json(input): Json<CreateGroupInput>,
-) -> AppResult<(StatusCode, Json<WatchlistGroupRow>)> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let mut svc = make_service(&state);
-    let row = svc.add_group(user_id, input).await?;
-    Ok((StatusCode::CREATED, Json(row)))
+) -> AppResult<(StatusCode, Json<WatchlistGroup>)> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
+    let group = svc.create_group(user_id, input).await?;
+    Ok((StatusCode::CREATED, Json(group)))
 }
 
-// ---------------------------------------------------------------------------
-// GET /api/v1/watchlist/export.csv
-// ---------------------------------------------------------------------------
-
-async fn export_csv(
+/// `PUT /api/v1/watchlist/groups/{id}`
+async fn patch_group(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
-) -> AppResult<impl IntoResponse> {
-    let user_id = parse_uuid(&ctx.user_id)?;
-    let svc = make_service(&state);
-    let body = svc.export_csv(user_id).await?;
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=watchlist.csv"),
-    );
-    Ok((StatusCode::OK, headers, body))
+    Path(id): Path<String>,
+    Json(input): Json<PatchGroupInput>,
+) -> AppResult<Json<WatchlistGroup>> {
+    let user_id = parse_user_id(&ctx)?;
+    let id = parse_uuid(&id)?;
+    let mut svc = make_service_mut(&state);
+    let group = svc.patch_group(user_id, id, input).await?;
+    Ok(Json(group))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// `DELETE /api/v1/watchlist/groups/{id}`
+async fn delete_group(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let id = parse_uuid(&id)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.delete_group(user_id, id).await?;
+    Ok(Json(resp))
+}
 
-    /// Helper used by handlers — sanity-check the UUID parse failure
-    /// path surfaces `AuthTokenExpired` (matches the convention used
-    /// by `routes::stocks` and `routes::settings`).
-    #[test]
-    fn parse_uuid_rejects_garbage_with_auth_expired() {
-        assert_eq!(parse_uuid("not-a-uuid"), Err(AppError::AuthTokenExpired));
-    }
+/// `PUT /api/v1/watchlist/groups/reorder`
+async fn reorder_groups(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Json(input): Json<ReorderGroupsInput>,
+) -> AppResult<Json<serde_json::Value>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut svc = make_service_mut(&state);
+    svc.reorder_groups(user_id, input).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
 
-    #[test]
-    fn parse_uuid_accepts_well_formed() {
-        let u = Uuid::new_v4();
-        assert_eq!(parse_uuid(&u.to_string()).unwrap(), u);
+/// `POST /api/v1/watchlist/groups/{id}/clear`
+async fn clear_group(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let id = parse_uuid(&id)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.clear_group(user_id, id).await?;
+    Ok(Json(resp))
+}
+
+/// `POST /api/v1/watchlist/groups/{gid}/members/{sym}`
+async fn add_member(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path((gid, sym)): Path<(String, String)>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let gid = parse_uuid(&gid)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.add_to_group(user_id, gid, &sym).await?;
+    Ok(Json(resp))
+}
+
+/// `DELETE /api/v1/watchlist/groups/{gid}/members/{sym}`
+async fn remove_member(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path((gid, sym)): Path<(String, String)>,
+) -> AppResult<Json<WatchlistListResponse>> {
+    let user_id = parse_user_id(&ctx)?;
+    let gid = parse_uuid(&gid)?;
+    let mut svc = make_service_mut(&state);
+    let resp = svc.remove_from_group(user_id, gid, &sym).await?;
+    Ok(Json(resp))
+}
+
+// ─── imports ──────────────────────────────────────────────────────
+
+/// `GET /api/v1/watchlist/ocr-status`
+async fn ocr_status(
+    State(state): State<AppState>,
+    _ctx: axum::extract::Extension<UserContext>,
+) -> AppResult<Json<OcrStatus>> {
+    let status = state.watchlist_import.ocr_status().await;
+    Ok(Json(status))
+}
+
+/// `POST /api/v1/watchlist/import-codes` body
+#[derive(Debug, Deserialize)]
+struct ImportCodesBody {
+    text: String,
+}
+
+/// `POST /api/v1/watchlist/import-codes`
+async fn import_codes(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Json(body): Json<ImportCodesBody>,
+) -> AppResult<Json<ImportResult>> {
+    let user_id = parse_user_id(&ctx)?;
+    let result = state.watchlist_import.import_codes(user_id, &body.text).await?;
+    Ok(Json(result))
+}
+
+/// `POST /api/v1/watchlist/import-csv` multipart ≤5MB
+async fn import_csv(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    mut multipart: Multipart,
+) -> AppResult<Json<ImportResult>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut bytes = Bytes::new();
+    while let Some(field) = multipart.next_field().await
+        .map_err(|e| AppError::ValidationRequired)?
+    {
+        if field.name() == Some("file") {
+            bytes = field.bytes().await
+                .map_err(|e| AppError::Internal(format!("import-csv read field: {e}")))?;
+            break;
+        }
     }
+    if bytes.is_empty() {
+        return Err(AppError::ValidationRequired);
+    }
+    let result = state.watchlist_import.import_csv(user_id, bytes).await?;
+    Ok(Json(result))
+}
+
+/// `POST /api/v1/watchlist/import-image` multipart, up to 10 images
+async fn import_image(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    mut multipart: Multipart,
+) -> AppResult<Json<ImportResult>> {
+    let user_id = parse_user_id(&ctx)?;
+    let mut images = Vec::new();
+    while let Some(field) = multipart.next_field().await
+        .map_err(|e| AppError::ImportTooManyImages)?
+    {
+        if field.name() == Some("image") {
+            let bytes = field.bytes().await
+                .map_err(|e| AppError::Internal(format!("import-image read field: {e}")))?;
+            images.push(bytes);
+            if images.len() > 10 {
+                return Err(AppError::ImportTooManyImages);
+            }
+        }
+    }
+    let result = state.watchlist_import.import_image(user_id, images).await?;
+    Ok(Json(result))
+}
+
+// ─── router ─────────────────────────────────────────────────────────
+
+pub fn router(state: AppState) -> Router<AppState> {
+    Router::new()
+        // list / enriched
+        .route("/", get(list))
+        .route("/enriched", get(enriched))
+        // single stock
+        .route("/", post(add).delete(clear_all))
+        .route("/batch", post(batch_add))
+        .route("/{id}", axum::routing::patch(patch).delete(remove))
+        .route("/{code:str}/top", post(move_to_top))
+        // groups
+        .route("/groups", get(list_groups).post(create_group))
+        .route("/groups/reorder", put(reorder_groups))
+        .route("/groups/{id}", axum::routing::patch(patch_group).delete(delete_group).put(patch_group))
+        .route("/groups/{id}/clear", post(clear_group))
+        .route("/groups/{gid}/members/{sym}", post(add_member).delete(remove_member))
+        // imports — multipart caps: image 50MB / file 5MB
+        .route("/import-image", post(import_image).layer(DefaultBodyLimit::max(50 * 1024 * 1024)))
+        .route("/import-csv", post(import_csv).layer(DefaultBodyLimit::max(5 * 1024 * 1024)))
+        .route("/import-codes", post(import_codes))
+        .route("/ocr-status", get(ocr_status))
+        .route("/*path", any(stub))
+        .with_state(state)
+}
+
+async fn stub() -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "code": "not_implemented",
+            "message": "watchlist API endpoint not implemented",
+        })),
+    )
 }

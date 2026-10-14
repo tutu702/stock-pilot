@@ -1,11 +1,11 @@
 //! `/api/v1/*` mount point.
 //!
 //! Routing map:
-//! - `/api/v1/auth/{register,login,refresh,logout,verify-code,forgot-password}` — public (Issues #3 + #4)
-//! - `/api/v1/health`                                                         — public
-//! - `/api/v1/me`                                                             — protected (Issue #2 demo)
-//! - `/api/v1/settings*`                                                      — protected (Issue #5)
-//! - `/api/v1/*` future                                                       — Issue #6+
+//! - `/api/v1/auth/{register,login,refresh,logout,verify-code,forgot-password}` — public
+//! - `/api/v1/health` — public
+//! - `/api/v1/me` — protected
+//! - `/api/v1/settings*` — protected
+//! - `/api/v1/*` future — protected
 
 use axum::{extract::State, middleware::from_fn_with_state, routing::get, Json, Router};
 use serde_json::{json, Value};
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::ai as ai_routes;
 use super::auth as auth_routes;
 use super::backtest as backtest_routes;
+use super::instruments as instruments_routes;
 use super::market as market_routes;
 use super::messages as messages_routes;
 use super::news as news_routes;
@@ -28,14 +29,14 @@ use crate::state::AppState;
 /// Build the versioned API router. Sub-routers are kept `Router<AppState>`
 /// so handlers/middleware can both pull `State<AppState>`.
 ///
-/// Scope split (Issue #3):
-///   * `public`     — /health + /auth/* — no JWT, no per-user rate-limit
-///   * `protected`  — /me + /settings* — JWT required, 60/min/user
+/// Scope split:
+///   * `public` — /health + /auth/* — no JWT, no per-user rate-limit
+///   * `protected` — /me + /settings* — JWT required, 60/min/user
 ///
 /// Rate-limit is intentionally NOT applied at api_v1 scope because
 /// auth/register and /health must stay cheap and unauthenticated.
-/// Tighter per-route limits are layered by individual routes (Issue #3
-/// login applies its own 5/5min/email limit).
+/// Tighter per-route limits are layered by individual routes
+/// (login applies its own 5/5min/email limit).
 pub fn router(state: AppState) -> Router<AppState> {
     let auth_router: Router<AppState> = auth_routes::router(state.clone());
     let settings_router: Router<AppState> = settings_routes::router(state.clone());
@@ -47,6 +48,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let ai_router: Router<AppState> = ai_routes::router(state.clone());
     let news_router: Router<AppState> = news_routes::router(state.clone());
     let messages_router: Router<AppState> = messages_routes::router(state.clone());
+    let instruments_router: Router<AppState> = instruments_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
@@ -58,6 +60,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/me", get(me))
         .nest("/settings", settings_router)
         .nest("/stocks", stock_router)
+        .nest("/instruments", instruments_router)
         .nest("/market", market_router)
         .nest("/watchlist", watchlist_router)
         .nest("/strategies", strategy_router)

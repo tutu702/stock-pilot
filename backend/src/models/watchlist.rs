@@ -1,151 +1,541 @@
-//! Watchlist domain types — Issue #10.
+//! Watchlist domain types.
 //!
-//! Shapes mirror SPEC §4.6 exactly:
-//!
-//! ```text
-//! GET /api/v1/watchlist
-//! {
-//!   "groups": [{"name": "默认分组", "count": 12}],
-//!   "items":   [{"id", "name", "price", "change_pct", "added_at", "group_name", "remark"}],
-//!   "total": 17, "page": 1, "page_size": 20
-//! }
-//! ```
-//!
-//! The watchlist tables (see `init_db.sql` 002 block) store `group_name`
-//! as a denormalised `varchar(64)` rather than FK-referencing
-//! `watchlist_group.id`. Two reasons:
-//!   1. The SPEC §4.6 GET response keys on `name`, not `id`.
-//!   2. A user can have items in a group that's been deleted from
-//!     `watchlist_group` (the group is purely a sidebar hint).
-//!
-//! Inputs the route layer parses from JSON bodies; outputs the route
-//! layer serialises back to clients. The service layer threads the
-//! raw DB row type `WatchlistRow` between them.
+//! Model layer supports:
+//!   - Multi-group coexistence (`group_ids[]`)
+//!   - Enriched row-level response (`EnrichedRow` / `EnrichedResponse`)
+//!   - Import candidates (`ImportCandidate`)
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::Type;
 use uuid::Uuid;
 
-/// One row of the inner `items[]` array in the GET response (SPEC §4.6).
-/// Live fields (`price`, `change_pct`, `change_speed`, `turnover_pct`,
-/// `volume_ratio`) are joined in from the in-memory `QuoteCache` so
-/// the page renders without an N+1 round-trip per row.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// ---------------------------------------------------------------------------
+// AssetType — instrument type enum
+// ---------------------------------------------------------------------------
+
+/// Instrument type (stock / ETF / index). Stored in SQL as `varchar(16)`, all lowercase.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[sqlx(type_name = "VARCHAR", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum AssetType {
+    Stock,
+    Etf,
+    Index,
+}
+
+impl Default for AssetType {
+    fn default() -> Self {
+        AssetType::Stock
+    }
+}
+
+impl AssetType {
+    /// Infer board from symbol prefix (fallback logic).
+    ///
+    /// Rules (aligned with A-share codes):
+    ///   - SH/SZ: 60/68/90 prefix → Stock (Shanghai main board / STAR / B-share)
+    ///   - SH/SZ: 00/30/20 prefix → Stock (Shenzhen main board / ChiNext / B-share)
+    ///   - SH/SZ: 51/56/58 prefix → Etf
+    ///   - BJ: 43/83/87 prefix → Stock (Beijing Stock Exchange)
+    ///   - Other → Stock (conservative default)
+    pub fn from_symbol(symbol: &str) -> Self {
+        let code = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        if code.is_empty() {
+            return AssetType::Stock;
+        }
+        // Prioritize 2-char prefix matching
+        let prefix2 = &code[..code.len().min(2)];
+        match prefix2 {
+            "60" | "68" | "90" | "00" | "30" | "20" | "43" | "83" | "87" => AssetType::Stock,
+            "51" | "56" | "58" => AssetType::Etf,
+            _ => {
+                // Fall back to 1-char prefix (safety net)
+                match code.chars().next() {
+                    Some('0') | Some('3') | Some('6') | Some('8') | Some('4') => AssetType::Stock,
+                    Some('5') => AssetType::Etf,
+                    _ => AssetType::Stock,
+                }
+            }
+        }
+    }
+
+    /// Infer symbol from code (by market prefix)
+    pub fn default_symbol(code: &str) -> String {
+        let prefix2 = &code[..code.len().min(2)];
+        match prefix2 {
+            "60" | "68" | "90" | "51" | "56" | "58" => format!("SH{code}"),
+            "00" | "30" | "20" => format!("SZ{code}"),
+            "43" | "83" | "87" => format!("BJ{code}"),
+            _ => code.to_string(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WatchlistItem — watchlist table row
+// ---------------------------------------------------------------------------
+
+/// `watchlist` table row + JOIN `stock_basic.name` populated in response.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct WatchlistItem {
     pub id: Uuid,
+    pub user_id: Uuid,
     pub code: String,
+    pub symbol: String,
     pub name: String,
-    /// From the QuoteCache. `null` when the sampler hasn't refreshed
-    /// the ticker yet — frontend falls back to a dash.
-    pub price: Option<f64>,
+    #[sqlx(rename = "asset_type")]
+    pub asset_type: AssetType,
+    pub group_ids: Vec<Uuid>,
+    pub note: Option<String>,
+    pub starred: bool,
+    pub added_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+// ---------------------------------------------------------------------------
+// EnrichedRow — enriched row-level response
+// ---------------------------------------------------------------------------
+
+/// Enriched single row. The `ext` field is flattened to the top level on
+/// serialization, e.g. `"ext__industry_rating__score": 78.5`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichedRow {
+    pub id: Uuid,
+    pub code: String,
+    pub symbol: String,
+    pub name: String,
+    pub asset_type: AssetType,
+    pub group_ids: Vec<Uuid>,
+    pub note: Option<String>,
+    pub starred: bool,
+    pub added_at: DateTime<Utc>,
+
+    // Live quote fields (JOINed from QuoteCache, None when missing)
+    pub rt_price: Option<f64>,
+    pub rt_pct: Option<f64>,
+    pub close: Option<f64>,
+    pub change: Option<f64>,
     pub change_pct: Option<f64>,
-    /// Not yet populated from upstream — Issue #10 ships these as
-    /// `null` to honour the SPEC §4.6 contract; a follow-up that
-    /// surfaces intraday velocity data can fill them in.
-    pub change_speed: Option<f64>,
     pub turnover_pct: Option<f64>,
     pub volume_ratio: Option<f64>,
-    pub added_at: DateTime<Utc>,
-    pub group_name: String,
-    pub remark: Option<String>,
+    pub change_speed: Option<f64>,
+
+    // Computed fields
+    pub consecutive_limit_ups: i32,
+    pub limit_up_price: Option<f64>,
+    pub pct_since_added: Option<f64>,
+    pub as_of: NaiveDate,
+
+    // Dynamic ext columns (flattened to top level)
+    #[serde(flatten)]
+    pub ext: serde_json::Map<String, serde_json::Value>,
 }
 
-/// One entry in the inner `groups[]` array — the per-group item count
-/// derived from the `watchlist` table.
+/// Top-level response for `GET /api/v1/watchlist/enriched`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichedResponse {
+    pub rows: Vec<EnrichedRow>,
+    pub groups: Vec<WatchlistGroup>,
+    pub as_of: NaiveDate,
+    pub elapsed_ms: u64,
+}
+
+// ---------------------------------------------------------------------------
+// WatchlistGroup — group
+// ---------------------------------------------------------------------------
+
+/// Group (with `count` field). `list_with_counts` fills `count` via a single LEFT JOIN.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-pub struct WatchlistGroupCount {
+pub struct WatchlistGroup {
+    pub id: Uuid,
+    pub user_id: Uuid,
     pub name: String,
+    pub color: Option<String>,
+    pub sort: i32,
+    /// Number of stocks in this group. Defaults to 0 on create; populated by
+    /// aggregation query in `list_with_counts`.
     pub count: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
-/// Top-level response shape for `GET /api/v1/watchlist`.
+// ---------------------------------------------------------------------------
+// WatchlistListResponse — list response (uniform return from write endpoints)
+// ---------------------------------------------------------------------------
+
+/// List response (with group counts). All write endpoints (add / batch /
+/// remove / move / group_member add-remove / group CRUD) return this
+/// structure so the frontend can immediately overwrite its local cache via
+/// `setQueryData`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchlistListResponse {
-    pub groups: Vec<WatchlistGroupCount>,
     pub items: Vec<WatchlistItem>,
+    pub groups: Vec<WatchlistGroup>,
     pub total: i64,
-    pub page: u32,
-    pub page_size: u32,
 }
 
-/// A row from `watchlist_group` — used by `GET /watchlist/groups` and
-/// `POST /watchlist/groups` (raw CRUD on the sidebar groupings).
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-pub struct WatchlistGroupRow {
-    pub id: Uuid,
-    pub name: String,
-    pub sort: i32,
-}
+// ---------------------------------------------------------------------------
+// Input DTOs
+// ---------------------------------------------------------------------------
 
-/// POST /watchlist body.
+/// `POST /api/v1/watchlist` body.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateWatchlistInput {
     pub code: String,
-    /// Defaults to `'默认分组'` (matches the DB column default).
     #[serde(default)]
-    pub group_name: Option<String>,
+    pub note: Option<String>,
     #[serde(default)]
-    pub remark: Option<String>,
+    pub group_ids: Vec<Uuid>,
 }
 
-/// PATCH /watchlist/:id body.
+/// `POST /api/v1/watchlist/batch` body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchCreateWatchlistInput {
+    pub codes: Vec<String>,
+    #[serde(default)]
+    pub group_ids: Vec<Uuid>,
+}
+
+/// `PATCH /api/v1/watchlist/{id}` body (partial update).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchWatchlistInput {
     #[serde(default)]
-    pub remark: Option<String>,
+    pub note: Option<String>,
     #[serde(default)]
-    pub group_name: Option<String>,
+    pub starred: Option<bool>,
 }
 
-/// POST /watchlist/batch-delete body.
-#[derive(Debug, Clone, Deserialize)]
-pub struct BatchDeleteInput {
-    pub ids: Vec<Uuid>,
-}
-
-/// POST /watchlist/batch-delete response.
-#[derive(Debug, Clone, Serialize)]
-pub struct BatchDeleteResponse {
-    pub deleted: u32,
-}
-
-/// POST /watchlist/groups body.
+/// `POST /api/v1/watchlist/groups` body.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateGroupInput {
     pub name: String,
     #[serde(default)]
-    pub sort: Option<i32>,
+    pub color: Option<String>,
 }
 
-/// Raw row read from the `watchlist` table (SQL → service → model).
-/// `FromRow` derives so sqlx can populate the struct directly.
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct WatchlistRow {
-    pub id: Uuid,
-    pub user_id: Uuid,
-    pub group_name: String,
+/// `PUT /api/v1/watchlist/groups/{id}` body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PatchGroupInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// `PUT /api/v1/watchlist/groups/reorder` body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReorderGroupsInput {
+    pub ordered_ids: Vec<Uuid>,
+}
+
+/// `POST /api/v1/watchlist/import-codes` body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportCodesInput {
+    pub text: String,
+}
+
+// ---------------------------------------------------------------------------
+// Import result
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportCandidate {
     pub code: String,
-    pub remark: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub symbol: Option<String>,
+    pub name: Option<String>,
+    pub asset_type: Option<AssetType>,
+    pub matched: bool,
+    pub already_in_watchlist: bool,
 }
 
-/// Default group name when a POST omits `group_name`. Mirrors the
-/// `DEFAULT '默认分组'` column default in `init_db.sql`.
-pub const DEFAULT_GROUP_NAME: &str = "默认分组";
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResult {
+    pub provider: String,
+    pub source: String,
+    pub codes: Vec<String>,
+    pub candidates: Vec<ImportCandidate>,
+}
 
-/// Default page size for `GET /watchlist` when the caller omits
-/// `page_size`.
-pub const DEFAULT_PAGE_SIZE: u32 = 20;
+// ---------------------------------------------------------------------------
+// OCR provider status
+// ---------------------------------------------------------------------------
 
-/// Max page size — the spec doesn't bound this, so we cap it at 100
-/// to prevent a malicious client from forcing a full-table scan + large
-/// JSON payload.
-pub const MAX_PAGE_SIZE: u32 = 100;
+#[derive(Debug, Clone, Serialize)]
+pub struct OcrStatus {
+    pub available: Vec<String>,
+    pub recommended: String,
+}
 
-/// Redis cache key for the per-user list response (TTL 5s).
-pub fn cache_key(user_id: Uuid) -> String {
+// ---------------------------------------------------------------------------
+// Cache keys
+// ---------------------------------------------------------------------------
+
+pub fn list_cache_key(user_id: Uuid) -> String {
     format!("watchlist:list:{user_id}")
 }
 
-/// Redis cache TTL (seconds). Per the Issue #10 AC.
-pub const CACHE_TTL_SECONDS: u64 = 5;
+/// Enriched cache key. `ext_hash` should be a stable hash of the
+/// ext_columns array (e.g. blake3 hex).
+pub fn enriched_cache_key(user_id: Uuid, group: &str, ext_hash: &str) -> String {
+    format!("watchlist:enriched:{user_id}:{group}:{ext_hash}")
+}
+
+pub fn groups_cache_key(user_id: Uuid) -> String {
+    format!("watchlist:groups:{user_id}")
+}
+
+pub const LIST_CACHE_TTL: u64 = 5;
+pub const ENRICHED_CACHE_TTL: u64 = 5;
+pub const GROUPS_CACHE_TTL: u64 = 60;
+
+// ---------------------------------------------------------------------------
+// SymbolMetrics — computed fields for enriched rows
+//   (consecutive limit-ups / limit-up price / change speed)
+// ---------------------------------------------------------------------------
+
+/// Per-symbol computed metrics cached by the metrics job.
+#[derive(Debug, Clone, Default)]
+pub struct SymbolMetrics {
+    /// Consecutive limit-up days.
+    pub consecutive_limit_ups: i32,
+    /// Limit-up price (computed by board rule: main board +10%,
+    /// ChiNext/STAR +20%, ST +5%).
+    pub limit_up_price: Option<f64>,
+    /// 1-minute change speed (pct / min).
+    pub change_speed: Option<f64>,
+}
+
+impl SymbolMetrics {
+    /// Compute limit-up price by board rules. A-share price-limit rules:
+    ///   - Main board (60/00 prefix): +10%
+    ///   - ChiNext (30 prefix) / STAR (68 prefix): +20%
+    ///   - Beijing Stock Exchange (43/83/87 prefix): +30%
+    ///   - ST stock (name contains ST): +5%
+    ///   - ETF / index have no price limit → None
+    pub fn compute_limit_up_price(symbol: &str, name: &str, prev_close: Option<f64>) -> Option<f64> {
+        let pc = prev_close?;
+        if pc <= 0.0 {
+            return None;
+        }
+        let asset_type = AssetType::from_symbol(symbol);
+        // ETF/index have no price limit
+        if asset_type == AssetType::Etf || asset_type == AssetType::Index {
+            return None;
+        }
+        let ratio: f64 = if name.to_uppercase().contains("ST") {
+            0.05
+        } else {
+            let code = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            match code.chars().take(2).collect::<String>().as_str() {
+                "30" | "68" => 0.20,                              // ChiNext / STAR
+                "43" | "83" | "87" => 0.30,                       // Beijing Stock Exchange
+                _ => 0.10,                                         // Main board / SME
+            }
+        };
+        // Limit-up price formula: prev_close * (1 + ratio), rounded to the cent
+        let raw = pc * (1.0 + ratio);
+        Some((raw * 100.0).round() / 100.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+/// Validate A-share code format: a 6-digit string. BJ codes are also 6 digits.
+pub fn is_valid_code(code: &str) -> bool {
+    !code.is_empty() && code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Validate hex color format: `#RRGGBB` or `#RGB`.
+pub fn is_valid_color(color: Option<&str>) -> bool {
+    match color {
+        None => true,
+        Some(c) => {
+            let c = c.trim_start_matches('#');
+            (c.len() == 6 || c.len() == 3)
+                && c.chars().all(|ch| ch.is_ascii_hexdigit())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_type_default_is_stock() {
+        assert_eq!(AssetType::default(), AssetType::Stock);
+    }
+
+    #[test]
+    fn asset_type_from_symbol_classifies_correctly() {
+        // SH main board / STAR / B-share
+        assert_eq!(AssetType::from_symbol("SH600519"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("SH688981"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("SH900901"), AssetType::Stock);
+        // SZ main board / ChiNext / B-share
+        assert_eq!(AssetType::from_symbol("SZ000001"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("SZ300750"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("SZ200002"), AssetType::Stock);
+        // ETF
+        assert_eq!(AssetType::from_symbol("SH510170"), AssetType::Etf);
+        assert_eq!(AssetType::from_symbol("SH560010"), AssetType::Etf);
+        assert_eq!(AssetType::from_symbol("SH588000"), AssetType::Etf);
+        // Beijing Stock Exchange
+        assert_eq!(AssetType::from_symbol("BJ430001"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("BJ830001"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("BJ870001"), AssetType::Stock);
+    }
+
+    #[test]
+    fn asset_type_from_symbol_handles_no_prefix() {
+        // Bare code with no exchange prefix
+        assert_eq!(AssetType::from_symbol("600519"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("510170"), AssetType::Etf);
+    }
+
+    #[test]
+    fn asset_type_from_symbol_defaults_to_stock_on_unknown() {
+        assert_eq!(AssetType::from_symbol(""), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("XX999999"), AssetType::Stock);
+        assert_eq!(AssetType::from_symbol("ZZABCDEF"), AssetType::Stock);
+    }
+
+    #[test]
+    fn asset_type_serde_lowercase() {
+        let json = serde_json::to_string(&AssetType::Etf).unwrap();
+        assert_eq!(json, "\"etf\"");
+        let parsed: AssetType = serde_json::from_str("\"stock\"").unwrap();
+        assert_eq!(parsed, AssetType::Stock);
+    }
+
+    #[test]
+    fn default_symbol_adds_exchange_prefix() {
+        assert_eq!(AssetType::default_symbol("600519"), "SH600519");
+        assert_eq!(AssetType::default_symbol("000001"), "SZ000001");
+        assert_eq!(AssetType::default_symbol("300750"), "SZ300750");
+        assert_eq!(AssetType::default_symbol("510170"), "SH510170");
+        assert_eq!(AssetType::default_symbol("830001"), "BJ830001");
+    }
+
+    #[test]
+    fn is_valid_code_accepts_6_digit() {
+        assert!(is_valid_code("600519"));
+        assert!(is_valid_code("000001"));
+        assert!(is_valid_code("830001"));
+    }
+
+    #[test]
+    fn is_valid_code_rejects_invalid() {
+        assert!(!is_valid_code(""));
+        assert!(!is_valid_code("60051")); // 5 digits
+        assert!(!is_valid_code("6005191")); // 7 digits
+        assert!(!is_valid_code("abc123")); // contains letters
+        assert!(!is_valid_code("SH600519")); // contains prefix
+    }
+
+    #[test]
+    fn is_valid_color_accepts_hex() {
+        assert!(is_valid_color(None));
+        assert!(is_valid_color(Some("#1e5eff")));
+        assert!(is_valid_color(Some("#FFF")));
+        assert!(is_valid_color(Some("#abc")));
+        assert!(is_valid_color(Some("c8323a"))); // also allows without #
+    }
+
+    #[test]
+    fn is_valid_color_rejects_invalid() {
+        assert!(!is_valid_color(Some("")));
+        assert!(!is_valid_color(Some("#")));
+        assert!(!is_valid_color(Some("#12"))); // too short
+        assert!(!is_valid_color(Some("#1234567"))); // too long
+        assert!(!is_valid_color(Some("#zzzzzz"))); // not hex
+    }
+
+    #[test]
+    fn cache_keys_are_per_user_and_scoped() {
+        let u1 = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let u2 = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        assert_ne!(list_cache_key(u1), list_cache_key(u2));
+        assert_ne!(
+            enriched_cache_key(u1, "all", "abc"),
+            enriched_cache_key(u1, "ungrouped", "abc")
+        );
+        assert_ne!(
+            enriched_cache_key(u1, "all", "abc"),
+            enriched_cache_key(u1, "all", "def")
+        );
+    }
+
+    // ─── SymbolMetrics limit-up price rules ─────────────────────────────
+
+    #[test]
+    fn limit_up_price_main_board_10pct() {
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", Some(1660.0));
+        assert_eq!(p, Some(1826.0)); // 1660 * 1.10 = 1826
+    }
+
+    #[test]
+    fn limit_up_price_chinext_20pct() {
+        let p = SymbolMetrics::compute_limit_up_price("SZ300750", "宁德时代", Some(200.0));
+        assert_eq!(p, Some(240.0)); // 200 * 1.20 = 240
+    }
+
+    #[test]
+    fn limit_up_price_star_20pct() {
+        let p = SymbolMetrics::compute_limit_up_price("SH688981", "中芯国际", Some(50.0));
+        assert_eq!(p, Some(60.0)); // 50 * 1.20 = 60
+    }
+
+    #[test]
+    fn limit_up_price_bj_30pct() {
+        let p = SymbolMetrics::compute_limit_up_price("BJ830001", "测试", Some(10.0));
+        assert_eq!(p, Some(13.0)); // 10 * 1.30 = 13
+    }
+
+    #[test]
+    fn limit_up_price_st_5pct() {
+        // ST stocks use +5% regardless of board
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", "ST 茅台", Some(100.0));
+        assert_eq!(p, Some(105.0)); // 100 * 1.05 = 105
+    }
+
+    #[test]
+    fn limit_up_price_etf_returns_none() {
+        let p = SymbolMetrics::compute_limit_up_price("SH510170", "ETF", Some(1.0));
+        assert_eq!(p, None);
+    }
+
+    #[test]
+    fn limit_up_price_missing_prev_close_returns_none() {
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", None);
+        assert_eq!(p, None);
+    }
+
+    #[test]
+    fn limit_up_price_zero_prev_close_returns_none() {
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", Some(0.0));
+        assert_eq!(p, None);
+    }
+
+    #[test]
+    fn limit_up_price_rounds_to_cent() {
+        let p = SymbolMetrics::compute_limit_up_price("SH600000", "浦发", Some(100.0));
+        assert_eq!(p, Some(110.0));
+    }
+
+    #[test]
+    fn symbol_metrics_default_zero() {
+        let m = SymbolMetrics::default();
+        assert_eq!(m.consecutive_limit_ups, 0);
+        assert_eq!(m.limit_up_price, None);
+        assert_eq!(m.change_speed, None);
+    }
+}

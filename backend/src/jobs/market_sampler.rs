@@ -1,16 +1,15 @@
-//! Background market data sampler.
+//! 后台行情数据采样器。
 //!
-//! Spawned at startup by `main.rs` / `lib.rs`. Wakes every 3 seconds during
-//! A-share trading hours (09:30–11:30 / 13:00–15:00 CST) and refreshes the
-//! in-memory `DashMap<code, Quote>` plus the per-code Redis snapshot
-//! (`market:snapshot:{code}`, TTL 5s). Off-hours it idles at 60s.
+//! 启动时由 `main.rs` / `lib.rs` 拉起。A 股交易时段(09:30–11:30 /
+//! 13:00–15:00 CST)每 3 秒唤醒一次,刷新内存 `DashMap<code, Quote>`
+//! 以及每 code 的 Redis 快照(`market:snapshot:{code}`,TTL 5s)。
+//! 非交易时段退避到 60s。
 //!
-//! Health:
-//! - The upstream session is queried via [`MarketSource::status`] so we never
-//!   write stale quotes during the lunch break or weekends (SPEC §5.7).
-//! - After 3 consecutive upstream failures the shared [`AtomicMarketHealth`]
-//!   flips to `Degraded`; market routes can then surface "数据滞后" instead
-//!   of 502-ing every request (SPEC §6.3).
+//! 健康:
+//! - 通过 [`MarketSource::status`] 查询上游交易状态,避免午休或周末
+//!   写入陈旧报价。
+//! - 连续 3 次上游失败后,共享 [`AtomicMarketHealth`] 翻为 `Degraded`;
+//!   market 路由据此显示"数据滞后",避免每次请求都 502。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -25,16 +24,16 @@ use crate::adapters::tickflow::{MarketHealth, MarketSource};
 use crate::error::AppError;
 use crate::models::market::{Quote, CST};
 
-/// Refresh interval while a session is open (SPEC §5.7).
+/// Refresh interval while a session is open.
 const TICK_SECONDS: Duration = Duration::from_secs(3);
 /// Sleep between checks outside trading hours.
 const IDLE_SECONDS: Duration = Duration::from_secs(60);
-/// Cap on consecutive upstream failures before we flip to degraded (AC §6).
+/// Cap on consecutive upstream failures before we flip to degraded.
 const DEGRADED_AFTER_FAILURES: u32 = 3;
-/// How many top-N quotes to keep fresh — covers the rankings view (#7) and
+/// How many top-N quotes to keep fresh — covers the rankings view and
 /// the default market watchlist.
 const TOP_N: u32 = 200;
-/// Redis TTL for `market:snapshot:{code}` (AC §6).
+/// Redis TTL for `market:snapshot:{code}`.
 const REDIS_TTL_SECONDS: u64 = 5;
 
 /// Concurrency-safe health flag. Wrapped in `Arc` and shared between the
@@ -99,7 +98,7 @@ pub fn new_quote_cache() -> QuoteCache {
 ///
 /// `redis` is optional: when `None`, the in-memory cache is the only sink
 /// (used in tests / Redis-less dev). When `Some`, each successful snapshot
-/// also publishes to `market:snapshot:{code}` with a 5s TTL (SPEC §5.7).
+/// also publishes to `market:snapshot:{code}` with a 5s TTL.
 pub async fn run(
     source: Arc<dyn MarketSource>,
     cache: QuoteCache,
@@ -188,7 +187,7 @@ async fn drive_one_tick(
 }
 
 /// Returns true if `(hour, minute)` falls inside an A-share trading window
-/// in China Standard Time. Mirrors SPEC §5.7 exactly.
+/// in China Standard Time.
 fn within_trading_window((hh, mm): (u32, u32)) -> bool {
     let t = hh * 60 + mm;
     // Morning: 09:30–11:30
@@ -320,9 +319,6 @@ mod tests {
             Ok(self.snapshots.lock().unwrap().remove(0))
         }
         async fn quote(&self, _code: &str) -> AppResult<crate::models::market::Quote> {
-            unimplemented!()
-        }
-        async fn search(&self, _q: &str) -> AppResult<Vec<crate::models::market::SearchHit>> {
             unimplemented!()
         }
         async fn kline(

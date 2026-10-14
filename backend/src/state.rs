@@ -14,6 +14,7 @@ use crate::adapters::llm::{LlmProvider, OpenAiCompatProvider};
 use crate::adapters::tickflow::{MarketSource, TickflowClient};
 use crate::config::AppConfig;
 use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
+use crate::services::instruments::InstrumentsService;
 use crate::services::kline::CacheMetrics;
 use crate::services::stocks::{load_profiles, StockProfile};
 
@@ -42,6 +43,138 @@ ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error text;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS progress int NOT NULL DEFAULT 0;
 ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS tags varchar(32)[] NOT NULL DEFAULT '{}';
 ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS star_count int NOT NULL DEFAULT 0;
+
+-- watchlist full refactor — idempotent ALTER columns + trigger
+ALTER TABLE watchlist_group  ADD COLUMN IF NOT EXISTS color varchar(16);
+ALTER TABLE stock_basic      ADD COLUMN IF NOT EXISTS asset_type varchar(16) NOT NULL DEFAULT 'stock';
+
+-- watchlist v2 new tables (if missing), idempotent
+CREATE TABLE IF NOT EXISTS user_preference (
+    user_id    uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    key        varchar(64)  NOT NULL,
+    value      jsonb        NOT NULL,
+    updated_at timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_user_pref_user ON user_preference (user_id);
+
+CREATE TABLE IF NOT EXISTS watchlist_import_log (
+    id         uuid         PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id    uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider   varchar(32)  NOT NULL,
+    source     varchar(16)  NOT NULL,
+    candidates jsonb        NOT NULL,
+    accepted   int          NOT NULL DEFAULT 0,
+    created_at timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);
+
+-- touch_updated_at helper is built in block 002, but if the upgrade path
+-- skips init_db.sql (production only runs `make migrate`), create it here
+-- as a CREATE OR REPLACE fallback.
+CREATE OR REPLACE FUNCTION touch_updated_at()
+RETURNS trigger AS $$
+BEGIN
+    NEW.updated_at = now();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS watchlist_touch ON watchlist;
+CREATE TRIGGER watchlist_touch
+    BEFORE UPDATE ON watchlist
+    FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+"#;
+
+/// watchlist v2 data migration (do_once_block function).
+///
+/// Migrates the old `watchlist` table (with `group_name` denormalized) to
+/// the new schema (`group_ids[]` multi-group coexistence):
+///   1. Rename old table to `watchlist_v1_backup` (cold backup, manual
+///      DROP after 30 days)
+///   2. Recreate `watchlist` table (if missing)
+///   3. INSERT data with transformations:
+///        - group_name → group_ids (lookup watchlist_group.name → id)
+///        - code → symbol (prepend SH/SZ/BJ)
+///        - stock_basic.name → name (if present)
+///        - asset_type inferred from instruments/stock_basic
+///
+/// Idempotent: only executes when ALL of the following hold:
+///   - watchlist table exists
+///   - watchlist has a `group_name` column (old-schema signature)
+///   - watchlist_v1_backup table does not exist (avoid duplicate migrations)
+const WATCHLIST_V2_MIGRATION: &str = r#"
+DO $$
+DECLARE
+    has_old_schema boolean;
+    has_backup     boolean;
+    cnt            int;
+BEGIN
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchlist'
+          AND column_name = 'group_name'
+    ) INTO has_old_schema;
+
+    SELECT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name = 'watchlist_v1_backup'
+    ) INTO has_backup;
+
+    IF has_old_schema AND NOT has_backup THEN
+        -- 1) Back up old table
+        ALTER TABLE watchlist RENAME TO watchlist_v1_backup;
+
+        -- 2) Recreate new table (if missing)
+        CREATE TABLE IF NOT EXISTS watchlist (
+            id          uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
+            user_id     uuid            NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+            code        varchar(8)      NOT NULL,
+            symbol      varchar(16)     NOT NULL,
+            name        varchar(64)     NOT NULL,
+            asset_type  varchar(16)     NOT NULL DEFAULT 'stock',
+            group_ids   uuid[]          NOT NULL DEFAULT '{}',
+            note        varchar(200),
+            starred     boolean         NOT NULL DEFAULT false,
+            added_at    timestamptz     NOT NULL DEFAULT now(),
+            created_at  timestamptz     NOT NULL DEFAULT now(),
+            updated_at  timestamptz     NOT NULL DEFAULT now(),
+            UNIQUE (user_id, code)
+        );
+        CREATE INDEX IF NOT EXISTS idx_watchlist_user_group_ids ON watchlist (user_id, group_ids);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_user_added_at  ON watchlist (user_id, added_at DESC, id DESC);
+
+        -- 3) Migrate data — copy from old table
+        --    Note: old table had a FK to stock_basic.code; the new schema
+        --    drops that reference to avoid coupling with cold data.
+        INSERT INTO watchlist (user_id, code, symbol, name, asset_type, group_ids, note, starred, added_at, created_at)
+        SELECT
+            w.user_id,
+            w.code,
+            CASE
+                WHEN w.code ~ '^(60|68|90)' THEN 'SH' || w.code
+                WHEN w.code ~ '^(00|30|20)' THEN 'SZ' || w.code
+                WHEN w.code ~ '^(43|83|87)' THEN 'BJ' || w.code
+                ELSE w.code
+            END AS symbol,
+            COALESCE(sb.name, '')             AS name,
+            COALESCE(sb.asset_type, 'stock')  AS asset_type,
+            COALESCE(ARRAY[g.id], ARRAY[]::uuid[]) AS group_ids,
+            w.remark,
+            false,
+            w.created_at,
+            w.created_at
+        FROM watchlist_v1_backup w
+        LEFT JOIN watchlist_group g ON g.user_id = w.user_id AND g.name = w.group_name
+        LEFT JOIN stock_basic sb     ON sb.code = w.code
+        ON CONFLICT (user_id, code) DO NOTHING;
+
+        GET DIAGNOSTICS cnt = ROW_COUNT;
+        RAISE NOTICE 'watchlist v2 migration: % rows migrated from watchlist_v1_backup', cnt;
+    END IF;
+END $$;
 "#;
 
 #[derive(Clone)]
@@ -53,35 +186,38 @@ pub struct AppStateInner {
     pub config: AppConfig,
     pub db: PgPool,
     /// Redis connection manager used by the rate-limit middleware and the
-    /// auth refresh-token blacklist (Issue #3). ConnectionManager is
+    /// auth refresh-token blacklist. ConnectionManager is
     /// cheap to clone and auto-reconnects on failure.
     ///
     /// `None` in tests (`AppState::dummy`) so the rate-limit middleware
     /// can skip cleanly without needing a live Redis instance.
     pub redis: Option<ConnectionManager>,
     /// Market data provider behind a trait so a fallback adapter can replace
-    /// TickFlow without touching call-sites (Issue #6 AC).
+    /// TickFlow without touching call-sites.
     pub market: Arc<dyn MarketSource>,
     /// Authoritative in-memory quote cache populated by the market sampler
-    /// job (Issue #6, SPEC §5.7).
+    /// job.
     pub quotes: QuoteCache,
-    /// Shared health flag toggled by the sampler (Issue #6 AC).
+    /// Shared health flag toggled by the sampler.
     pub market_health: Arc<AtomicMarketHealth>,
-    /// Startup-loaded stock profile cache (Issue #8, SPEC §8.2).
+    /// Startup-loaded stock profile cache.
     pub profiles: Arc<dashmap::DashMap<String, StockProfile>>,
-    /// Broadcast bus for live market events (Issue #7 WS gateway).
+    /// Startup-loaded instruments search index.
+    pub instruments: Arc<crate::services::instruments::InstrumentsService>,
+    /// Watchlist import service — OCR + CSV + codes three channels
+    pub watchlist_import: Arc<crate::services::watchlist_import::WatchlistImportService>,
+    /// Broadcast bus for live market events.
     pub market_bus: crate::routes::ws::MarketBroadcaster,
-    /// Per-user active connection registry for the WS gateway (Issue #7).
+    /// Per-user active connection registry for the WS gateway.
     pub ws_active: Arc<crate::routes::ws::ActiveConnections>,
-    /// K-line cache hit/miss counters (Issue #9, SPEC §8.2 observability).
+    /// K-line cache hit/miss counters.
     pub kline_metrics: Arc<CacheMetrics>,
-    /// LLM provider behind a trait (Issue #11 + Issue #12). Selected
-    /// from `LLM_PROVIDER` env var at boot.
+    /// LLM provider behind a trait. Selected from `LLM_PROVIDER` env var at boot.
     pub llm: Arc<dyn LlmProvider>,
     /// Active AI streams keyed by `(user_id, conversation_id)`. The
     /// `/stream/stop` route looks up the entry and fires the
     /// cancellation token; the streaming task reacts by aborting the
-    /// upstream HTTP call (Issue #12).
+    /// upstream HTTP call.
     pub ai_streams: Arc<dashmap::DashMap<(uuid::Uuid, uuid::Uuid), CancellationToken>>,
 }
 
@@ -122,6 +258,17 @@ impl AppState {
                     );
                 }
             }
+
+            // watchlist v2 data migration (idempotent DO block).
+            // Migrate old watchlist (group_name denormalized) to the new
+            // schema (group_ids[]). Operators manually DROP TABLE
+            // watchlist_v1_backup after 30 days.
+            if let Err(e) = sqlx::raw_sql(WATCHLIST_V2_MIGRATION).execute(&db).await {
+                tracing::warn!(
+                    err = %e,
+                    "watchlist v2 migration failed (continuing)"
+                );
+            }
         }
 
         // Redis. ConnectionManager wraps a single multiplexed connection
@@ -142,11 +289,27 @@ impl AppState {
         };
         let market: Arc<dyn MarketSource> = Arc::new(market_client);
 
-        // Load `stock_basic` rows once at startup so /stocks/search and the
-        // profile lookup in /stocks/:code never hit Postgres. SPEC §8.2.
+        // Load `stock_basic` rows once at startup so the profile lookup in
+        // /stocks/:code never hits Postgres.
         let profiles = load_profiles(&db)
             .await
             .map_err(|e| anyhow::anyhow!("load_profiles: {e}"))?;
+
+        // Load instruments search index — three-layer matching
+        // (prefix / pinyin / contains) on top of in-memory Vec<InstrumentHit>.
+        let instruments = Arc::new(
+            InstrumentsService::load(&db)
+                .await
+                .map_err(|e| anyhow::anyhow!("instruments load: {e}"))?,
+        );
+
+        // Watchlist import service — OCR + CSV + codes three channels
+        let watchlist_import = Arc::new(
+            crate::services::watchlist_import::WatchlistImportService::new(
+                db.clone(),
+                Arc::clone(&instruments),
+            ),
+        );
 
         Ok(Self {
             inner: Arc::new(AppStateInner {
@@ -157,6 +320,8 @@ impl AppState {
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles,
+                instruments,
+                watchlist_import,
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),
@@ -179,6 +344,31 @@ impl AppState {
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles: Arc::new(dashmap::DashMap::new()),
+                instruments: {
+                    // Empty service — test stub; real queries use real `load`.
+                    let all = vec![];
+                    let pinyin_index = std::collections::HashMap::new();
+                    let by_symbol = std::collections::HashMap::new();
+                    let by_code = std::collections::HashMap::new();
+                    Arc::new(crate::services::instruments::InstrumentsService {
+                        all, pinyin_index, by_symbol, by_code,
+                    })
+                },
+                watchlist_import: {
+                    // Empty instruments + placeholder OCR provider; tests that
+                    // call build_result fall through to the unmatched branch
+                    // because all unique_codes are unmatched.
+                    let svc = crate::services::watchlist_import::WatchlistImportService::new(
+                        dummy_pool(),
+                        std::sync::Arc::new(crate::services::instruments::InstrumentsService {
+                            all: vec![],
+                            pinyin_index: std::collections::HashMap::new(),
+                            by_symbol: std::collections::HashMap::new(),
+                            by_code: std::collections::HashMap::new(),
+                        }),
+                    );
+                    std::sync::Arc::new(svc)
+                },
                 market_bus: crate::routes::ws::MarketBroadcaster::new(),
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),

@@ -1,20 +1,23 @@
 //! `GET /api/v1/settings`, `PATCH /api/v1/settings`,
-//! `POST /api/v1/settings/ai/test`, `POST /api/v1/settings/risk-ack`.
+//! `POST /api/v1/settings/ai/test`, `POST /api/v1/settings/risk-ack`,
+//! `GET /api/v1/settings/preferences/{key}`, `PUT /api/v1/settings/preferences/{key}`.
 //!
-//! Issue #5. All endpoints require a valid access token (auth middleware).
-//! Layout mirrors SPEC §4.10. The router is mounted at `/settings` inside
-//! `routes::api_v1::protected`, so the routes below are relative to that
-//! mount.
+//! All endpoints require a valid access token (auth middleware). Routes are
+//! mounted under `/settings` inside `routes::api_v1::protected`; paths
+//! below are relative to that mount.
 
 use axum::{
-    extract::State,
-    routing::{get, post},
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
     Json, Router,
 };
+use serde_json::json;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
 use crate::services::settings as svc;
+use crate::services::user_preference;
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -22,6 +25,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/", get(get_settings).patch(patch_settings))
         .route("/ai/test", post(test_ai))
         .route("/risk-ack", post(risk_ack))
+        // User preferences KV
+        .route("/preferences/{key}", get(get_preference).put(put_preference))
         .with_state(state)
 }
 
@@ -40,7 +45,6 @@ async fn patch_settings(
     Json(input): Json<serde_json::Value>,
 ) -> AppResult<Json<svc::SettingsDto>> {
     // Reject unknown top-level keys before passing the value to serde.
-    // This satisfies the Issue #5 AC: "unknown fields return 400".
     const ALLOWED: &[&str] = &["account", "preference", "ai_config", "data_source"];
     if let Some(obj) = input.as_object() {
         for k in obj.keys() {
@@ -72,6 +76,34 @@ async fn risk_ack(
     let user_id = parse_uuid(&ctx.user_id)?;
     let ts = svc::acknowledge_risk(&state, user_id).await?;
     Ok(Json(serde_json::json!({ "risk_acknowledged_at": ts })))
+}
+
+// ─── User preferences ────────────────────────────────────────
+
+/// `GET /api/v1/settings/preferences/{key}` → `{ key, value }` or 404
+async fn get_preference(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path(key): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    match user_preference::get(&state, user_id, &key).await? {
+        Some(value) => Ok(Json(json!({ "key": key, "value": value }))),
+        None => Err(AppError::NotFoundTask),
+    }
+}
+
+/// `PUT /api/v1/settings/preferences/{key}` body `{ value }` → 200
+async fn put_preference(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Path(key): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let value = body.get("value").cloned().unwrap_or(json!(null));
+    let stored = user_preference::set(&state, user_id, &key, value).await?;
+    Ok((StatusCode::OK, Json(json!({ "key": key, "value": stored }))))
 }
 
 fn parse_uuid(s: &str) -> AppResult<uuid::Uuid> {

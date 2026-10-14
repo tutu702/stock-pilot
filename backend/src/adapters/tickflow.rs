@@ -1,30 +1,25 @@
-//! TickFlow market-data adapter — Issue #6, refactored to use the official
-//! [`tickflow`] Rust SDK (`https://github.com/tutu702/tickflow-sdk-rs`).
+//! TickFlow 行情数据适配器,基于官方 [`tickflow`] Rust SDK
+//! (`https://github.com/tutu702/tickflow-sdk-rs`)。
 //!
-//! The previous hand-rolled `reqwest` client has been replaced with
-//! `tickflow::client::TickFlow`; this module keeps the project-facing
-//! [`MarketSource`] trait so call-sites in `services::market`,
-//! `services::stocks`, and `jobs::market_sampler` are unchanged.
+//! 本模块保留 [`MarketSource`] trait,使得 `services::market`、
+//! `services::stocks`、`jobs::market_sampler` 等调用方不需要改动。
 //!
-//! Mapping responsibilities (kept in this file, not leaked to callers):
+//! 映射职责(都封装在此文件,不外泄给调用方):
 //!
-//! * Symbol format: project uses `SH600519` / `SZ000001`; SDK uses
-//!   `600519.SH` / `000001.SZ`. [`to_sdk_symbol`] / [`from_sdk_symbol`]
-//!   bridge the two.
-//! * Quote / session shapes: SDK `tickflow::model::Quote` and
-//!   `SessionStatus` are translated into our `models::market` types via
-//!   [`quote_from_sdk`] / [`session_from_sdk`].
-//! * Methods the SDK doesn't expose directly (`status`, `indices`, `stats`,
-//!   `rank`) are derived from the primitives the SDK does have — see the
-//!   per-method doc comments.
+//! * Symbol 格式:本项目用 `SH600519` / `SZ000001`,SDK 用
+//!   `600519.SH` / `000001.SZ`,由 [`to_sdk_symbol`] / [`from_sdk_symbol`]
+//!   双向桥接。
+//! * 报价 / 会话结构:SDK `tickflow::model::Quote` 与 `SessionStatus`
+//!   通过 [`quote_from_sdk`] / [`session_from_sdk`] 转为本项目
+//!   `models::market` 类型。
+//! * SDK 未直接暴露的方法(`status`、`indices`、`stats`、`rank`)
+//!   由 SDK 已暴露的原语推导得到 — 详见各方法的 doc comment。
 //!
-//! Reliability:
-//! * All upstream failures map to [`AppError::UpstreamTickflow`] (502).
-//! * The SDK owns its own retry / timeout; we surface any error from a
-//!   call unchanged in shape.
-//! * When the SDK is unreachable for 3 ticks in a row the sampler flips
-//!   the shared [`AtomicMarketHealth`] to `Degraded` so market routes can
-//!   surface "数据滞后".
+//! 可靠性:
+//! * 所有上游失败统一映射为 [`AppError::UpstreamTickflow`] (502)。
+//! * SDK 自带重试与超时,调用方错误形态不变。
+//! * 连续 3 次采样失败,sampler 把 [`AtomicMarketHealth`] 翻成
+//! `Degraded`,市场路由可据此显示"数据滞后"。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +38,7 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 use crate::models::market::{
     Fundamentals, IndexQuote, IntradayPoint, KlineBar, KlineResponse, MarketSession, MarketStats,
-    MarketStatus, Quote, RankItem, RankResponse, SearchHit, CST,
+    MarketStatus, Quote, RankItem, RankResponse, CST,
 };
 
 /// Single tickflow HTTP timeout — kept tight (8s) so a hung upstream
@@ -67,13 +62,12 @@ const INDEX_SYMBOLS: &[&str] = &[
 
 const INDEX_NAMES: &[&str] = &["上证指数", "深证成指", "创业板指", "科创综指"];
 
-/// Provider-agnostic market data interface. Unchanged from Issue #6.
+/// Provider-agnostic market data interface.
 #[async_trait]
 pub trait MarketSource: Send + Sync + 'static {
     async fn status(&self) -> AppResult<MarketStatus>;
     async fn snapshot(&self, top_n: u32) -> AppResult<Vec<Quote>>;
     async fn quote(&self, code: &str) -> AppResult<Quote>;
-    async fn search(&self, q: &str) -> AppResult<Vec<SearchHit>>;
     async fn kline(
         &self,
         code: &str,
@@ -296,16 +290,6 @@ impl MarketSource for TickflowClient {
         };
         let q = map.remove(&sym).ok_or(AppError::NotFoundStock)?;
         Ok(quote_from_sdk(q))
-    }
-
-    async fn search(&self, q: &str) -> AppResult<Vec<SearchHit>> {
-        // The SDK doesn't expose a fuzzy search endpoint. Project-level
-        // search is served from the `stock_basic` cache loaded at startup
-        // (see `services::stocks::search`); this trait method stays so
-        // call-sites compile, but returns `UpstreamTickflow` to make the
-        // gap explicit if anyone hits it directly.
-        let _ = q;
-        Err(AppError::UpstreamTickflow)
     }
 
     async fn kline(

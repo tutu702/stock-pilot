@@ -44,6 +44,10 @@ export interface AiConfigPublic {
   temperature: number | null;
   max_tokens: number | null;
   system_prompt: string | null;
+  /** Custom HTTP User-Agent override; null falls back to the client default. */
+  user_agent: string | null;
+  /** Provider-declared context window (input tokens); informational. */
+  context_window: number | null;
 }
 
 export interface DataSourceSettings {
@@ -91,6 +95,12 @@ export interface AiConfigPatch {
   max_tokens?: number | null;
   system_prompt?: string | null;
   clear_system_prompt?: boolean;
+  /** Custom HTTP User-Agent override. */
+  user_agent?: string | null;
+  clear_user_agent?: boolean;
+  /** Provider-declared context window (input tokens). */
+  context_window?: number | null;
+  clear_context_window?: boolean;
 }
 
 export interface DataSourcePatch {
@@ -155,6 +165,17 @@ export function validateTemperature(t: number): string | null {
 export function validateMaxTokens(n: number): string | null {
   if (!Number.isFinite(n)) return 'Max tokens 必须是数值';
   if (n < 1 || n > 32_768) return 'Max tokens 需在 1-32768 之间';
+  return null;
+}
+
+export function validateContextWindow(n: number): string | null {
+  if (!Number.isFinite(n)) return '上下文窗口必须是数值';
+  if (n < 1 || n > 2_000_000) return '上下文窗口需在 1-2000000 之间';
+  return null;
+}
+
+export function validateUserAgent(s: string): string | null {
+  if (s.length > 512) return 'User-Agent 长度需 ≤ 512 字符';
   return null;
 }
 

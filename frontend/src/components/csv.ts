@@ -1,9 +1,9 @@
 /**
- * CSV utilities for the Watchlist export (Issue #21 AC: "UTF-8 BOM").
+ * CSV utilities for the Watchlist export.
  *
- * Backend serves the canonical export as `text/csv`; this helper is used by
- * unit tests that exercise escaping + BOM behaviour, and by any future
- * client-side export (e.g. exporting a filtered subset).
+ * The backend serves the canonical export as `text/csv`; this helper is
+ * used by unit tests that exercise escaping + BOM behaviour, and by any
+ * future client-side export (e.g. exporting a filtered subset).
  */
 
 /** UTF-8 BOM — Excel needs this to recognise UTF-8 encoded CSVs without

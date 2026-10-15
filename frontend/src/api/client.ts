@@ -25,6 +25,8 @@ export const AUTH_LOGOUT_EVENT = 'stock-pilot:auth-logout';
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
+  /** Multipart form data (overrides JSON `body`). Use for file uploads. */
+  formData?: FormData;
   /** Skip auth header (for /auth/login, /auth/register, etc.). */
   anonymous?: boolean;
   /** Abort the request via an external signal. */
@@ -38,7 +40,10 @@ interface RequestOptions {
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   let body: BodyInit | undefined;
-  if (opts.body !== undefined) {
+  if (opts.formData) {
+    // Don't set Content-Type — fetch will add the boundary.
+    body = opts.formData;
+  } else if (opts.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(opts.body);
   }
@@ -109,6 +114,9 @@ export const api = {
     request<T>(path, { ...opts, method: 'PUT', body }),
   delete: <T>(path: string, opts?: Omit<RequestOptions, 'method' | 'body'>) =>
     request<T>(path, { ...opts, method: 'DELETE' }),
+  /** Multipart form data upload — sets multipart body and skips JSON Content-Type. */
+  upload: <T>(path: string, formData: FormData, opts?: Omit<RequestOptions, 'method' | 'body' | 'formData'>) =>
+    request<T>(path, { ...opts, method: 'POST', formData }),
 };
 
 export { ApiError };

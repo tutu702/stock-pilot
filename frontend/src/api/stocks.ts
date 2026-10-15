@@ -5,7 +5,9 @@
  *   GET /stocks/:code/kline      → KlineResponse   (?period=1m|5m|15m|30m|1h|day|week|month&from=&to=)
  *   GET /stocks/:code/intraday   → { points: IntradayPoint[], big_orders: ... }
  *   GET /stocks/:code/fundamentals → Fundamentals
- *   GET /stocks/search?q=...     → { items: SearchHit[] }
+ *
+ * Note: ticker search lives at `/instruments/search`
+ * (see `api/instruments.ts` → `instrumentsApi.search`).
  */
 
 import { api } from './client';
@@ -73,13 +75,6 @@ export interface Fundamentals {
   as_of: string;
 }
 
-export interface SearchHit {
-  code: string;
-  name: string;
-  market: 'SH' | 'SZ';
-  status: string;
-}
-
 export const stocksApi = {
   detail: (code: string) => api.get<StockDetail>(`/stocks/${encodeURIComponent(code)}`),
 
@@ -99,7 +94,4 @@ export const stocksApi = {
 
   fundamentals: (code: string) =>
     api.get<Fundamentals>(`/stocks/${encodeURIComponent(code)}/fundamentals`),
-
-  search: (q: string) =>
-    api.get<{ items: SearchHit[] }>(`/stocks/search?q=${encodeURIComponent(q)}`),
 };

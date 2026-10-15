@@ -51,6 +51,21 @@ const KLINE_PERIODS: KlinePeriod[] = ['1m', '5m', '15m', '30m', '1h', 'day', 'we
 
 export default function StockPage() {
   const { code = '' } = useParams<{ code: string }>();
+  return <StockDetailContent code={code} />;
+}
+
+/**
+ * Inner content reused by both the `/stocks/:code` route and the modal
+ * preview. `onClose` is rendered only in modal context (route context
+ * relies on browser back).
+ */
+export function StockDetailContent({
+  code,
+  onClose,
+}: {
+  code: string;
+  onClose?: () => void;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>('intraday');
@@ -129,7 +144,11 @@ export default function StockPage() {
       <div className={styles.error}>
         <p>股票数据加载失败</p>
         <button type="button" onClick={() => refetch()}>重试</button>
-        <Link to="/market">返回行情</Link>
+        {onClose ? (
+          <button type="button" onClick={onClose}>关闭</button>
+        ) : (
+          <Link to="/market">返回行情</Link>
+        )}
       </div>
     );
   }
@@ -163,6 +182,18 @@ export default function StockPage() {
           <button type="button" onClick={aiSearch} className={styles.aiBtn} aria-label="问 AI">
             🔍 问 AI
           </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className={styles.closeBtn}
+              aria-label="关闭"
+              title="关闭"
+              data-testid="stock-detail-close"
+            >
+              ✕
+            </button>
+          )}
         </div>
       </header>
 

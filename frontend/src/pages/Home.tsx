@@ -20,7 +20,7 @@
  *   AC §1 — SSE events drive the bubble; `message.delta` is the typewriter source.
  *   AC §2 — Stop button calls `POST /stream/stop`; partial content stays.
  *   AC §4 — Scene tab: first click creates a fresh conversation; re-click is no-op.
- *   AC §5 — `+` attachment opens a stock-search popover reusing `/stocks/search`.
+ *   AC §5 — `+` attachment opens a stock-search popover backed by `instrumentsApi.search`.
  *   AC §6 — Reconnect handled inside `useAIStream`; re-sends `lastUserMessage`.
  *   AC §7 — Fixed disclaimer rendered at the bottom of every assistant bubble.
  */
@@ -47,7 +47,8 @@ import {
   StreamAttachment,
   conversationApi,
 } from '../api/conversations';
-import { stocksApi, SearchHit, Quote, StockDetail } from '../api/stocks';
+import { stocksApi, Quote, StockDetail } from '../api/stocks';
+import { instrumentsApi } from '../api/instruments';
 import { useAIStream } from '../hooks/useAIStream';
 import styles from './Home.module.css';
 
@@ -142,7 +143,7 @@ export default function AIConversationPage() {
     deleteSession.mutate(id);
   };
 
-  const addAttachment = (hit: SearchHit) => {
+  const addAttachment = (hit: { code: string; name: string; market: 'SH' | 'SZ' | 'BJ'; status: string }) => {
     setAttachments((prev) => {
       if (prev.some((a) => a.code === hit.code)) return prev;
       if (prev.length >= MAX_ATTACHMENTS) return prev;
@@ -1004,7 +1005,7 @@ function AttachmentPopover({
   onPick,
 }: {
   onClose: () => void;
-  onPick: (hit: SearchHit) => void;
+  onPick: (hit: { code: string; name: string; market: 'SH' | 'SZ' | 'BJ'; status: string }) => void;
 }) {
   const [q, setQ] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -1015,8 +1016,8 @@ function AttachmentPopover({
   }, [q]);
 
   const search = useQuery({
-    queryKey: ['stocks', 'search', debounced],
-    queryFn: () => stocksApi.search(debounced),
+    queryKey: ['instrument-search', debounced, 'stock,etf'],
+    queryFn: () => instrumentsApi.search(debounced, 20, 'stock,etf'),
     enabled: debounced.length > 0,
     staleTime: 30_000,
     retry: false,
@@ -1040,23 +1041,36 @@ function AttachmentPopover({
           data-testid="attach-search"
         />
         <ul className={styles.popoverResults}>
-          {(search.data?.items ?? []).map((hit) => (
+          {(search.data?.results ?? []).map((hit) => (
             <li key={hit.code}>
               <button
                 type="button"
                 className={styles.popoverHit}
-                onClick={() => onPick(hit)}
+                onClick={() =>
+                  onPick({
+                    code: hit.code,
+                    name: hit.name,
+                    market: hit.symbol.startsWith('SH')
+                      ? 'SH'
+                      : hit.symbol.startsWith('SZ')
+                        ? 'SZ'
+                        : 'BJ',
+                    status: 'listed',
+                  })
+                }
                 data-testid={`attach-hit-${hit.code}`}
               >
                 <span>{hit.code}</span>
                 <span>{hit.name}</span>
-                <span className={styles.popoverMuted}>{hit.market}</span>
+                <span className={styles.popoverMuted}>
+                  {hit.symbol.startsWith('SH') ? 'SH' : hit.symbol.startsWith('SZ') ? 'SZ' : 'BJ'}
+                </span>
               </button>
             </li>
           ))}
           {debounced.length > 0 &&
             !search.isLoading &&
-            (search.data?.items ?? []).length === 0 && (
+            (search.data?.results ?? []).length === 0 && (
               <li className={styles.popoverMuted}>无匹配结果</li>
             )}
         </ul>

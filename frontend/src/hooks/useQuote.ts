@@ -1,21 +1,20 @@
 /**
  * `useQuote(code)` — single source of truth for a stock's live quote.
  *
- * Issue #21 AC requires this hook to be shared by Market (P05), Watchlist
- * (P06), and Stock detail (P07). The hook:
+ * Hook shared by Market / Watchlist / Stock detail pages:
  *
- *   1. Fetches the canonical snapshot via `/stocks/:code` (REST).
- *   2. Subscribes to live updates pushed by the Issue #6 background sampler.
- *      Today the sampler exposes updates via a `CustomEvent` on `window`
- *      (until the WS gateway from Issue #7 ships); the hook listens and
- *      patches the cached quote in place so all subscribers re-render in
- *      <200ms without a network round-trip.
- *   3. Polls `/stocks/:code` every `pollMs` (default 3s) as a fallback when
- *      the live channel is silent for too long — that handles clients that
- *      land before the WS is open and dev environments without a sampler.
+ *   1. Pulls the authoritative snapshot from `/stocks/:code` (REST).
+ *   2. Subscribes to live updates pushed by the background sampler. The
+ *      sampler currently dispatches via a `CustomEvent` on `window` (to be
+ *      replaced once the WS gateway lands); the hook listens for the event
+ *      and patches the cached quote in place so all subscribers re-render
+ *      within < 200ms.
+ *   3. Polls `/stocks/:code` every `pollMs` (default 3s) as a fallback for
+ *      when the live channel is silent (WS not connected or local dev has
+ *      no sampler).
  *
- * The hook is intentionally a thin pass-through over `@tanstack/react-query`
- * so caches are shared across pages automatically.
+ * Deliberately a thin wrapper over `@tanstack/react-query` so the cache is
+ * shared across pages.
  */
 
 import { useEffect, useRef } from 'react';
@@ -38,7 +37,7 @@ export interface QuoteUpdate {
   quote: Quote;
 }
 
-/** Push a quote update — used by the WS gateway (Issue #7). Tests can also
+/** Push a quote update — used by the WS gateway. Tests can also
  *  drive this directly to exercise the live-update path. */
 export function broadcastQuoteUpdate(update: QuoteUpdate): void {
   window.dispatchEvent(
@@ -49,8 +48,7 @@ export function broadcastQuoteUpdate(update: QuoteUpdate): void {
 export const QUOTE_QUERY_KEY = (code: string) => ['stocks', code] as const;
 
 interface UseQuoteOptions {
-  /** Force-enable polling (default true). Useful to disable for stock detail
-   *  once the WS layer lands. */
+  /** Polling interval in ms; pass `false` to disable. Default 5000ms. */
   pollMs?: number | false;
 }
 

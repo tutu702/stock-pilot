@@ -20,6 +20,7 @@ import AppShell from './components/AppShell';
 import ResolutionGate from './components/ResolutionGate';
 import RiskGate from './components/RiskGate';
 import { ToastProvider } from './components/Toast';
+import { useQuoteStream } from './hooks/useQuoteStream';
 import { AnonymousOnly, ProtectedRoute } from './auth/guards';
 import BacktestPage from './pages/Backtest';
 import ForgotPasswordPage from './pages/ForgotPassword';
@@ -43,6 +44,16 @@ import {
   ServerErrorPage,
   UnauthorizedPage,
 } from './pages/Errors';
+
+/**
+ * QuoteStreamMount — single mount of the SSE listener inside the
+ * authenticated surface. Only renders its children after auth so the
+ * EventSource doesn't fire before the user logs in (server requires JWT).
+ */
+function QuoteStreamMount({ children }: { children: React.ReactNode }) {
+  useQuoteStream();
+  return <>{children}</>;
+}
 
 export default function App() {
   return (
@@ -84,12 +95,16 @@ export default function App() {
             }
           />
 
-          {/* Authenticated surface — AppShell layout with the side nav. */}
+          {/* Authenticated surface — AppShell layout with the side nav.
+              Wrapped in QuoteStreamMount so the SSE listener only fires
+              after the user is authenticated. */}
           <Route
             element={
               <ProtectedRoute>
                 <RiskGate>
-                  <AppShell />
+                  <QuoteStreamMount>
+                    <AppShell />
+                  </QuoteStreamMount>
                 </RiskGate>
               </ProtectedRoute>
             }

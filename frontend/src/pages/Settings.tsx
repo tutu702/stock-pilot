@@ -1,22 +1,18 @@
 /**
  * Settings (P13) — Issue #25 (SPEC §4.10, Pen P13 rev).
  *
- * Two-column layout (per Pen P13 rev):
+ * Two-column layout:
  *   ┌────────────────┬───────────────────────────────────────────┐
  *   │ Settings nav   │ Breadcrumb                                │
- *   │  · 账户        │ Stats row (4 KPI cards)                   │
- *   │  · 偏好        │ Content body                              │
- *   │  · 模型配置 ⚠  │  · 偏好 / 账户 / 数据源 / 风险 …          │
- *   │  · 数据源      │  · 模型配置 → model cards (multi-model)   │
+ *   │  · 账户        │ Content body                              │
+ *   │  · 偏好        │  · 模型配置 → 连接状态 + 预设 + Provider  │
+ *   │  · 模型配置 ⚠  │    配置表单                               │
+ *   │  · 数据源      │  · 偏好 / 账户 / 数据源 / 风险 …          │
  *   │  · 风险与免责  │                                           │
  *   └────────────────┴───────────────────────────────────────────┘
  *
- * Model list (模型配置):
- *   Backend ships a single ai_config bucket today. To match the
- *   design's expectations — multiple model cards, provider tags,
- *   cost/per-call, API key mask — we render an opinionated list of
- *   placeholder entries and a placeholder store. The store is ready
- *   for the real `GET /models` payload once the backend Issue #25 ships.
+ * 模型配置 tab 在 `components/settings/AiConfigPanel.tsx` 中实现，本页只负责
+ * 把面板嵌到 tab 槽里并把 `onSaved` 串到顶部 notice。
  *
  * Acceptance references (Issue #25 AC):
  *   AC §3 — api_key field is write-only (never echoed back)
@@ -24,11 +20,10 @@
  *   AC §6 — change-password uses the same validator as register
  */
 
-import { FormEvent, ReactElement, useEffect, useMemo, useState } from 'react';
+import { FormEvent, ReactElement, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
-  AiConfigPatch,
   PreferencePatch,
   SettingsDto,
   SettingsPatch,
@@ -38,14 +33,12 @@ import {
   DATA_SOURCE_LABELS,
   DataSourcePrimary,
   settingsApi,
-  validateMaxTokens,
   validatePassword,
   validateRefreshInterval,
-  validateTemperature,
 } from '../api/settings';
-import { ApiError } from '../api/error';
 import { useSessionStore } from '../auth/store';
 import { useTheme } from '../hooks/useTheme';
+import AiConfigPanel from '../components/settings/AiConfigPanel';
 import styles from './Settings.module.css';
 
 type Tab = 'account' | 'preference' | 'ai' | 'data' | 'risk';
@@ -61,84 +54,8 @@ const TAB_LABELS: Record<Tab, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// Model entry — placeholder list. Real backend integration drops in once
-// `GET /settings/models` lands; the local shape mirrors what the design
-// renders today.
+// AI 配置面板在 `components/settings/AiConfigPanel.tsx` 中实现。
 // ---------------------------------------------------------------------------
-
-interface ModelEntry {
-  id: string;
-  name: string;
-  provider: string;
-  model_id: string;
-  description: string;
-  context: string;
-  price: string;
-  cost: string;
-  calls: number;
-  status: '已连接' | '未配置' | '异常';
-  isDefault: boolean;
-  apiKeyPreview: string;
-}
-
-const MODEL_LIST: ModelEntry[] = [
-  {
-    id: 'gpt-4-turbo',
-    name: 'GPT-4 Turbo',
-    provider: 'OpenAI',
-    model_id: 'gpt-4-turbo-2024-04-09',
-    description: '最新 GPT-4 模型，强大的推理和代码能力',
-    context: '128K',
-    price: '$0.01/1K',
-    cost: '¥186.50',
-    calls: 8452,
-    status: '已连接',
-    isDefault: true,
-    apiKeyPreview: 'sk-••••••••••••••••••••••••••Ez7Q',
-  },
-  {
-    id: 'claude-3-5-sonnet',
-    name: 'Claude 3.5 Sonnet',
-    provider: 'Anthropic',
-    model_id: 'claude-3-5-sonnet-20241022',
-    description: 'Claude 最新版本，长文本处理能力出色',
-    context: '200K',
-    price: '$0.003/1K',
-    cost: '¥68.20',
-    calls: 3128,
-    status: '已连接',
-    isDefault: false,
-    apiKeyPreview: 'sk-••••••••••••••••••••••••••Ez7Q',
-  },
-  {
-    id: 'qwen-max',
-    name: '通义千问 Max',
-    provider: '阿里云',
-    model_id: 'qwen-max',
-    description: '中文能力优秀，适合国内市场分析',
-    context: '32K',
-    price: '¥0.04/千tokens',
-    cost: '¥24.80',
-    calls: 624,
-    status: '已连接',
-    isDefault: false,
-    apiKeyPreview: 'sk-••••••••••••••••••••••••••Ez7Q',
-  },
-  {
-    id: 'deepseek-v3',
-    name: 'DeepSeek V3',
-    provider: 'DeepSeek',
-    model_id: 'deepseek-chat',
-    description: '高性价比开源模型，适合量化分析',
-    context: '64K',
-    price: '¥0.001/千tokens',
-    cost: '¥5.00',
-    calls: 281,
-    status: '未配置',
-    isDefault: false,
-    apiKeyPreview: '—',
-  },
-];
 
 export default function SettingsPage() {
   const settings = useQuery({
@@ -152,24 +69,6 @@ export default function SettingsPage() {
 
   const [active, setActive] = useState<Tab>('ai');
   const [notice, setNotice] = useState<string | null>(null);
-
-  const defaultModelId = useMemo(
-    () => MODEL_LIST.find((m) => m.isDefault)?.id ?? MODEL_LIST[0]?.id,
-    [],
-  );
-  const [selectedModel, setSelectedModel] = useState<string>(defaultModelId);
-
-  // Red badge count = models that aren't configured yet. Drives the
-  // warning pill on the sidebar entry.
-  const unconfiguredCount = useMemo(
-    () => MODEL_LIST.filter((m) => m.status === '未配置').length,
-    [],
-  );
-
-  const totalCalls = useMemo(
-    () => MODEL_LIST.reduce((s, m) => s + m.calls, 0),
-    [],
-  );
 
   return (
     <div className={styles.page} data-testid="settings-page">
@@ -192,14 +91,6 @@ export default function SettingsPage() {
                 {SIDE_ICON[t]}
               </span>
               <span className={styles.sideNavLabel}>{TAB_LABELS[t]}</span>
-              {t === 'ai' && unconfiguredCount > 0 && (
-                <span
-                  className={styles.sideNavBadge}
-                  data-testid="settings-ai-badge"
-                >
-                  {unconfiguredCount}
-                </span>
-              )}
             </button>
           ))}
         </nav>
@@ -245,13 +136,7 @@ export default function SettingsPage() {
         ) : settings.data ? (
           <>
             {active === 'ai' && (
-              <AiTab
-                settings={settings.data}
-                onSaved={(m) => setNotice(m)}
-                totalCalls={totalCalls}
-                selectedModel={selectedModel}
-                onSelectModel={setSelectedModel}
-              />
+              <AiConfigPanel settings={settings.data} onSaved={(m) => setNotice(m)} />
             )}
             {active === 'account' && (
               <AccountTab settings={settings.data} onSaved={(m) => setNotice(m)} />
@@ -308,338 +193,6 @@ const SIDE_ICON: Record<Tab, ReactElement> = {
     </svg>
   ),
 };
-
-// ---------------------------------------------------------------------------
-// Tab: 模型配置 (multi-model list + stats row)
-// ---------------------------------------------------------------------------
-
-function AiTab({
-  settings,
-  onSaved,
-  totalCalls,
-  selectedModel,
-  onSelectModel,
-}: {
-  settings: SettingsDto;
-  onSaved: (m: string) => void;
-  totalCalls: number;
-  selectedModel: string;
-  onSelectModel: (id: string) => void;
-}) {
-  const configured = MODEL_LIST.length;
-  const totalCost = useMemo(
-    () => MODEL_LIST.reduce((sum, m) => sum + parseCost(m.cost), 0),
-    [],
-  );
-
-  return (
-    <div className={styles.aiWrap} data-testid="settings-ai">
-      <div className={styles.statsRow}>
-        <StatCard
-          label="已配置模型"
-          value={`${configured}`}
-          hint={`${MODEL_LIST.filter((m) => m.isDefault).length} 个正在使用`}
-        />
-        <StatCard
-          label="本月调用"
-          value={`${totalCalls.toLocaleString('zh-CN')} 次`}
-          hint="同比增长 23%"
-          tone="primary"
-        />
-        <StatCard
-          label="总成本"
-          value={`¥${totalCost.toFixed(2)}`}
-          hint="本月支出"
-          tone="warn"
-        />
-        <StatCard
-          label="平均响应"
-          value="1.8s"
-          hint="P95 延迟"
-          tone="ok"
-        />
-      </div>
-
-      <section className={styles.section}>
-        <header className={styles.sectionHead}>
-          <h2 className={styles.sectionTitle}>模型配置</h2>
-          <div className={styles.sectionActions}>
-            <span className={styles.muted}>选择一个模型作为默认</span>
-            <button
-              type="button"
-              className={styles.btnPrimary}
-              data-testid="settings-ai-add"
-            >
-              <span aria-hidden="true">＋</span>
-              <span>添加模型</span>
-            </button>
-          </div>
-        </header>
-
-        <div className={styles.modelList} data-testid="settings-ai-models">
-          {MODEL_LIST.map((model) => (
-            <ModelCard
-              key={model.id}
-              model={model}
-              selected={selectedModel === model.id}
-              onSelect={() => onSelectModel(model.id)}
-              onTest={() => settingsApi.testAi()}
-              onSaved={onSaved}
-            />
-          ))}
-        </div>
-
-        {/* The old single-provider form stays hidden — backend contract
-            is unchanged. New flows should drive the model cards above. */}
-        <LegacyAiForm settings={settings} onSaved={onSaved} />
-      </section>
-    </div>
-  );
-}
-
-function ModelCard({
-  model,
-  selected,
-  onSelect,
-  onTest,
-  onSaved,
-}: {
-  model: ModelEntry;
-  selected: boolean;
-  onSelect: () => void;
-  onTest: () => void;
-  onSaved: (m: string) => void;
-}) {
-  const [editingKey, setEditingKey] = useState(false);
-  const [keyInput, setKeyInput] = useState('');
-  const isConnected = model.status === '已连接';
-
-  return (
-    <div
-      className={`${styles.modelCard} ${selected ? styles.modelCardSelected : ''}`}
-      data-testid={`settings-ai-model-${model.id}`}
-      data-selected={selected ? 'true' : 'false'}
-    >
-      <div className={styles.modelTop}>
-        <button
-          type="button"
-          className={`${styles.modelRadio} ${selected ? styles.modelRadioActive : ''}`}
-          onClick={onSelect}
-          aria-pressed={selected}
-          aria-label={`选择 ${model.name}`}
-        >
-          <span className={styles.modelRadioDot} />
-        </button>
-
-        <div className={styles.modelIcon} aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="6" y="6" width="12" height="12" rx="2" />
-            <path d="M9 10h6M9 14h4M9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3" />
-          </svg>
-        </div>
-
-        <div className={styles.modelTitleBlock}>
-          <div className={styles.modelTitleRow}>
-            <span className={styles.modelName}>{model.name}</span>
-            <span className={styles.modelProvider}>{model.provider}</span>
-            {model.isDefault && (
-              <span className={styles.modelDefaultTag}>✓ 当前默认</span>
-            )}
-            <span
-              className={`${styles.modelStatus} ${
-                isConnected ? styles.modelStatusOk : styles.modelStatusWarn
-              }`}
-              data-testid={`settings-ai-status-${model.id}`}
-            >
-              {model.status}
-            </span>
-          </div>
-          <p className={styles.modelDesc}>{model.description}</p>
-          <p className={styles.modelId}>{model.model_id}</p>
-        </div>
-
-        <div className={styles.modelMetaRight}>
-          <div className={styles.modelCallsLabel}>本月调用</div>
-          <div className={styles.modelCallsValue}>
-            {model.calls.toLocaleString('zh-CN')} 次
-          </div>
-          <div className={styles.modelActions}>
-            <button
-              type="button"
-              className={styles.btnGhost}
-              onClick={onTest}
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M13 3L4 14h6l-2 8 9-11h-6l2-8z" />
-              </svg>
-              <span>测试</span>
-            </button>
-            <button
-              type="button"
-              className={styles.iconBtn}
-              aria-label="设置"
-              title="设置"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 14.4l1.6.9-1.5 2.6-1.7-.7a7 7 0 0 1-1.9 1.1l-.3 1.7h-3l-.3-1.7a7 7 0 0 1-1.9-1.1l-1.7.7-1.5-2.6 1.6-.9a7 7 0 0 1 0-2.2L7.2 11l1.5-2.6 1.7.7a7 7 0 0 1 1.9-1.1l.3-1.7h3l.3 1.7a7 7 0 0 1 1.9 1.1l1.7-.7L20.8 11l-1.6.9a7 7 0 0 1 0 2.2z" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className={styles.modelMetaGrid}>
-        <MetaCell label="模型 ID" value={model.model_id} />
-        <MetaCell label="上下文" value={model.context} />
-        <MetaCell label="单价" value={model.price} />
-        <MetaCell label="成本" value={model.cost} />
-      </div>
-
-      <div className={styles.modelApiRow}>
-        <span className={styles.modelApiLabel}>API Key</span>
-        {editingKey ? (
-          <input
-            type="password"
-            className={styles.input}
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="写入新值，留空则保持不变"
-            autoFocus
-          />
-        ) : (
-          <span className={styles.modelApiValue}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="5" y="11" width="14" height="10" rx="2" />
-              <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-            </svg>
-            <span className={styles.mono}>{model.apiKeyPreview}</span>
-          </span>
-        )}
-        <button
-          type="button"
-          className={styles.btnGhost}
-          onClick={() => {
-            if (editingKey) {
-              setEditingKey(false);
-              setKeyInput('');
-              onSaved(`${model.name} API Key 已更新`);
-            } else {
-              setEditingKey(true);
-            }
-          }}
-        >
-          {editingKey ? '保存' : '更换'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function MetaCell({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}) {
-  return (
-    <div className={styles.metaCell}>
-      <div className={styles.metaLabel}>{label}</div>
-      <div className={styles.metaValue}>{value}</div>
-    </div>
-  );
-}
-
-/** Old single-provider form — kept hidden so the existing PATCH endpoint
- *  still gets driven when the user picks "添加模型" in a follow-up
- *  release. Not visible in the rev. */
-function LegacyAiForm({ settings, onSaved }: { settings: SettingsDto; onSaved: (m: string) => void }) {
-  const [provider, setProvider] = useState(settings.ai_config.provider ?? '');
-  const [apiKey, setApiKey] = useState('');
-  const [clearKey] = useState(false);
-  const [baseUrl, setBaseUrl] = useState(settings.ai_config.base_url ?? '');
-  const [model, setModel] = useState(settings.ai_config.model ?? '');
-  const [temperature, setTemperature] = useState<number>(settings.ai_config.temperature ?? 0.7);
-  const [maxTokens, setMaxTokens] = useState<number>(settings.ai_config.max_tokens ?? 2048);
-  const [systemPrompt, setSystemPrompt] = useState(settings.ai_config.system_prompt ?? '');
-  const queryClient = useQueryClient();
-
-  useEffect(() => {
-    setProvider(settings.ai_config.provider ?? '');
-    setBaseUrl(settings.ai_config.base_url ?? '');
-    setModel(settings.ai_config.model ?? '');
-    setTemperature(settings.ai_config.temperature ?? 0.7);
-    setMaxTokens(settings.ai_config.max_tokens ?? 2048);
-    setSystemPrompt(settings.ai_config.system_prompt ?? '');
-  }, [settings]);
-
-  const saveMut = useMutation({
-    mutationFn: () => {
-      const tErr = validateTemperature(temperature);
-      if (tErr) throw new ApiError(0, { code: 'validation.out_of_range', message: tErr });
-      const mErr = validateMaxTokens(maxTokens);
-      if (mErr) throw new ApiError(0, { code: 'validation.out_of_range', message: mErr });
-      const patch: AiConfigPatch = {
-        provider: provider || null,
-        base_url: baseUrl || null,
-        model: model || null,
-        temperature,
-        max_tokens: maxTokens,
-        system_prompt: systemPrompt || null,
-      };
-      if (apiKey.length > 0) patch.api_key = apiKey;
-      else if (clearKey) patch.clear_api_key = true;
-      return settingsApi.patch({ ai_config: patch });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] });
-      setApiKey('');
-      onSaved('AI 模型配置已保存');
-    },
-  });
-
-  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    saveMut.mutate();
-  };
-
-  return (
-    <form
-      onSubmit={onSubmit}
-      className={styles.legacyForm}
-      hidden
-      aria-hidden="true"
-    >
-      <Field label="Provider">
-        <input value={provider} onChange={(e) => setProvider(e.target.value)} className={styles.input} data-testid="settings-ai-provider" />
-      </Field>
-      <Field label="API Key">
-        <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={styles.input} data-testid="settings-ai-key" />
-      </Field>
-      <Field label="Base URL">
-        <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={styles.input} data-testid="settings-ai-base" />
-      </Field>
-      <Field label="Model">
-        <input value={model} onChange={(e) => setModel(e.target.value)} className={styles.input} data-testid="settings-ai-model" />
-      </Field>
-      <Field label="Temperature">
-        <input type="number" min={0} max={2} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} className={styles.input} data-testid="settings-ai-temperature" />
-      </Field>
-      <Field label="Max Tokens">
-        <input type="number" min={1} max={32_768} value={maxTokens} onChange={(e) => setMaxTokens(Number(e.target.value))} className={styles.input} data-testid="settings-ai-max-tokens" />
-      </Field>
-      <Field label="System Prompt">
-        <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} rows={4} className={`${styles.input} ${styles.textarea}`} data-testid="settings-ai-prompt" />
-      </Field>
-      <div className={styles.submitRow}>
-        <button type="submit" disabled={saveMut.isPending} className={styles.primaryBtn} data-testid="settings-ai-save">
-          {saveMut.isPending ? '保存中…' : '保存配置'}
-        </button>
-      </div>
-    </form>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Tab: 偏好
@@ -1432,28 +985,6 @@ function RiskTab({ settings }: { settings: SettingsDto }) {
 // Shared bits
 // ---------------------------------------------------------------------------
 
-function StatCard({
-  label,
-  value,
-  hint,
-  tone,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  tone?: 'primary' | 'warn' | 'ok';
-}) {
-  return (
-    <div
-      className={`${styles.statCard} ${tone ? styles[`stat_${tone}`] : ''}`}
-    >
-      <div className={styles.statLabel}>{label}</div>
-      <div className={styles.statValue}>{value}</div>
-      <div className={styles.statHint}>{hint}</div>
-    </div>
-  );
-}
-
 function Field({
   label,
   error,
@@ -1491,9 +1022,4 @@ function SubmitRow({
       </button>
     </div>
   );
-}
-
-function parseCost(s: string): number {
-  const n = Number(s.replace(/[^\d.]/g, ''));
-  return Number.isFinite(n) ? n : 0;
 }

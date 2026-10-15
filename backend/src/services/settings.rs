@@ -68,6 +68,8 @@ struct SettingsRow {
     ai_temperature: Option<f64>,
     ai_max_tokens: Option<i32>,
     ai_system_prompt: Option<String>,
+    ai_user_agent: Option<String>,
+    ai_context_window: Option<i32>,
     data_source_primary: String,
     data_source_fallback: Option<String>,
     data_source_rate_limit_rpm: Option<i32>,
@@ -97,6 +99,8 @@ impl SettingsRow {
                 temperature: self.ai_temperature,
                 max_tokens: self.ai_max_tokens,
                 system_prompt: self.ai_system_prompt.clone(),
+                user_agent: self.ai_user_agent.clone(),
+                context_window: self.ai_context_window,
             },
             data_source: DataSourceSettings {
                 primary: self.data_source_primary.clone(),
@@ -144,6 +148,10 @@ pub struct AiConfigPublic {
     pub temperature: Option<f64>,
     pub max_tokens: Option<i32>,
     pub system_prompt: Option<String>,
+    /// Optional User-Agent override; absent on GET means default UA.
+    pub user_agent: Option<String>,
+    /// Provider-declared context window (input tokens); informational.
+    pub context_window: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +219,14 @@ pub struct AiConfigPatch {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub clear_system_prompt: bool,
+    /// Custom HTTP User-Agent header. `clear_user_agent: true` removes it.
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub clear_user_agent: bool,
+    /// Provider-declared context window (input tokens). Range 1..=2_000_000.
+    pub context_window: Option<i32>,
+    #[serde(default)]
+    pub clear_context_window: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -308,9 +324,19 @@ pub async fn patch(
                 return Err(AppError::ValidationOutOfRange);
             }
         }
+        if let Some(c) = ai.context_window {
+            if !(1..=2_000_000).contains(&c) {
+                return Err(AppError::ValidationOutOfRange);
+            }
+        }
         if let Some(key) = &ai.api_key {
             if key.is_empty() {
                 return Err(AppError::ValidationRequired);
+            }
+        }
+        if let Some(ua) = &ai.user_agent {
+            if ua.len() > 512 {
+                return Err(AppError::ValidationOutOfRange);
             }
         }
     }
@@ -415,6 +441,9 @@ pub async fn patch(
         let clear_model = ai.clear_model && set_model.is_none();
         let set_prompt = ai.system_prompt.as_deref();
         let clear_prompt = ai.clear_system_prompt && set_prompt.is_none();
+        let set_ua = ai.user_agent.as_deref();
+        let clear_ua = ai.clear_user_agent && set_ua.is_none();
+        let clear_ctx_window = ai.clear_context_window && ai.context_window.is_none();
         let clear_key = ai.clear_api_key && ai.api_key.is_none();
 
         sqlx::query(
@@ -438,6 +467,16 @@ pub async fn patch(
                                         WHEN $14::bool THEN NULL
                                         WHEN $15 THEN $16
                                         ELSE ai_system_prompt
+                                     END,
+                ai_user_agent      = CASE
+                                        WHEN $17::bool THEN NULL
+                                        WHEN $18 THEN $19
+                                        ELSE ai_user_agent
+                                     END,
+                ai_context_window  = CASE
+                                        WHEN $20::bool THEN NULL
+                                        WHEN $21 THEN $22
+                                        ELSE ai_context_window
                                      END
              WHERE user_id = $1",
         )
@@ -457,6 +496,12 @@ pub async fn patch(
         .bind(clear_prompt)
         .bind(set_prompt.is_some())
         .bind(set_prompt.unwrap_or(""))
+        .bind(clear_ua)
+        .bind(set_ua.is_some())
+        .bind(set_ua.unwrap_or(""))
+        .bind(clear_ctx_window)
+        .bind(ai.context_window.is_some())
+        .bind(ai.context_window)
         .execute(&mut *tx)
         .await
         .map_err(|e| AppError::Internal(format!("ai update: {e}")))?;
@@ -612,6 +657,7 @@ const SQL_SELECT: &str = r#"
            ai_base_url, ai_model,
            CAST(ai_temperature AS float8) AS ai_temperature,
            ai_max_tokens, ai_system_prompt,
+           ai_user_agent, ai_context_window,
            data_source_primary, data_source_fallback, data_source_rate_limit_rpm,
            risk_acknowledged_at
     FROM settings WHERE user_id = $1
@@ -702,6 +748,8 @@ mod tests {
                 temperature: Some(0.7),
                 max_tokens: Some(2048),
                 system_prompt: None,
+                user_agent: None,
+                context_window: None,
             },
             data_source: DataSourceSettings {
                 primary: "tickflow".into(),

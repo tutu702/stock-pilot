@@ -51,29 +51,6 @@ export default function HeaderBar({ title }: HeaderBarProps) {
     <header className={styles.headerBar} data-testid="header-bar">
       <h2 className={styles.headerTitle}>{title}</h2>
 
-      <div className={styles.headerSearch}>
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="7" />
-          <path d="M21 21l-4.5-4.5" />
-        </svg>
-        <input
-          type="search"
-          placeholder="全局搜索 股票 / 策略 / 会话"
-          aria-label="全局搜索"
-          data-testid="global-search"
-        />
-      </div>
-
       <div className={styles.headerActions}>
         {email && <span className={styles.headerEmail}>{email}</span>}
         <button

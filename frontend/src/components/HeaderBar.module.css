@@ -22,38 +22,6 @@
   white-space: nowrap;
 }
 
-.headerSearch {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: 36px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-pill);
-  background: var(--body-bg);
-  color: var(--body-text-muted);
-  max-width: 480px;
-}
-
-.headerSearch:focus-within {
-  border-color: var(--color-primary-500);
-  background: var(--surface-bg);
-}
-
-.headerSearch input {
-  flex: 1;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--body-text);
-  font-size: 13px;
-}
-
-.headerSearch input::placeholder {
-  color: var(--body-text-muted);
-}
-
 .headerActions {
   display: flex;
   align-items: center;

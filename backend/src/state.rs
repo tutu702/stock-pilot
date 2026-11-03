@@ -32,6 +32,8 @@ const INIT_SQL: &str = include_str!("../init_db.sql");
 /// Production envs should bypass this and run `make migrate` instead.
 const SCHEMA_PATCHES: &str = r#"
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS default_watchlist_group varchar(64);
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS ai_user_agent varchar(512);
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS ai_context_window int;
 ALTER TABLE news      ADD COLUMN IF NOT EXISTS url text;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link text;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS weight_method varchar(16) NOT NULL DEFAULT 'equal';

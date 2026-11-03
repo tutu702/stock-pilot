@@ -84,6 +84,9 @@ async-stream = "0.3"
 futures = "0.3"
 tickflow = "0.3.0"
 
+# Chinese → pinyin first-letter conversion for instrument search.
+rust-pinyin = "0.1.3"
+
 [dev-dependencies]
 tokio-test = "0.4"
 tower-test = "0.4"

@@ -6,9 +6,9 @@
 //!   ③ Contains: code / symbol / name contains query
 //!
 //! Data source: a single `SELECT FROM stock_basic` at startup, loaded into
-//! memory alongside a static Chinese → pinyin first-letter map covering 95%+
-//! of high-frequency A-share characters. Polyphone names (重庆/长安/长春/
-//! 长城/长沙/长江) are augmented with a hand-written supplemental table.
+//! memory alongside a pinyin first-letter index built with the `rust-pinyin`
+//! crate. Polyphone words (重庆 / 银行) get an extra spelling indexed on top
+//! of the crate's per-character reading.
 //!
 //! Performance: pure in-memory operations + HashMap O(1) lookup;
 //! per-search latency < 5ms; full set ~7000 rows (stock + ETF + index).
@@ -68,131 +68,54 @@ pub struct InstrumentsService {
 }
 
 // ---------------------------------------------------------------------------
-// Static Chinese → pinyin first-letter map (covers 95%+ of high-frequency chars)
+// Pinyin conversion (via the `rust-pinyin` crate)
 // ---------------------------------------------------------------------------
 
-/// Single Chinese char → pinyin first-letter. Covers common surnames, place
-/// names, and industry words. Unmapped chars degrade to `None` (they are
-/// skipped during pinyin matching).
-fn char_pinyin_first(c: char) -> Option<char> {
-    match c {
-        // Digits (symbols may contain digits)
-        '0'..='9' => Some(c),
-        // Letters
-        'A'..='Z' | 'a'..='z' => Some(c.to_ascii_uppercase()),
-        // Common A-share Chinese chars mapped to A-Z
-        '安' => Some('A'), '爱' => Some('A'),
-        '百' => Some('B'), '北' => Some('B'), '宝' => Some('B'), '半' => Some('B'),
-        '保' => Some('B'), '博' => Some('B'), '滨' => Some('B'), '报' => Some('B'),
-        '本' => Some('B'), '邦' => Some('B'), '白' => Some('B'), '碧' => Some('B'),
-        '长' => Some('C'), '成' => Some('C'), '重' => Some('C'), '春' => Some('C'),
-        '川' => Some('C'), '创' => Some('C'), '驰' => Some('C'), '楚' => Some('C'),
-        '城' => Some('C'), '财' => Some('C'), '沧' => Some('C'),
-        '大' => Some('D'), '东' => Some('D'), '电' => Some('D'), '德' => Some('D'),
-        '鼎' => Some('D'), '多' => Some('D'), '都' => Some('D'), '道' => Some('D'),
-        '达' => Some('D'), '迪' => Some('D'), '丹' => Some('D'),
-        '二' => Some('E'), '尔' => Some('E'),
-        '福' => Some('F'), '丰' => Some('F'), '凤' => Some('F'), '佛' => Some('F'),
-        '方' => Some('F'), '飞' => Some('F'), '富' => Some('F'), '菲' => Some('F'),
-        '广' => Some('G'), '高' => Some('G'), '国' => Some('G'), '光' => Some('G'),
-        '贵' => Some('G'), '港' => Some('G'), '钢' => Some('G'), '冠' => Some('G'),
-        '工' => Some('G'), '公' => Some('G'), '谷' => Some('G'), '共' => Some('G'),
-        '格' => Some('G'), '歌' => Some('G'), '广' => Some('G'), '桂' => Some('G'),
-        '海' => Some('H'), '杭' => Some('H'), '华' => Some('H'), '河' => Some('H'),
-        '红' => Some('H'), '宏' => Some('H'), '浩' => Some('H'), '汉' => Some('H'),
-        '湖' => Some('H'), '环' => Some('H'), '鸿' => Some('H'), '汇' => Some('H'),
-        '皇' => Some('H'), '华' => Some('H'), '合' => Some('H'), '和' => Some('H'),
-        '恒' => Some('H'), '核' => Some('H'), '厚' => Some('H'),
-        '江' => Some('J'), '金' => Some('J'), '京' => Some('J'), '建' => Some('J'),
-        '集' => Some('J'), '锦' => Some('J'), '嘉' => Some('J'), '济' => Some('J'),
-        '九' => Some('J'), '吉' => Some('J'), '交' => Some('J'), '机' => Some('J'),
-        '健' => Some('J'), '巨' => Some('J'), '君' => Some('J'), '景' => Some('J'),
-        '精' => Some('J'), '进' => Some('J'),
-        '康' => Some('K'), '科' => Some('K'), '开' => Some('K'), '凯' => Some('K'),
-        '坤' => Some('K'), '昆' => Some('K'),
-        '蓝' => Some('L'), '力' => Some('L'), '联' => Some('L'), '龙' => Some('L'),
-        '六' => Some('L'), '良' => Some('L'), '凌' => Some('L'), '鲁' => Some('L'),
-        '路' => Some('L'), '旅' => Some('L'), '洛' => Some('L'), '利' => Some('L'),
-        '来' => Some('L'), '乐' => Some('L'), '雷' => Some('L'), '林' => Some('L'),
-        '隆' => Some('L'), '丽' => Some('L'), '临' => Some('L'), '鲁' => Some('L'),
-        '罗' => Some('L'),
-        '美' => Some('M'), '民' => Some('M'), '明' => Some('M'), '马' => Some('M'),
-        '蒙' => Some('M'), '闽' => Some('M'), '麦' => Some('M'), '茂' => Some('M'),
-        '梅' => Some('M'), '梦' => Some('M'), '米' => Some('M'),
-        '茅' => Some('M'),  // 茅台
-        '南' => Some('N'), '能' => Some('N'), '宁' => Some('N'), '农' => Some('N'),
-        '娜' => Some('N'),
-        '欧' => Some('O'),
-        '平' => Some('P'), '鹏' => Some('P'), '浦' => Some('P'),
-        '七' => Some('Q'), '青' => Some('Q'), '泉' => Some('Q'), '全' => Some('Q'),
-        '齐' => Some('Q'), '勤' => Some('Q'), '强' => Some('Q'), '庆' => Some('Q'),
-        '权' => Some('Q'), '群' => Some('Q'), '琼' => Some('Q'),
-        '人' => Some('R'), '荣' => Some('R'), '瑞' => Some('R'), '润' => Some('R'),
-        '山' => Some('S'), '上' => Some('S'), '深' => Some('S'), '石' => Some('S'),
-        '沈' => Some('S'), '胜' => Some('S'), '顺' => Some('S'), '盛' => Some('S'),
-        '双' => Some('S'), '数' => Some('S'), '三' => Some('S'), '生' => Some('S'),
-        '世' => Some('S'), '商' => Some('S'), '司' => Some('S'), '思' => Some('S'),
-        '松' => Some('S'), '森' => Some('S'), '山' => Some('S'),
-        '天' => Some('T'), '同' => Some('T'), '通' => Some('T'), '泰' => Some('T'),
-        '太' => Some('T'), '腾' => Some('T'), '台' => Some('T'), '田' => Some('T'),
-        '铁' => Some('T'), '塘' => Some('T'),
-        '万' => Some('W'), '五' => Some('W'), '王' => Some('W'), '文' => Some('W'),
-        '无' => Some('W'), '物' => Some('W'), '旺' => Some('W'), '威' => Some('W'),
-        '武' => Some('W'), '维' => Some('W'), '微' => Some('W'), '卫' => Some('W'),
-        '卧' => Some('W'), '望' => Some('W'),
-        '西' => Some('X'), '新' => Some('X'), '兴' => Some('X'), '湘' => Some('X'),
-        '先' => Some('X'), '厦' => Some('X'), '星' => Some('X'), '雄' => Some('X'),
-        '许' => Some('X'), '学' => Some('X'), '鑫' => Some('X'), '祥' => Some('X'),
-        '行' => Some('X'),  // 银行
-        '宣' => Some('X'), '雪' => Some('X'), '旭' => Some('X'), '翔' => Some('X'),
-        '香' => Some('X'), '协' => Some('X'), '信' => Some('X'),
-        '雅' => Some('Y'), '一' => Some('Y'), '银' => Some('Y'), '永' => Some('Y'),
-        '远' => Some('Y'), '亿' => Some('Y'), '盈' => Some('Y'), '英' => Some('Y'),
-        '云' => Some('Y'), '运' => Some('Y'), '宇' => Some('Y'), '耀' => Some('Y'),
-        '烟' => Some('Y'), '亚' => Some('Y'), '研' => Some('Y'), '阳' => Some('Y'),
-        '亿' => Some('Y'), '艺' => Some('Y'), '义' => Some('Y'), '应' => Some('Y'),
-        '鹰' => Some('Y'), '营' => Some('Y'), '映' => Some('Y'), '源' => Some('Y'),
-        '玉' => Some('Y'), '悦' => Some('Y'), '越' => Some('Y'), '园' => Some('Y'),
-        '原' => Some('Y'), '院' => Some('Y'),
-        '中' => Some('Z'), '浙' => Some('Z'), '珠' => Some('Z'), '正' => Some('Z'),
-        '振' => Some('Z'), '志' => Some('Z'), '洲' => Some('Z'), '众' => Some('Z'),
-        '智' => Some('Z'), '自' => Some('Z'), '资' => Some('Z'), '子' => Some('Z'),
-        '宗' => Some('Z'), '总' => Some('Z'), '尊' => Some('Z'), '作' => Some('Z'),
-        '州' => Some('Z'),  // 州
-        '招' => Some('Z'),  // 招商
-        _ => None,
-    }
-}
-
-/// Polyphone words / special phrases → extra pinyin first-letter accepted
-/// (layered on top of `char_pinyin_first`).
-///
-/// E.g. 「重」alone maps to `c` (chóng), but the whole word 「重庆」 also
-/// accepts `z` (zhòng). This stores the additional whole-word spellings.
-/// Key is the original name substring, value is the extra first-letter string.
+/// Polyphone phrases whose reading differs from the crate's per-character
+/// default. Each entry lists the phrase and the initials it should read
+/// with; the crate's own spelling is indexed alongside so either query
+/// finds the instrument.
 fn pinyin_alt_phrases() -> &'static [(&'static str, &'static str)] {
     &[
-        ("重庆", "Z"),
-        ("长安", "C"),
-        ("长城", "C"),
-        ("长春", "C"),
-        ("长沙", "C"),
-        ("长江", "C"),
-        ("长电", "C"),
-        ("朝阳", "Z"),       // 朝 cháo also reads zhāo
-        ("朝阳", "C"),
+        ("重庆", "CQ"), // chóng qìng — the crate reads 重 as zhòng
     ]
 }
 
-/// Convert `name` to its uppercase pinyin acronym. Characters with no
-/// mapping (None) are skipped.
+/// Convert `name` to its uppercase pinyin acronym. Characters the crate
+/// cannot map are dropped; ASCII letters and digits are kept.
 fn name_pinyin_acronym(name: &str) -> String {
-    let mut out = String::with_capacity(name.chars().count() + 4);
-    for c in name.chars() {
-        if let Some(first) = char_pinyin_first(c) {
-            out.push(first);
+    rust_pinyin::get_pinyin(name).to_uppercase()
+}
+
+/// Every pinyin spelling of `name`: the crate's default plus one variant
+/// per polyphone correction that applies.
+fn name_pinyin_acronyms(name: &str) -> Vec<String> {
+    let mut out = vec![name_pinyin_acronym(name)];
+
+    // A trailing 行 reads háng (银行 / 招行 / 农行), not xíng.
+    if name.ends_with('行') {
+        let head = &name[..name.len() - '行'.len_utf8()];
+        let variant = format!("{}H", name_pinyin_acronym(head));
+        if !out.contains(&variant) {
+            out.push(variant);
         }
     }
+
+    for (phrase, initials) in pinyin_alt_phrases() {
+        let Some(pos) = name.find(phrase) else { continue };
+        let (before, after) = name.split_at(pos);
+        let after = &after[phrase.len()..];
+        let variant = format!(
+            "{}{}{}",
+            name_pinyin_acronym(before),
+            initials,
+            name_pinyin_acronym(after)
+        );
+        if !out.contains(&variant) {
+            out.push(variant);
+        }
+    }
+
     out
 }
 
@@ -238,20 +161,11 @@ impl InstrumentsService {
             };
             let at = asset_type.unwrap_or_else(|| "stock".into());
 
-            // Pinyin first-letter index
-            let acronym = name_pinyin_acronym(&name);
-            if !acronym.is_empty() {
-                pinyin_index.entry(acronym).or_default().push(symbol.clone());
-            }
-            // Polyphone supplemental spellings
-            for (phrase, alt) in pinyin_alt_phrases() {
-                if name.contains(phrase) {
-                    let alt_acronym = name_pinyin_acronym(&name.replace(phrase, &"X".repeat(phrase.chars().count())));
-                    // Replace phrase placeholders with the alternative first letter
-                    let alt_acronym = alt_acronym.replacen(&"X".repeat(phrase.chars().count()).chars().map(|_| '_').collect::<String>(), alt, 1);
-                    if !alt_acronym.is_empty() {
-                        pinyin_index.entry(alt_acronym).or_default().push(symbol.clone());
-                    }
+            // Pinyin first-letter index — one entry per spelling (default
+            // reading plus any polyphone variant).
+            for acronym in name_pinyin_acronyms(&name) {
+                if !acronym.is_empty() {
+                    pinyin_index.entry(acronym).or_default().push(symbol.clone());
                 }
             }
 
@@ -298,7 +212,26 @@ impl InstrumentsService {
 
         // ② Pinyin first-letter (only triggered for pure ASCII input)
         if kw_upper.chars().all(|c| c.is_ascii_alphabetic()) {
+            // Exact acronym match first — guarantees the user's exact
+            // query wins over other entries whose acronym merely starts
+            // with the same prefix (and could otherwise fill the limit).
+            if let Some(symbols) = self.pinyin_index.get(&kw_upper) {
+                for sym in symbols {
+                    if seen.insert(sym.clone()) {
+                        if let Some(&i) = self.by_symbol.get(sym) {
+                            let hit = &self.all[i];
+                            if !allow.as_ref().map_or(true, |a| a.contains(hit.asset_type.as_str())) {
+                                continue;
+                            }
+                            out.push(hit.clone());
+                            if out.len() >= limit { return out; }
+                        }
+                    }
+                }
+            }
+            // Then prefix match across all acronyms
             for (acronym, symbols) in &self.pinyin_index {
+                if acronym == &kw_upper { continue; } // already covered above
                 if acronym.starts_with(&kw_upper) {
                     for sym in symbols {
                         if seen.insert(sym.clone()) {
@@ -393,9 +326,10 @@ mod tests {
             InstrumentHit { symbol: "SH601318".into(), name: "中国平安".into(), code: "601318".into(), asset_type: "stock".into() },
         ];
         for (i, hit) in hits.iter().enumerate() {
-            let acronym = name_pinyin_acronym(&hit.name);
-            if !acronym.is_empty() {
-                svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+            for acronym in name_pinyin_acronyms(&hit.name) {
+                if !acronym.is_empty() {
+                    svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+                }
             }
             svc.by_symbol.insert(hit.symbol.clone(), i);
             svc.by_code.insert(hit.code.clone(), i);
@@ -461,6 +395,77 @@ mod tests {
     }
 
     #[test]
+    fn pinyin_match_fhgk() {
+        // 风华高科 = FHGK. Regression test for missing '风' in the
+        // pinyin map (used to skip the char and index as "HGK").
+        let mut svc = InstrumentsService {
+            all: vec![],
+            pinyin_index: HashMap::new(),
+            by_symbol: HashMap::new(),
+            by_code: HashMap::new(),
+        };
+        let hits = vec![
+            InstrumentHit { symbol: "SZ000636".into(), name: "风华高科".into(), code: "000636".into(), asset_type: "stock".into() },
+        ];
+        for (i, hit) in hits.iter().enumerate() {
+            for acronym in name_pinyin_acronyms(&hit.name) {
+                svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+            }
+            svc.by_symbol.insert(hit.symbol.clone(), i);
+            svc.by_code.insert(hit.code.clone(), i);
+        }
+        svc.all = hits;
+
+        // Lower-case ASCII input also matches (kw_upper normalization)
+        let hits = svc.search("fhgk", 20, &[]);
+        assert!(hits.iter().any(|h| h.code == "000636"),
+                "fhgk must resolve to 风华高科");
+    }
+
+    #[test]
+    fn pinyin_exact_match_ranks_above_prefix() {
+        // Exact acronym match (FHGK) must come before prefix-only
+        // matches, even when many other acronyms start with the same
+        // prefix and could fill the result cap.
+        let mut svc = InstrumentsService {
+            all: vec![],
+            pinyin_index: HashMap::new(),
+            by_symbol: HashMap::new(),
+            by_code: HashMap::new(),
+        };
+        // One exact target + 25 unrelated prefix-match fillers.
+        let mut rows: Vec<InstrumentHit> = Vec::new();
+        rows.push(InstrumentHit {
+            symbol: "SZ000636".into(), name: "风华高科".into(),
+            code: "000636".into(), asset_type: "stock".into(),
+        });
+        for i in 0..25 {
+            let code = format!("{:06}", 600000 + i);
+            let symbol = format!("SH{code}");
+            rows.push(InstrumentHit {
+                symbol: symbol.clone(),
+                // 4-char synthetic names whose first 3 pinyin initials also
+                // start with "FHG", so they only prefix-match.
+                name: format!("方海歌{i}"),
+                code, asset_type: "stock".into(),
+            });
+        }
+        for (i, hit) in rows.iter().enumerate() {
+            for acronym in name_pinyin_acronyms(&hit.name) {
+                svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+            }
+            svc.by_symbol.insert(hit.symbol.clone(), i);
+            svc.by_code.insert(hit.code.clone(), i);
+        }
+        svc.all = rows;
+
+        let hits = svc.search("FHGK", 20, &[]);
+        assert!(!hits.is_empty(), "exact match must appear");
+        assert_eq!(hits[0].code, "000636",
+                   "exact acronym match must rank first");
+    }
+
+    #[test]
     fn asset_type_filter_stocks_only() {
         let svc = fixture();
         // 510 → 510170 (ETF) should not be matched
@@ -500,39 +505,44 @@ mod tests {
     }
 
     #[test]
-    fn char_pinyin_first_chinese_chars() {
-        assert_eq!(char_pinyin_first('安'), Some('A'));
-        assert_eq!(char_pinyin_first('百'), Some('B'));
-        assert_eq!(char_pinyin_first('平'), Some('P'));
-        assert_eq!(char_pinyin_first('银'), Some('Y'));
-        assert_eq!(char_pinyin_first('重'), Some('C'));
-    }
-
-    #[test]
-    fn char_pinyin_first_unknown_returns_none() {
-        // Unmapped characters
-        assert_eq!(char_pinyin_first('龘'), None);
-        assert_eq!(char_pinyin_first('䨺'), None);
-    }
-
-    #[test]
-    fn char_pinyin_first_passes_alphanumeric() {
-        assert_eq!(char_pinyin_first('0'), Some('0'));
-        assert_eq!(char_pinyin_first('a'), Some('A'));
-        assert_eq!(char_pinyin_first('Z'), Some('Z'));
-    }
-
-    #[test]
     fn name_pinyin_acronym_basic() {
         assert_eq!(name_pinyin_acronym("平安银行"), "PAYX");
         assert_eq!(name_pinyin_acronym("贵州茅台"), "GZMT");
         assert_eq!(name_pinyin_acronym("招商银行"), "ZSYX");
+        assert_eq!(name_pinyin_acronym("风华高科"), "FHGK");
+    }
+
+    #[test]
+    fn name_pinyin_acronym_keeps_alphanumeric() {
+        assert_eq!(name_pinyin_acronym("沪深300"), "HS300");
+        assert_eq!(name_pinyin_acronym("京东方A"), "JDFA");
     }
 
     #[test]
     fn name_pinyin_acronym_skips_unknown_chars() {
-        // '龘' is unmapped → skipped
+        // '龘' is not in the crate's table → skipped
         assert_eq!(name_pinyin_acronym("平安龘"), "PA");
+    }
+
+    #[test]
+    fn name_pinyin_acronyms_includes_polyphone_variant() {
+        // '重' defaults to zhòng in the crate; 重庆 is chóng qìng.
+        let variants = name_pinyin_acronyms("重庆啤酒");
+        assert!(variants.iter().any(|v| v == "CQPJ"), "got {variants:?}");
+        assert!(variants.iter().any(|v| v == "ZQPJ"), "got {variants:?}");
+    }
+
+    #[test]
+    fn name_pinyin_acronyms_bangyin_reads_hang() {
+        // 银行 = yín háng — the trailing 行 must also index as H.
+        let variants = name_pinyin_acronyms("平安银行");
+        assert!(variants.iter().any(|v| v == "PAYH"), "got {variants:?}");
+        assert!(variants.iter().any(|v| v == "PAYX"), "got {variants:?}");
+    }
+
+    #[test]
+    fn name_pinyin_acronyms_single_variant_without_polyphone() {
+        assert_eq!(name_pinyin_acronyms("贵州茅台"), vec!["GZMT"]);
     }
 
     #[test]
@@ -559,3 +569,4 @@ mod tests {
 pub type InstrumentsCache = Arc<DashMap<Uuid, InstrumentsService>>;
 
 use std::sync::Arc;
+

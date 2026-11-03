@@ -280,6 +280,12 @@ CREATE TABLE settings (
     ai_temperature          numeric(4,2)  DEFAULT 0.70,
     ai_max_tokens           int           DEFAULT 2048,
     ai_system_prompt        text,
+    -- Optional User-Agent override for upstream LLM requests; null falls
+    -- back to reqwest's default UA header.
+    ai_user_agent           varchar(512),
+    -- Provider-declared context window (input tokens); informational, not
+    -- enforced server-side. Stored so the UI can show the model's limit.
+    ai_context_window       int           CHECK (ai_context_window IS NULL OR ai_context_window BETWEEN 1 AND 2000000),
     data_source_primary     varchar(32)   NOT NULL DEFAULT 'tickflow',
     data_source_fallback    varchar(32),
     data_source_rate_limit_rpm int,

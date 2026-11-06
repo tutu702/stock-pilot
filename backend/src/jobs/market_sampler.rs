@@ -321,6 +321,12 @@ mod tests {
         async fn quote(&self, _code: &str) -> AppResult<crate::models::market::Quote> {
             unimplemented!()
         }
+        async fn quotes_batch(
+            &self,
+            _symbols: &[String],
+        ) -> AppResult<Vec<crate::models::market::Quote>> {
+            unimplemented!()
+        }
         async fn kline(
             &self,
             _code: &str,

@@ -26,7 +26,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/ai/test", post(test_ai))
         .route("/risk-ack", post(risk_ack))
         // User preferences KV
-        .route("/preferences/{key}", get(get_preference).put(put_preference))
+        .route("/preferences/:key", get(get_preference).put(put_preference))
         .with_state(state)
 }
 

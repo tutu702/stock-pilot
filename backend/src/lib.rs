@@ -13,6 +13,7 @@ pub mod models;
 pub mod repositories;
 pub mod routes;
 pub mod services;
+pub mod sql;
 pub mod state;
 
 use axum::{
@@ -158,5 +159,137 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Path-parameter routes must actually match.
+    ///
+    /// axum 0.7 uses matchit 0.7, whose parameter syntax is `:name`.
+    /// The axum-0.8 `{name}` syntax is silently treated as a literal
+    /// segment there, so such a route never matches and the request
+    /// falls through to the catch-all stub (501). These tests probe the
+    /// routers directly to catch that class of regression.
+    ///
+    /// The probes use `GET` on `POST`-only routes: a matched path with
+    /// the wrong method answers 405, an unmatched path falls through to
+    /// the fallback (501). Neither reaches a handler, so no DB is needed.
+    async fn watchlist_route_status(uri: &str) -> StatusCode {
+        let app = routes::watchlist::router(AppState::dummy()).with_state(AppState::dummy());
+        app.oneshot(
+            Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    /// Same probe, but with an explicit method.
+    async fn watchlist_route_status_with(method: &str, uri: &str) -> StatusCode {
+        let app = routes::watchlist::router(AppState::dummy()).with_state(AppState::dummy());
+        app.oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    #[tokio::test]
+    async fn watchlist_path_parameter_routes_match() {
+        // `/:code/top` — the route the frontend calls to move a stock
+        // to the top of the watchlist.
+        assert_eq!(
+            watchlist_route_status("/SZ000636/top").await,
+            StatusCode::METHOD_NOT_ALLOWED,
+        );
+        // `/groups/:gid/members/:sym`
+        assert_eq!(
+            watchlist_route_status("/groups/11111111-2222-3333-4444-555555555555/members/SZ000636")
+                .await,
+            StatusCode::METHOD_NOT_ALLOWED,
+        );
+        // `/groups/:id/clear`
+        assert_eq!(
+            watchlist_route_status("/groups/11111111-2222-3333-4444-555555555555/clear")
+                .await,
+            StatusCode::METHOD_NOT_ALLOWED,
+        );
+    }
+
+    /// Every documented watchlist endpoint must resolve to a route.
+    ///
+    /// Each path is probed with a method the route does *not* accept: a
+    /// matched path answers 405, an unmatched one falls through to the
+    /// fallback stub (501 `not_implemented`). This is the regression that
+    /// made `POST /watchlist/{code}/top` answer 501 — the axum-0.8 `{id}`
+    /// syntax on axum 0.7 is a literal segment, so the route never
+    /// matched.
+    #[tokio::test]
+    async fn every_watchlist_endpoint_resolves_to_a_route() {
+        let gid = "11111111-2222-3333-4444-555555555555";
+        // (uri, probe method) — the probe method is one the route does
+        // *not* accept, so a matched path answers 405 instead of running
+        // a handler.
+        let cases: &[(&str, &str)] = &[
+            ("/", "PUT"),
+            ("/enriched", "POST"),
+            ("/metrics", "POST"),
+            ("/batch", "GET"),
+            ("/11111111-2222-3333-4444-555555555555", "GET"),
+            ("/SZ000636/top", "GET"),
+            ("/groups", "PUT"),
+            ("/groups/reorder", "GET"),
+            (&format!("/groups/{gid}"), "GET"),
+            (&format!("/groups/{gid}/clear"), "GET"),
+            (&format!("/groups/{gid}/members/SZ000636"), "GET"),
+            ("/ocr-status", "POST"),
+            ("/import-image", "GET"),
+            ("/import-csv", "GET"),
+            ("/import-codes", "GET"),
+        ];
+
+        for (uri, probe_method) in cases {
+            let status = watchlist_route_status_with(probe_method, uri).await;
+            assert_eq!(
+                status,
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{probe_method} {uri} did not resolve to a route (got {status})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unmatched_watchlist_path_falls_back_to_the_stub() {
+        // A path that matches no route at all falls through to the
+        // fallback, which answers 501 `not_implemented` for endpoints
+        // the API has not implemented yet.
+        assert_eq!(
+            watchlist_route_status("/not/an/endpoint").await,
+            StatusCode::NOT_IMPLEMENTED,
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_preference_route_matches() {
+        let app = routes::settings::router(AppState::dummy()).with_state(AppState::dummy());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                .uri("/preferences/some.key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // `PUT`-only route probed with GET → the path matched (405),
+        // rather than falling through to a 404.
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 }

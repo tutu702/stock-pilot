@@ -243,12 +243,13 @@ impl AppState {
         // initialised. Skipped in production where migrations are
         // operator-controlled via `make migrate`.
         if config.env != "production" && schema_initialized(&db).await? {
-            for stmt in SCHEMA_PATCHES.split(';') {
-                let trimmed = stmt.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Err(e) = sqlx::query(trimmed).execute(&db).await {
+            // Split with the dollar-quote aware splitter — a naive
+            // `split(';')` shreds the PL/pgSQL body of
+            // `CREATE FUNCTION touch_updated_at()` into unparseable
+            // fragments ("unterminated dollar-quoted string", "syntax
+            // error at or near RETURN").
+            for trimmed in crate::sql::split_statements(SCHEMA_PATCHES) {
+                if let Err(e) = sqlx::query(&trimmed).execute(&db).await {
                     // Patches must NEVER block boot — log and continue.
                     // Most likely cause for an error is "column already
                     // exists with a different type", which is benign in
@@ -283,10 +284,12 @@ impl AppState {
         // client (every call → 502). Real deployments set both vars in
         // `.env` (see `backend/.env.example`).
         let market_client = match config.tickflow_base_url.as_deref() {
-            Some(url) if !url.is_empty() => {
-                TickflowClient::new(url, config.tickflow_api_key.clone())
-                    .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?
-            }
+            Some(url) if !url.is_empty() => TickflowClient::new_with_proxy(
+                url,
+                config.tickflow_api_key.clone(),
+                config.tickflow_proxy.as_deref(),
+            )
+            .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?,
             _ => TickflowClient::disabled(),
         };
         let market: Arc<dyn MarketSource> = Arc::new(market_client);
@@ -416,6 +419,7 @@ impl AppConfig {
             cors_allowed_origins: vec!["http://localhost:5173".into()],
             tickflow_base_url: None,
             tickflow_api_key: None,
+            tickflow_proxy: None,
             feature_ai: true,
             feature_backtest: true,
             env: "test".into(),
@@ -442,4 +446,39 @@ async fn schema_initialized(pool: &PgPool) -> sqlx::Result<bool> {
     )
     .fetch_one(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCHEMA_PATCHES;
+
+    /// The patch script must split into statements that each parse on
+    /// their own — in particular the PL/pgSQL trigger helper must stay in
+    /// one piece instead of being shredded at its internal semicolons.
+    #[test]
+    fn schema_patches_split_into_balanced_statements() {
+        let stmts = crate::sql::split_statements(SCHEMA_PATCHES);
+        assert!(stmts.len() > 20, "expected many patch statements");
+
+        for stmt in &stmts {
+            assert_eq!(
+                stmt.matches("$$").count() % 2,
+                0,
+                "unbalanced dollar quoting in: {stmt}"
+            );
+            // No fragment may be a bare PL/pgSQL body line.
+            assert!(
+                !stmt.starts_with("RETURN NEW") && !stmt.starts_with("END"),
+                "statement body leaked out of its dollar quote: {stmt}"
+            );
+        }
+
+        let fn_stmt = stmts
+            .iter()
+            .find(|s| s.contains("CREATE OR REPLACE FUNCTION touch_updated_at()"))
+            .expect("trigger helper function statement");
+        assert!(fn_stmt.contains("NEW.updated_at = now();"));
+        assert!(fn_stmt.contains("RETURN NEW;"));
+        assert!(fn_stmt.ends_with("$$ LANGUAGE plpgsql"));
+    }
 }

@@ -32,6 +32,11 @@ pub struct AppConfig {
 
     pub tickflow_base_url: Option<String>,
     pub tickflow_api_key: Option<String>,
+    /// Optional HTTP(S) proxy for the market-data upstream, e.g.
+    /// `http://127.0.0.1:7890`. The tickflow SDK builds its own HTTP
+    /// client with no proxy knob, so the adapter exports this into the
+    /// process environment before the client is constructed.
+    pub tickflow_proxy: Option<String>,
 
     pub feature_ai: bool,
     pub feature_backtest: bool,
@@ -101,6 +106,7 @@ impl AppConfig {
             .collect();
         let tickflow_base_url = s_opt("TICKFLOW_BASE_URL")?;
         let tickflow_api_key = s_opt("TICKFLOW_API_KEY")?;
+        let tickflow_proxy = s_opt("TICKFLOW_PROXY")?;
         let feature_ai = b("FEATURE_AI", true)?;
         let feature_backtest = b("FEATURE_BACKTEST", true)?;
         let env = s("APP_ENV").unwrap_or_else(|_| "development".into());
@@ -118,6 +124,7 @@ impl AppConfig {
             cors_allowed_origins,
             tickflow_base_url,
             tickflow_api_key,
+            tickflow_proxy,
             feature_ai,
             feature_backtest,
             env,

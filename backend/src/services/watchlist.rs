@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use chrono::{NaiveDate, Utc};
 use rayon::prelude::*;
+use std::collections::HashMap;
 use redis::AsyncCommands;
 use uuid::Uuid;
 
@@ -16,9 +17,26 @@ use crate::models::market::Quote;
 use crate::models::watchlist::{
     AssetType, BatchCreateWatchlistInput,
     CreateGroupInput, CreateWatchlistInput, EnrichedResponse, EnrichedRow, PatchGroupInput,
-    PatchWatchlistInput, ReorderGroupsInput, SymbolMetrics, WatchlistGroup, WatchlistItem,
+    PatchWatchlistInput, ReorderGroupsInput, SymbolMetrics, TabStat, WatchlistGroup, WatchlistItem,
     WatchlistListResponse,
 };
+
+/// How long a quote fetched on demand (outside the sampler's top-N
+/// snapshot) stays valid in Redis.
+const ONDEMAND_QUOTE_TTL: u64 = 15;
+
+/// Upper bound for the on-demand upstream call.
+///
+/// The enriched endpoint is a hot path (the table polls it), so a slow or
+/// unreachable upstream must degrade to "no price" quickly instead of
+/// holding the request open for the SDK's full 8s timeout.
+const ONDEMAND_QUOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Redis key of an on-demand quote. Distinct from the sampler's
+/// `market:snapshot:{code}` key so the two never overwrite each other.
+fn quote_cache_key(symbol: &str) -> String {
+    format!("market:quote:{symbol}")
+}
 
 /// Watchlist service handle. Holds shared DB pool, in-memory quote cache, and
 /// optional Redis connection for caching.
@@ -26,6 +44,9 @@ pub struct WatchlistService<'a> {
     pub db: &'a sqlx::PgPool,
     pub quotes: &'a crate::jobs::market_sampler::QuoteCache,
     pub redis: Option<redis::aio::ConnectionManager>,
+    /// Upstream market source — used to fetch quotes the sampler did not
+    /// pick up (the sampler only keeps the market's top movers).
+    pub market: &'a std::sync::Arc<dyn crate::adapters::tickflow::MarketSource>,
 }
 
 impl<'a> WatchlistService<'a> {
@@ -93,24 +114,34 @@ impl<'a> WatchlistService<'a> {
                 groups: vec![],
                 as_of,
                 elapsed_ms: 0,
+                tab_stats: HashMap::new(),
             });
         }
 
         // 3) Parallel join: O(1) quote lookup via QuoteCache + metrics calc
-        let quotes = self.quotes;
+        //
+        //    The sampler only keeps the market's top movers in the cache,
+        //    so an ordinary watchlist stock would have no quote at all
+        //    (every price column null). Symbols the sampler missed are
+        //    fetched from the upstream in one batched call.
+        let quote_map = self.resolve_quotes(&items).await;
         let rows: Vec<EnrichedRow> = items
             .par_iter()
             .map(|item| {
-                let quote = quotes.get(item.symbol.as_str()).map(|e| e.value().clone());
-                let metrics = compute_metrics(&item.symbol, &item.name, quote.as_ref());
-                build_enriched_row(item, quote.as_ref(), &metrics, as_of)
+                let quote = quote_map.get(item.symbol.as_str());
+                let metrics = compute_metrics(&item.symbol, &item.name, quote);
+                build_enriched_row(item, quote, &metrics, as_of)
             })
             .collect();
 
-        // 4) Group filter (application-layer)
+        // 4) Tab stats — computed over the *unfiltered* rows so the group
+        //    bar can show a count and an average change for every tab.
+        let tab_stats = compute_tab_stats(&rows);
+
+        // 5) Group filter (application-layer)
         let rows = apply_group_filter(rows, group);
 
-        // 5) groups + counts
+        // 6) groups + counts
         let groups = self.list_groups_with_counts(user_id).await?;
 
         let resp = EnrichedResponse {
@@ -118,6 +149,7 @@ impl<'a> WatchlistService<'a> {
             groups,
             as_of,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            tab_stats,
         };
 
         // 6) Write cache
@@ -131,6 +163,95 @@ impl<'a> WatchlistService<'a> {
         }
 
         Ok(resp)
+    }
+
+    /// Resolve the quote of every watchlist row.
+    ///
+    /// Three layers, cheapest first:
+    ///
+    /// 1. the sampler's in-memory cache — fresh (3s) but only holds the
+    ///    market's top movers;
+    /// 2. Redis (`market:quote:{symbol}`) — quotes fetched on demand,
+    ///    valid for [`ONDEMAND_QUOTE_TTL`] seconds;
+    /// 3. one batched upstream call for whatever is still missing.
+    ///
+    /// Symbols the upstream does not know (delisted, wrong prefix) are
+    /// simply absent from the map — the row then renders with `—` instead
+    /// of failing the whole request.
+    async fn resolve_quotes(&self, items: &[WatchlistItem]) -> HashMap<String, Quote> {
+        let mut out: HashMap<String, Quote> = HashMap::with_capacity(items.len());
+        let mut missing: Vec<String> = Vec::new();
+
+        for item in items {
+            match self.quotes.get(item.symbol.as_str()) {
+                Some(entry) => {
+                    out.insert(item.symbol.clone(), entry.value().clone());
+                }
+                None => missing.push(item.symbol.clone()),
+            }
+        }
+        if missing.is_empty() {
+            return out;
+        }
+
+        // 2) Redis — the on-demand quotes of the last few seconds.
+        let mut redis = self.redis.clone();
+        if let Some(conn) = redis.as_mut() {
+            let keys: Vec<String> = missing.iter().map(|s| quote_cache_key(s)).collect();
+            if let Ok(values) = conn.mget::<_, Vec<Option<String>>>(&keys).await {
+                for (symbol, raw) in missing.iter().zip(values.into_iter()) {
+                    if let Some(json) = raw {
+                        if let Ok(q) = serde_json::from_str::<Quote>(&json) {
+                            out.insert(symbol.clone(), q);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) Upstream — one batched request for the remaining symbols.
+        let still_missing: Vec<String> = missing
+            .iter()
+            .filter(|s| !out.contains_key(*s))
+            .cloned()
+            .collect();
+        if still_missing.is_empty() {
+            return out;
+        }
+
+        match tokio::time::timeout(
+            ONDEMAND_QUOTE_TIMEOUT,
+            self.market.quotes_batch(&still_missing),
+        )
+        .await
+        {
+            Ok(Ok(quotes)) => {
+                for q in quotes {
+                    if let Some(conn) = redis.as_mut() {
+                        if let Ok(json) = serde_json::to_string(&q) {
+                            let _: redis::RedisResult<()> = conn
+                                .set_ex(quote_cache_key(&q.code), json, ONDEMAND_QUOTE_TTL)
+                                .await;
+                        }
+                    }
+                    out.insert(q.code.clone(), q);
+                }
+            }
+            Ok(Err(e)) => {
+                // A failed upstream must not break the endpoint — the rows
+                // simply carry no price data.
+                tracing::warn!(err = %e, count = still_missing.len(), "watchlist: on-demand quote fetch failed");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    count = still_missing.len(),
+                    timeout_secs = ONDEMAND_QUOTE_TIMEOUT.as_secs(),
+                    "watchlist: on-demand quote fetch timed out"
+                );
+            }
+        }
+
+        out
     }
 
     pub async fn add(
@@ -777,6 +898,11 @@ pub fn compute_metrics(symbol: &str, name: &str, quote: Option<&Quote>) -> Symbo
 /// Price semantics:
 ///   `price = rt_price ?? close`, `pct = rt_pct ?? change_pct`,
 ///   `change = rt_price - close`, `pct_since_added` uses Beijing-time day boundary.
+///
+/// Unit semantics:
+///   `rt_pct` / `change_pct` are decimal fractions (0.0424 = +4.24%), while
+///   `turnover_pct` is a percentage number (5.74 = 5.74%). The quote's
+///   `change_pct` is a percentage number, so it is scaled down here.
 pub fn build_enriched_row(
     item: &WatchlistItem,
     quote: Option<&Quote>,
@@ -784,13 +910,13 @@ pub fn build_enriched_row(
     as_of: NaiveDate,
 ) -> EnrichedRow {
     let rt_price = quote.map(|q| q.price);
-    let rt_pct = Some(quote.map(|q| q.change_pct).unwrap_or(0.0));
+    let rt_pct = Some(quote.map(|q| q.change_pct / 100.0).unwrap_or(0.0));
     let close = quote.map(|q| q.prev_close).or_else(|| rt_price);
     let change = match (rt_price, close) {
         (Some(p), Some(c)) => Some(p - c),
         _ => None,
     };
-    let change_pct = rt_pct.or_else(|| quote.map(|q| q.change_pct));
+    let change_pct = rt_pct.or_else(|| quote.map(|q| q.change_pct / 100.0));
     let pct_since_added = compute_pct_since_added(rt_price, close, item.added_at, as_of);
 
     EnrichedRow {
@@ -816,6 +942,9 @@ pub fn build_enriched_row(
         limit_up_price: metrics.limit_up_price,
         pct_since_added,
         as_of,
+        rsi_14: None,
+        momentum_60d: None,
+        signals: Vec::new(),
         ext: Default::default(),
     }
 }
@@ -846,6 +975,67 @@ pub fn compute_pct_since_added(
         // Cross-day add: no historical price baseline available yet.
         None
     }
+}
+
+/// Per-tab member count and equal-weight average change.
+///
+/// Computed over the *unfiltered* row set so the group bar can show a
+/// figure for every tab regardless of which group is selected. A stock
+/// that belongs to several groups counts into each of them; only stocks
+/// without any group count as `ungrouped`.
+///
+/// The average is the arithmetic mean of the members' change figures —
+/// equal weight, so a 10% mover counts as much as a 0.1% one.
+pub fn compute_tab_stats(rows: &[EnrichedRow]) -> HashMap<String, TabStat> {
+    /// Accumulator: the change figures of one tab.
+    #[derive(Default)]
+    struct Bucket {
+        count: usize,
+        pcts: Vec<f64>,
+    }
+
+    let mut buckets: HashMap<String, Bucket> = HashMap::new();
+
+    for row in rows {
+        // `rt_pct` is the live change; `change_pct` is the close-based
+        // fallback for symbols the sampler has not picked up yet.
+        let pct = row.rt_pct.or(row.change_pct);
+        let mut push = |key: &str, pct: Option<f64>| {
+            let b = buckets.entry(key.to_string()).or_default();
+            b.count += 1;
+            if let Some(p) = pct.filter(|v| v.is_finite()) {
+                b.pcts.push(p);
+            }
+        };
+
+        push("all", pct);
+        if row.group_ids.is_empty() {
+            push("ungrouped", pct);
+        } else {
+            for gid in &row.group_ids {
+                push(&gid.to_string(), pct);
+            }
+        }
+    }
+
+    buckets
+        .into_iter()
+        .map(|(key, b)| {
+            let pct = if b.pcts.is_empty() {
+                None
+            } else {
+                Some(b.pcts.iter().sum::<f64>() / b.pcts.len() as f64)
+            };
+            (
+                key,
+                TabStat {
+                    count: b.count,
+                    sampled: b.pcts.len(),
+                    pct,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Application-layer group filter (in-memory; enriched rows are already JOINed).
@@ -890,6 +1080,8 @@ mod tests {
         }
     }
 
+    /// `change_pct` and `turnover_pct` follow the quote's convention:
+    /// percentage numbers (1.23 = +1.23%).
     fn make_quote(price: f64, prev_close: f64, change_pct: f64) -> Quote {
         Quote {
             code: "SH600519".into(),
@@ -1013,13 +1205,14 @@ mod tests {
     #[test]
     fn build_enriched_row_with_quote_prefers_realtime() {
         let item = make_item("SH600519", "贵州茅台", "600519", vec![]);
-        let quote = make_quote(1680.5, 1660.0, 0.0123);
+        let quote = make_quote(1680.5, 1660.0, 1.23);
         let metrics = SymbolMetrics {
             limit_up_price: Some(1826.0),
             ..Default::default()
         };
         let row = build_enriched_row(&item, Some(&quote), &metrics, today_bj());
         assert_eq!(row.rt_price, Some(1680.5));
+        // The quote's +1.23% is exposed as the decimal fraction 0.0123.
         assert_eq!(row.rt_pct, Some(0.0123));
         assert_eq!(row.close, Some(1660.0));
         assert_eq!(row.change, Some(20.5));
@@ -1103,5 +1296,84 @@ mod tests {
         let q = make_quote(10.5, 10.0, 0.05);
         let m = compute_metrics("SH600519", "ST 茅台", Some(&q));
         assert_eq!(m.limit_up_price, Some(10.5)); // 10 * 1.05 = 10.5
+    }
+
+    // ─── compute_tab_stats ──────────────────────────────────────────
+
+    /// Build an enriched row carrying only the fields `compute_tab_stats`
+    /// reads: `group_ids` and the change figures.
+    fn stat_row(code: &str, groups: Vec<Uuid>, rt_pct: Option<f64>, change_pct: Option<f64>) -> EnrichedRow {
+        let mut row = build_enriched_row(
+            &make_item(&format!("SH{code}"), "测试", code, groups),
+            None,
+            &compute_metrics(&format!("SH{code}"), "测试", None),
+            today_bj(),
+        );
+        row.rt_pct = rt_pct;
+        row.change_pct = change_pct;
+        row
+    }
+
+    #[test]
+    fn tab_stats_all_counts_every_row() {
+        let rows = vec![
+            stat_row("600519", vec![], Some(0.01), None),
+            stat_row("000001", vec![], Some(-0.02), None),
+        ];
+        let stats = compute_tab_stats(&rows);
+        let all = stats.get("all").unwrap();
+        assert_eq!(all.count, 2);
+        assert_eq!(all.sampled, 2);
+        // Equal-weight mean of +1% and −2% → −0.5%.
+        assert!((all.pct.unwrap() - (-0.005)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tab_stats_ungrouped_only_counts_group_less_rows() {
+        let gid = Uuid::new_v4();
+        let rows = vec![
+            stat_row("600519", vec![], Some(0.01), None),
+            stat_row("000001", vec![gid], Some(-0.02), None),
+        ];
+        let stats = compute_tab_stats(&rows);
+        assert_eq!(stats.get("ungrouped").unwrap().count, 1);
+        assert_eq!(stats.get(&gid.to_string()).unwrap().count, 1);
+        // "all" still counts both rows.
+        assert_eq!(stats.get("all").unwrap().count, 2);
+    }
+
+    #[test]
+    fn tab_stats_multi_group_row_counts_into_each_group() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let rows = vec![stat_row("600519", vec![a, b], Some(0.03), None)];
+        let stats = compute_tab_stats(&rows);
+        assert_eq!(stats.get(&a.to_string()).unwrap().count, 1);
+        assert_eq!(stats.get(&b.to_string()).unwrap().count, 1);
+        assert!(!stats.contains_key("ungrouped"));
+    }
+
+    #[test]
+    fn tab_stats_fall_back_to_change_pct() {
+        let rows = vec![stat_row("600519", vec![], None, Some(0.04))];
+        let stats = compute_tab_stats(&rows);
+        let all = stats.get("all").unwrap();
+        assert_eq!(all.sampled, 1);
+        assert!((all.pct.unwrap() - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tab_stats_row_without_change_is_counted_but_not_sampled() {
+        let rows = vec![stat_row("600519", vec![], None, None)];
+        let stats = compute_tab_stats(&rows);
+        let all = stats.get("all").unwrap();
+        assert_eq!(all.count, 1);
+        assert_eq!(all.sampled, 0);
+        assert_eq!(all.pct, None);
+    }
+
+    #[test]
+    fn tab_stats_empty_rows_yields_empty_map() {
+        assert!(compute_tab_stats(&[]).is_empty());
     }
 }

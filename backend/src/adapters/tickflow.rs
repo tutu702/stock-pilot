@@ -21,6 +21,7 @@
 //! * 连续 3 次采样失败,sampler 把 [`AtomicMarketHealth`] 翻成
 //! `Degraded`,市场路由可据此显示"数据滞后"。
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +46,9 @@ use crate::models::market::{
 /// doesn't pile up sampler retries.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Backoff before the single retry of a transient upstream failure.
+const RETRY_BACKOFF: Duration = Duration::from_millis(200);
+
 /// Universe id we use as the "all A-share" pool for snapshot / stats /
 /// rank aggregations. CN_Equity_A ships with the free tier so the
 /// dev sandbox works without a paid API key.
@@ -68,6 +72,18 @@ pub trait MarketSource: Send + Sync + 'static {
     async fn status(&self) -> AppResult<MarketStatus>;
     async fn snapshot(&self, top_n: u32) -> AppResult<Vec<Quote>>;
     async fn quote(&self, code: &str) -> AppResult<Quote>;
+
+    /// Fetch quotes for an explicit set of symbols in one upstream call.
+    ///
+    /// The sampler only keeps the market's top movers in the in-memory
+    /// cache, so a watchlist holding ordinary stocks would otherwise
+    /// never see a price. This is the escape hatch: one batched request
+    /// for exactly the symbols the caller needs.
+    ///
+    /// Symbols may be given in either format (`SZ300433` or
+    /// `300433.SZ`); the returned quotes always carry the project format
+    /// (`code` = `SZ300433`).
+    async fn quotes_batch(&self, symbols: &[String]) -> AppResult<Vec<Quote>>;
     async fn kline(
         &self,
         code: &str,
@@ -95,6 +111,34 @@ impl TickflowClient {
     /// Build a real client pointed at `api.tickflow.org` (or whatever
     /// `base_url` overrides to) using the provided API key.
     pub fn new(base_url: impl AsRef<str>, api_key: Option<String>) -> AppResult<Self> {
+        Self::new_with_proxy(base_url, api_key, None)
+    }
+
+    /// Build a real client, optionally forcing an HTTP(S) proxy.
+    ///
+    /// The tickflow SDK builds its own `reqwest::Client` internally and
+    /// exposes no proxy knob, so the only way to steer it is through the
+    /// process environment: `reqwest` snapshots `HTTP_PROXY` /
+    /// `HTTPS_PROXY` when the client is built (`ClientBuilder::build` pushes
+    /// `ProxyMatcher::system()`). We therefore export the proxy *for the
+    /// duration of the build* and restore the previous values afterwards —
+    /// see [`build_with_proxy`].
+    ///
+    /// Why this matters: from a mainland-China network the direct route to
+    /// `api.tickflow.org` (Cloudflare edge) intermittently stalls for tens
+    /// of seconds — the request times out and surfaces as
+    /// `network error ... sending request for url (...)`. Measured on the
+    /// direct route: ~10% of requests blew through the 8s timeout, and
+    /// successful ones ranged from 0.34s to 5.7s. The same requests through
+    /// a local HTTP proxy completed in 0.23–1.2s with zero failures.
+    ///
+    /// Note: `no_proxy` still applies — if the upstream host is listed
+    /// there, the proxy is bypassed regardless of this setting.
+    pub fn new_with_proxy(
+        base_url: impl AsRef<str>,
+        api_key: Option<String>,
+        proxy: Option<&str>,
+    ) -> AppResult<Self> {
         let base_url = base_url.as_ref().to_owned();
         let api_key = api_key.unwrap_or_default();
         // Log construction up front — operators chasing "no market data"
@@ -105,11 +149,14 @@ impl TickflowClient {
             api_key_len = api_key.len(),
             "tickflow client constructed (live mode)"
         );
-        let mut builder = TickFlow::builder()
-            .api_key(api_key)
-            .timeout(REQUEST_TIMEOUT);
-        builder = builder.base_url(&base_url);
-        let inner = builder.build().map_err(|e| {
+        let inner = build_with_proxy(proxy, || {
+            let mut builder = TickFlow::builder()
+                .api_key(api_key)
+                .timeout(REQUEST_TIMEOUT);
+            builder = builder.base_url(&base_url);
+            builder.build()
+        })
+        .map_err(|e| {
             tracing::error!(
                 base_url = %base_url,
                 err = %e,
@@ -145,6 +192,95 @@ impl TickflowClient {
     // helpers needed at construction time.)
 }
 
+/// Build the SDK client with `proxy` applied to the SDK's internal HTTP
+/// client, restoring the process environment afterwards.
+///
+/// `reqwest` reads `HTTP_PROXY` / `HTTPS_PROXY` when the client is built
+/// and keeps the result, so the variables only need to be set while the
+/// client is being constructed. Scoping them that way keeps the proxy from
+/// leaking into unrelated HTTP clients in this process (the LLM adapter
+/// talks to different endpoints that may not want a proxy).
+///
+/// We set both the lowercase and uppercase spellings so we win regardless
+/// of what the surrounding shell already exported.
+fn build_with_proxy(
+    proxy: Option<&str>,
+    build: impl FnOnce() -> Result<TickFlow, SdkError>,
+) -> Result<TickFlow, SdkError> {
+    const KEYS: [&str; 4] = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"];
+    let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
+        return build();
+    };
+    let saved: Vec<(&str, Option<String>)> =
+        KEYS.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+    for key in KEYS {
+        std::env::set_var(key, proxy);
+    }
+    tracing::info!(proxy = %proxy, "tickflow: using HTTP(S) proxy for the upstream");
+    let out = build();
+    for (key, value) in saved {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+    out
+}
+
+/// Flatten an error's `source` chain into a single line.
+///
+/// `reqwest::Error`'s `Display` is famously terse — "error sending request
+/// for url (...)" — and it hides whether the request timed out, failed DNS,
+/// or was refused. The real cause only lives in the source chain, so we
+/// walk it explicitly.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut cur = e.source();
+    while let Some(s) = cur {
+        parts.push(s.to_string());
+        cur = s.source();
+    }
+    parts.join(" <- ")
+}
+
+/// True for failures that are worth a second attempt — transport-level
+/// hiccups (timeout, connection reset) rather than a rejected request.
+fn is_transient(e: &SdkError) -> bool {
+    matches!(e, SdkError::Network(_))
+}
+
+/// Run an upstream call, retrying once on a transient transport failure.
+///
+/// The tickflow SDK advertises a `max_retries` knob in its config but never
+/// wires it into the HTTP layer, so a single stalled connection surfaces to
+/// the caller immediately. One retry with a short backoff absorbs the
+/// "connected, then went silent" pattern the direct route shows.
+async fn with_retry<F, Fut, T>(op: &'static str, mut call: F) -> Result<T, SdkError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, SdkError>>,
+{
+    match call().await {
+        Ok(v) => Ok(v),
+        Err(first) => {
+            if !is_transient(&first) {
+                return Err(first);
+            }
+            tracing::warn!(
+                op,
+                err = %first,
+                cause = %match &first {
+                    SdkError::Network(e) => error_chain(e),
+                    _ => String::new(),
+                },
+                "tickflow: transient upstream failure, retrying once"
+            );
+            tokio::time::sleep(RETRY_BACKOFF).await;
+            call().await
+        }
+    }
+}
+
 /// Bridge a `tickflow::error::Error` into our [`AppError::UpstreamTickflow`].
 ///
 /// Logs the full SDK error (including HTTP status / body excerpt for `Api`
@@ -152,8 +288,14 @@ impl TickflowClient {
 /// debugger.
 fn sdk_err(e: SdkError) -> AppError {
     match &e {
-        SdkError::Network(_) => {
-            tracing::warn!(err = %e, "tickflow network error (DNS / TLS / connect)")
+        SdkError::Network(re) => {
+            tracing::warn!(
+                err = %e,
+                cause = %error_chain(re),
+                is_timeout = re.is_timeout(),
+                is_connect = re.is_connect(),
+                "tickflow network error (timeout / DNS / TLS / connect)"
+            );
         }
         SdkError::Api(body) => tracing::error!(status_body = %body, "tickflow api error (non-2xx)"),
         SdkError::Parse(detail) => tracing::error!(detail = %detail, "tickflow parse error"),
@@ -180,9 +322,17 @@ impl MarketSource for TickflowClient {
         let wall_clock_open = within_a_share_window(hh, mm);
         let probe = to_sdk_symbol("SH600519");
         tracing::debug!(probe = %probe, "tickflow status: probing single quote");
-        let resp = self.inner.quotes().symbol(&probe).send().await;
+        let resp =
+            match with_retry("status.probe", || self.inner.quotes().symbol(&probe).send()).await {
+                Ok(r) => r,
+                Err(e) => {
+                    // Real upstream failure — bubble up so the sampler counts it.
+                    tracing::warn!(err = %e, "tickflow status: probe failed");
+                    return Err(sdk_err(e));
+                }
+            };
         let (session, last_update, probe_ok) = match resp {
-            Ok(tickflow::model::QuoteResponse::Raw(map)) => {
+            tickflow::model::QuoteResponse::Raw(map) => {
                 if let Some(q) = map.get(&probe) {
                     let s = q.session.map(session_from_sdk);
                     tracing::debug!(
@@ -202,14 +352,9 @@ impl MarketSource for TickflowClient {
                     (None, now, false)
                 }
             }
-            Ok(tickflow::model::QuoteResponse::DataFrame(_)) => {
+            tickflow::model::QuoteResponse::DataFrame(_) => {
                 tracing::warn!("tickflow status: probe returned DataFrame (unexpected)");
                 (None, now, false)
-            }
-            Err(e) => {
-                // Real upstream failure — bubble up so the sampler counts it.
-                tracing::warn!(err = %e, "tickflow status: probe failed");
-                return Err(sdk_err(e));
             }
         };
 
@@ -251,13 +396,11 @@ impl MarketSource for TickflowClient {
     }
 
     async fn snapshot(&self, top_n: u32) -> AppResult<Vec<Quote>> {
-        let resp = self
-            .inner
-            .quotes()
-            .universe(CN_EQUITY_A_UNIVERSE)
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("snapshot", || {
+            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -277,11 +420,7 @@ impl MarketSource for TickflowClient {
 
     async fn quote(&self, code: &str) -> AppResult<Quote> {
         let sym = to_sdk_symbol(code);
-        let resp = self
-            .inner
-            .quotes()
-            .symbol(&sym)
-            .send()
+        let resp = with_retry("quote", || self.inner.quotes().symbol(&sym).send())
             .await
             .map_err(sdk_err)?;
         let mut map = match resp {
@@ -290,6 +429,26 @@ impl MarketSource for TickflowClient {
         };
         let q = map.remove(&sym).ok_or(AppError::NotFoundStock)?;
         Ok(quote_from_sdk(q))
+    }
+
+    async fn quotes_batch(&self, symbols: &[String]) -> AppResult<Vec<Quote>> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
+        let resp = with_retry("quotes_batch", || {
+            self.inner
+                .quotes()
+                .batch_symbols(sdk_symbols.iter().map(|s| s.as_str()))
+                .send()
+        })
+        .await
+        .map_err(sdk_err)?;
+        let map = match resp {
+            tickflow::model::QuoteResponse::Raw(m) => m,
+            tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+        };
+        Ok(map.into_values().map(quote_from_sdk).collect())
     }
 
     async fn kline(
@@ -301,15 +460,16 @@ impl MarketSource for TickflowClient {
     ) -> AppResult<KlineResponse> {
         let sym = to_sdk_symbol(code);
         let period = period_from_str(period).ok_or(AppError::ValidationRequired)?;
-        let resp = self
-            .inner
-            .klines()
-            .get(&sym)
-            .period(period)
-            .count(500)
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("kline", || {
+            self.inner
+                .klines()
+                .get(&sym)
+                .period(period)
+                .count(500)
+                .send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let data = match resp {
             tickflow::model::kline::KlineResponse::Raw(d) => d,
             tickflow::model::kline::KlineResponse::DataFrame(_) => {
@@ -328,15 +488,16 @@ impl MarketSource for TickflowClient {
 
     async fn intraday(&self, code: &str) -> AppResult<Vec<IntradayPoint>> {
         let sym = to_sdk_symbol(code);
-        let resp = self
-            .inner
-            .klines()
-            .intraday(&sym)
-            .period(Period::M1)
-            .count(240)
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("intraday", || {
+            self.inner
+                .klines()
+                .intraday(&sym)
+                .period(Period::M1)
+                .count(240)
+                .send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let data = match resp {
             tickflow::model::kline::IntradayResponse::Raw(d) => d,
             tickflow::model::kline::IntradayResponse::DataFrame(_) => {
@@ -351,11 +512,7 @@ impl MarketSource for TickflowClient {
         // Pull a fresh quote so pe_ttm / pb flow from the upstream payload
         // when the upstream surfaces them; fall back to instrument metadata
         // for industry / name.
-        let resp = self
-            .inner
-            .quotes()
-            .symbol(&sym)
-            .send()
+        let resp = with_retry("fundamentals", || self.inner.quotes().symbol(&sym).send())
             .await
             .map_err(sdk_err)?;
         let map = match resp {
@@ -400,13 +557,14 @@ impl MarketSource for TickflowClient {
 
     async fn indices(&self) -> AppResult<Vec<IndexQuote>> {
         let symbols: Vec<String> = INDEX_SYMBOLS.iter().map(|s| s.to_string()).collect();
-        let resp = self
-            .inner
-            .quotes()
-            .batch_symbols(symbols.iter().map(|s| s.as_str()))
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("indices", || {
+            self.inner
+                .quotes()
+                .batch_symbols(symbols.iter().map(|s| s.as_str()))
+                .send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -437,13 +595,11 @@ impl MarketSource for TickflowClient {
     }
 
     async fn stats(&self) -> AppResult<MarketStats> {
-        let resp = self
-            .inner
-            .quotes()
-            .universe(CN_EQUITY_A_UNIVERSE)
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("stats", || {
+            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -484,13 +640,11 @@ impl MarketSource for TickflowClient {
     }
 
     async fn rank(&self, rank_type: &str, limit: u32) -> AppResult<RankResponse> {
-        let resp = self
-            .inner
-            .quotes()
-            .universe(CN_EQUITY_A_UNIVERSE)
-            .send()
-            .await
-            .map_err(sdk_err)?;
+        let resp = with_retry("rank", || {
+            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
+        })
+        .await
+        .map_err(sdk_err)?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -549,17 +703,46 @@ impl MarketSource for TickflowClient {
 // ---------------------------------------------------------------------------
 
 /// Convert project format `SH600519` → SDK format `600519.SH`.
-/// Accepts either form for resilience against call-site drift.
+///
+/// Accepts either form for resilience against call-site drift, and also
+/// accepts a bare 6-digit ticker (`300433`) — the exchange is then
+/// inferred from the ticker prefix (see [`exchange_of`]).
 pub fn to_sdk_symbol(code: &str) -> String {
     if code.contains('.') {
         return code.to_string();
     }
-    if code.len() != 8 {
-        return code.to_string();
+    if code.len() == 8 {
+        let market = &code[..2];
+        let ticker = &code[2..];
+        return format!("{ticker}.{market}");
     }
-    let market = &code[..2];
-    let ticker = &code[2..];
-    format!("{ticker}.{market}")
+    if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
+        return format!("{code}.{}", exchange_of(code));
+    }
+    code.to_string()
+}
+
+/// Infer the exchange suffix of a bare 6-digit A-share ticker.
+///
+/// | prefix | exchange | examples |
+/// |---|---|---|
+/// | `6`      | `SH` | 600519 贵州茅台, 688981 中芯国际 |
+/// | `5`      | `SH` | 510300 沪深 300 ETF |
+/// | `9`      | `SH` | 900xxx B 股 |
+/// | `0`,`3`  | `SZ` | 000001 平安银行, 300433 蓝思科技 |
+/// | `1`      | `SZ` | 159xxx ETF, 12xxxx 可转债 |
+/// | `2`      | `SZ` | 2xxxxx B 股 |
+/// | `4`,`8`  | `BJ` | 4xxxxx / 8xxxxx 北交所 |
+///
+/// Index codes are ambiguous (`000001` is both 上证指数 and 平安银行) —
+/// callers that know the asset type must pass the prefixed form
+/// (`SH000001`) instead of a bare ticker.
+pub fn exchange_of(ticker: &str) -> &'static str {
+    match ticker.as_bytes().first() {
+        Some(b'6') | Some(b'5') | Some(b'9') => "SH",
+        Some(b'4') | Some(b'8') => "BJ",
+        _ => "SZ",
+    }
 }
 
 /// Inverse of [`to_sdk_symbol`].
@@ -573,6 +756,24 @@ pub fn from_sdk_symbol(sym: &str) -> String {
     format!("{market}{ticker}")
 }
 
+/// Normalise any symbol spelling into the project format (`SZ300433`).
+///
+/// - `300433.SZ` → `SZ300433`
+/// - `SZ300433`  → `SZ300433`
+/// - `300433`    → `SZ300433` (exchange inferred, see [`exchange_of`])
+pub fn to_project_symbol(code: &str) -> String {
+    if code.contains('.') {
+        return from_sdk_symbol(code);
+    }
+    if code.len() == 8 {
+        return code.to_string();
+    }
+    if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
+        return format!("{}{code}", exchange_of(code));
+    }
+    code.to_string()
+}
+
 fn quote_from_sdk(q: SdkQuote) -> Quote {
     let code = from_sdk_symbol(&q.symbol);
     let prev_close = q.prev_close;
@@ -582,11 +783,13 @@ fn quote_from_sdk(q: SdkQuote) -> Quote {
     } else {
         0.0
     };
+    // The upstream reports the turnover rate as a fraction (0.0574 = 5.74%);
+    // the project exposes it as a percentage number, like `change_pct`.
     let turnover_pct = match q.ext.as_ref() {
         Some(e) => match e {
             tickflow::model::quote::QuoteExtension::Cn(c)
             | tickflow::model::quote::QuoteExtension::Us(c)
-            | tickflow::model::quote::QuoteExtension::Hk(c) => c.turnover_rate,
+            | tickflow::model::quote::QuoteExtension::Hk(c) => c.turnover_rate.map(|r| r * 100.0),
         },
         None => None,
     };
@@ -639,7 +842,27 @@ fn session_from_sdk(s: SessionStatus) -> MarketSession {
 }
 
 fn period_from_str(k: &str) -> Option<Period> {
-    Period::parse(k)
+    let k = k.trim();
+    // The SDK spellings are case-sensitive (`1m` = one minute, `1M` = one
+    // month), so they are matched verbatim first.
+    if let Some(p) = Period::parse(k) {
+        return Some(p);
+    }
+    // Callers in this codebase speak in human period names (`day`,
+    // `week`); `Period::parse("day")` returns `None`, which used to turn
+    // every daily-bar request into a `validation.required` error.
+    match k.to_ascii_lowercase().as_str() {
+        "day" | "d" | "daily" => Some(Period::D1),
+        "week" | "w" | "weekly" => Some(Period::W1),
+        "month" | "mo" | "monthly" => Some(Period::Mo1),
+        "1min" | "1minute" | "min1" | "minute" => Some(Period::M1),
+        "5min" | "5minute" | "min5" => Some(Period::M5),
+        "10min" | "10minute" | "min10" => Some(Period::M10),
+        "15min" | "15minute" | "min15" => Some(Period::M15),
+        "30min" | "30minute" | "min30" => Some(Period::M30),
+        "60min" | "60minute" | "min60" | "hour" | "1h" => Some(Period::M60),
+        _ => None,
+    }
 }
 
 fn timestamp_to_cst(ts_ms: i64) -> DateTime<FixedOffset> {
@@ -763,6 +986,44 @@ mod tests {
         assert_eq!(from_sdk_symbol("SH600519"), "SH600519"); // idempotent
     }
 
+    /// A bare 6-digit ticker must not reach the upstream unchanged — the
+    /// SDK rejects it with "股票代码不存在".
+    #[test]
+    fn bare_ticker_gets_the_exchange_inferred() {
+        assert_eq!(to_sdk_symbol("300433"), "300433.SZ");
+        assert_eq!(to_sdk_symbol("600519"), "600519.SH");
+        assert_eq!(to_sdk_symbol("688981"), "688981.SH");
+        assert_eq!(to_sdk_symbol("510300"), "510300.SH");
+        assert_eq!(to_sdk_symbol("159915"), "159915.SZ");
+        assert_eq!(to_sdk_symbol("830799"), "830799.BJ");
+        // Not a ticker — left alone.
+        assert_eq!(to_sdk_symbol("ABC"), "ABC");
+    }
+
+    #[test]
+    fn project_symbol_normalises_every_spelling() {
+        assert_eq!(to_project_symbol("300433.SZ"), "SZ300433");
+        assert_eq!(to_project_symbol("SZ300433"), "SZ300433");
+        assert_eq!(to_project_symbol("300433"), "SZ300433");
+        assert_eq!(to_project_symbol("600519"), "SH600519");
+    }
+
+    /// The daily-bar path used to pass `day`, which the SDK does not know
+    /// — every request failed with `validation.required`.
+    #[test]
+    fn human_period_names_map_onto_the_sdk_enum() {
+        // `Period` has no `PartialEq`, so compare the canonical spelling.
+        let s = |k: &str| period_from_str(k).map(|p| p.as_str().to_string());
+        assert_eq!(s("day").as_deref(), Some("1d"));
+        assert_eq!(s("daily").as_deref(), Some("1d"));
+        assert_eq!(s("week").as_deref(), Some("1w"));
+        assert_eq!(s("month").as_deref(), Some("1M"));
+        assert_eq!(s("60min").as_deref(), Some("60m"));
+        assert_eq!(s("1m").as_deref(), Some("1m"));
+        assert_eq!(s("1M").as_deref(), Some("1M"));
+        assert!(period_from_str("bogus").is_none());
+    }
+
     #[test]
     fn session_mapping_is_total() {
         for s in [
@@ -830,5 +1091,80 @@ mod tests {
         assert!(!within_a_share_window(15, 1));
         assert!(!within_a_share_window(9, 29));
         assert!(!within_a_share_window(0, 0));
+    }
+
+    /// Build a transport-level failure without depending on anything being
+    /// reachable: a connect to a closed local port is refused instantly.
+    ///
+    /// The error has to come from the SDK itself — it links its own
+    /// `reqwest` (0.13) while this crate pins 0.12, so the two
+    /// `reqwest::Error` types are distinct.
+    async fn transport_error() -> SdkError {
+        let client = TickFlow::builder()
+            .api_key("test")
+            .base_url("http://127.0.0.1:1")
+            .timeout(Duration::from_millis(500))
+            .build()
+            .expect("client builds");
+        match client.quotes().symbol("600519.SH").send().await {
+            Ok(_) => unreachable!("127.0.0.1:1 must not accept connections"),
+            Err(e) => e,
+        }
+    }
+
+    /// A stalled connection used to kill the whole sampler tick, because
+    /// the SDK never retries (`max_retries` in its config is dead code).
+    #[tokio::test]
+    async fn with_retry_retries_a_transient_failure_exactly_once() {
+        let mut attempts = 0;
+        let r = with_retry("test", || {
+            attempts += 1;
+            async { Err::<(), _>(transport_error().await) }
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(attempts, 2, "a transient failure must be retried once");
+    }
+
+    /// A rejected request (401/404/…) will fail again the same way — don't
+    /// burn a round trip on it.
+    #[tokio::test]
+    async fn with_retry_does_not_retry_a_rejected_request() {
+        let mut attempts = 0;
+        let r = with_retry("test", || {
+            attempts += 1;
+            async { Err::<(), _>(SdkError::Api("status: 401 Unauthorized".into())) }
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(attempts, 1, "an API error must not be retried");
+    }
+
+    /// The SDK builds its own HTTP client with no proxy knob, so the
+    /// adapter has to steer it through the process environment. Pin the
+    /// contract: the variables are set while the client is built and
+    /// restored right after, so the proxy never leaks into the unrelated
+    /// HTTP clients this process also owns (the LLM adapter).
+    #[test]
+    fn build_with_proxy_applies_the_proxy_and_restores_the_env() {
+        const PROXY: &str = "http://127.0.0.1:59999";
+        for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            std::env::remove_var(key);
+        }
+        let built = build_with_proxy(Some(PROXY), || {
+            assert_eq!(
+                std::env::var("HTTPS_PROXY").ok().as_deref(),
+                Some(PROXY),
+                "the proxy must be visible while the SDK client is built"
+            );
+            TickFlow::builder().build()
+        });
+        assert!(built.is_ok());
+        for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            assert!(
+                std::env::var(key).is_err(),
+                "{key} must be restored after the client is built"
+            );
+        }
     }
 }

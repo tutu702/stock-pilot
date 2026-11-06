@@ -153,7 +153,8 @@ impl InstrumentsService {
                 {
                     format!("SZ{c}")
                 }
-                c if c.starts_with("43") || c.starts_with("83") || c.starts_with("87") =>
+                c if c.starts_with("43") || c.starts_with("83") || c.starts_with("87")
+                    || c.starts_with("92") =>
                 {
                     format!("BJ{c}")
                 }

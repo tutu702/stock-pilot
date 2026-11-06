@@ -7,6 +7,7 @@
 pub mod ai;
 pub mod auth;
 pub mod backtest;
+pub mod daily_metrics;
 pub mod indicators;
 pub mod instruments;
 pub mod kline;

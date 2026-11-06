@@ -167,6 +167,57 @@ fn raw_stochastic(highs: &[f64], lows: &[f64], closes: &[f64], n: usize) -> Vec<
     out
 }
 
+/// Relative Strength Index (Wilder's smoothing) over `closes`.
+///
+/// Returns a vector aligned with `closes`; the first `period` entries are
+/// `None` (warm-up). The last value is the classic RSI(14) reading used
+/// by the watchlist table.
+///
+/// A flat series (every delta zero) has no losses, so RSI saturates at
+/// 100 rather than dividing by zero.
+pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; closes.len()];
+    if period == 0 || closes.len() <= period {
+        return out;
+    }
+
+    // Seed average gain/loss over the first `period` deltas.
+    let mut avg_gain = 0.0;
+    let mut avg_loss = 0.0;
+    for i in 1..=period {
+        let delta = closes[i] - closes[i - 1];
+        if delta >= 0.0 {
+            avg_gain += delta;
+        } else {
+            avg_loss += -delta;
+        }
+    }
+    avg_gain /= period as f64;
+    avg_loss /= period as f64;
+
+    for i in period..closes.len() {
+        if i > period {
+            let delta = closes[i] - closes[i - 1];
+            let gain = if delta > 0.0 { delta } else { 0.0 };
+            let loss = if delta < 0.0 { -delta } else { 0.0 };
+            avg_gain = (avg_gain * (period - 1) as f64 + gain) / period as f64;
+            avg_loss = (avg_loss * (period - 1) as f64 + loss) / period as f64;
+        }
+        out[i] = Some(rsi_value(avg_gain, avg_loss));
+    }
+    out
+}
+
+/// RSI from pre-averaged gain / loss. A zero average loss means no
+/// downside in the window → RSI 100.
+fn rsi_value(avg_gain: f64, avg_loss: f64) -> f64 {
+    if avg_loss <= f64::EPSILON {
+        return if avg_gain <= f64::EPSILON { 50.0 } else { 100.0 };
+    }
+    let rs = avg_gain / avg_loss;
+    100.0 - (100.0 / (1.0 + rs))
+}
+
 /// Walk a sliding window over `values`. Emit `Some(mean)` only when every
 /// sample in the window is `Some`; emit `None` otherwise. Avoids the
 /// 0-padding pitfall of `sma()` over a 0-filled vector.
@@ -294,5 +345,45 @@ mod tests {
         assert_eq!(d.len(), closes.len());
         assert_eq!(dea.len(), closes.len());
         assert_eq!(h.len(), closes.len());
+    }
+
+    #[test]
+    fn rsi_warmup_is_null_padded() {
+        let closes: Vec<f64> = (1..=20).map(|x| x as f64).collect();
+        let r = rsi(&closes, 14);
+        // First 14 entries are warm-up.
+        for i in 0..14 {
+            assert!(r[i].is_none(), "rsi[{i}] should be null, got {:?}", r[i]);
+        }
+        // A pure uptrend has no losses → RSI saturates at 100.
+        approx(r[14].unwrap(), 100.0);
+        approx(r[19].unwrap(), 100.0);
+    }
+
+    #[test]
+    fn rsi_pure_downtrend_is_zero() {
+        let closes: Vec<f64> = (1..=20).map(|x| (21 - x) as f64).collect();
+        let r = rsi(&closes, 14);
+        approx(r[19].unwrap(), 0.0);
+    }
+
+    #[test]
+    fn rsi_flat_series_is_fifty() {
+        let closes = vec![10.0; 30];
+        let r = rsi(&closes, 14);
+        approx(r[29].unwrap(), 50.0);
+    }
+
+    #[test]
+    fn rsi_short_input_is_all_null() {
+        let r = rsi(&[1.0, 2.0, 3.0], 14);
+        assert!(r.iter().all(|v| v.is_none()));
+    }
+
+    #[test]
+    fn rsi_length_matches_input() {
+        let closes: Vec<f64> = (1..=50).map(|x| x as f64).collect();
+        let r = rsi(&closes, 14);
+        assert_eq!(r.len(), closes.len());
     }
 }

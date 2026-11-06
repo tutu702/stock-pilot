@@ -8,6 +8,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Type;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,7 @@ impl AssetType {
         match prefix2 {
             "60" | "68" | "90" | "51" | "56" | "58" => format!("SH{code}"),
             "00" | "30" | "20" => format!("SZ{code}"),
-            "43" | "83" | "87" => format!("BJ{code}"),
+            "43" | "83" | "87" | "92" => format!("BJ{code}"),
             _ => code.to_string(),
         }
     }
@@ -112,7 +113,9 @@ pub struct EnrichedRow {
     pub starred: bool,
     pub added_at: DateTime<Utc>,
 
-    // Live quote fields (JOINed from QuoteCache, None when missing)
+    // Live quote fields (JOINed from QuoteCache, None when missing).
+    // Units: `rt_pct` / `change_pct` are decimal fractions (0.0424 = +4.24%),
+    // while `turnover_pct` is a percentage number (5.74 = 5.74%).
     pub rt_price: Option<f64>,
     pub rt_pct: Option<f64>,
     pub close: Option<f64>,
@@ -128,6 +131,16 @@ pub struct EnrichedRow {
     pub pct_since_added: Option<f64>,
     pub as_of: NaiveDate,
 
+    // Daily-bar metrics (RSI14 / 60D momentum / volume ratio / signals).
+    // `None` / empty when the symbol's price history is too short or the
+    // upstream was unreachable — the table renders `—` in that case.
+    #[serde(default)]
+    pub rsi_14: Option<f64>,
+    #[serde(default)]
+    pub momentum_60d: Option<f64>,
+    #[serde(default)]
+    pub signals: Vec<String>,
+
     // Dynamic ext columns (flattened to top level)
     #[serde(flatten)]
     pub ext: serde_json::Map<String, serde_json::Value>,
@@ -140,6 +153,24 @@ pub struct EnrichedResponse {
     pub groups: Vec<WatchlistGroup>,
     pub as_of: NaiveDate,
     pub elapsed_ms: u64,
+    /// Per-tab member count and equal-weight average change, computed
+    /// over the *unfiltered* row set so the group bar can show figures
+    /// for every group regardless of which one is selected.
+    ///
+    /// Keys: `all`, `ungrouped`, and one entry per group id.
+    #[serde(default)]
+    pub tab_stats: HashMap<String, TabStat>,
+}
+
+/// Member count + equal-weight average change of one group tab.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TabStat {
+    /// Number of members.
+    pub count: usize,
+    /// Number of members that carried a usable change figure.
+    pub sampled: usize,
+    /// Equal-weight average change, as a fraction (0.012 = +1.2%).
+    pub pct: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -423,6 +454,7 @@ mod tests {
         assert_eq!(AssetType::default_symbol("300750"), "SZ300750");
         assert_eq!(AssetType::default_symbol("510170"), "SH510170");
         assert_eq!(AssetType::default_symbol("830001"), "BJ830001");
+        assert_eq!(AssetType::default_symbol("920190"), "BJ920190");
     }
 
     #[test]

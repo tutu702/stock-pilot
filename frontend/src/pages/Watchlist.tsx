@@ -17,7 +17,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import HeaderBar from '../components/HeaderBar';
-import { useEnriched, useWatchlist, useWatchlistGroups } from '../lib/useSharedQueries';
+import {
+  useEnriched,
+  useWatchlist,
+  useWatchlistGroups,
+  useWatchlistMetrics,
+} from '../lib/useSharedQueries';
 import {
   useAdd,
   useClearGroup,
@@ -36,6 +41,7 @@ import { WatchlistGroupManagerDialog } from '../components/watchlist/WatchlistGr
 import { ColumnCustomizer, type ColumnConfig } from '../components/watchlist/ColumnCustomizer';
 import { StockDetailDialog } from '../components/watchlist/StockDetailDialog';
 import { StockSearchBox } from '../components/watchlist/StockSearchBox';
+import { WatchlistTable } from '../components/watchlist/WatchlistTable';
 
 import {
   BUILTIN_COLUMNS,
@@ -73,8 +79,6 @@ export default function WatchlistPage() {
   const selectedGroup = searchParams.get('group') ?? 'all';
 
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
-  const [sortKey, setSortKey] = useState('rt_pct');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const [columns, setColumns] = useState<ColumnConfig[]>(BUILTIN_COLUMNS);
 
@@ -108,21 +112,14 @@ export default function WatchlistPage() {
     [watchlist.data],
   );
 
-  // Sort (purely local)
-  const visibleRows = useMemo<EnrichedRow[]>(() => {
-    const rows = enriched.data?.rows ?? [];
-    const sorted = [...rows].sort((a, b) => {
-      const av = (a as any)[sortKey] ?? 0;
-      const bv = (b as any)[sortKey] ?? 0;
-      if (typeof av === 'number' && typeof bv === 'number') {
-        return sortDir === 'asc' ? av - bv : bv - av;
-      }
-      return sortDir === 'asc'
-        ? String(av).localeCompare(String(bv))
-        : String(bv).localeCompare(String(av));
-    });
-    return sorted;
-  }, [enriched.data, sortKey, sortDir]);
+  // Daily-bar metrics for the visible rows (RSI14 / 60D momentum / 量比 / 信号).
+  const visibleRows: EnrichedRow[] = enriched.data?.rows ?? [];
+  const metricsQuery = useWatchlistMetrics(visibleRows.map((r) => r.code));
+  const metrics = metricsQuery.data ?? {};
+
+  // Per-tab count + average change for the group bar. Computed by the
+  // backend over the unfiltered row set, so every tab has a figure.
+  const tabStats = enriched.data?.tab_stats ?? {};
 
   // Mutations
   const removeItem = useRemoveItem();
@@ -141,6 +138,12 @@ export default function WatchlistPage() {
 
   function handleAddHit(hit: InstrumentHit) {
     addItem.mutate({ code: hit.code });
+  }
+
+  // Pick a group from the search dropdown → add the stock straight into
+  // that group (the backend `add` endpoint merges group_ids).
+  function handleAddHitToGroup(hit: InstrumentHit, groupId: string) {
+    addItem.mutate({ code: hit.code, group_ids: [groupId] });
   }
 
   function handlePreviewHit(hit: InstrumentHit) {
@@ -162,7 +165,9 @@ export default function WatchlistPage() {
               <StockSearchBox
                 onPick={handlePreviewHit}
                 onAdd={handleAddHit}
+                onAddToGroup={handleAddHitToGroup}
                 watchedCodes={watchedCodes}
+                groups={groupsQuery.data ?? []}
                 placeholder="搜索代码 / 名称 / 拼音添加"
                 testId="hero-stock-search"
               />
@@ -185,23 +190,18 @@ export default function WatchlistPage() {
           onReorder={() => {
             /* TODO: drag-reorder hook */
           }}
+          counts={Object.fromEntries(
+            Object.entries(tabStats).map(([k, v]) => [k, v.count]),
+          )}
+          pcts={Object.fromEntries(
+            Object.entries(tabStats).map(([k, v]) => [
+              k,
+              { sampled: v.sampled, pct: v.pct },
+            ]),
+          )}
         />
 
         <div className={styles.toolbar}>
-          <select
-            value={`${sortKey}:${sortDir}`}
-            onChange={(e) => {
-              const [k, d] = e.target.value.split(':') as [string, 'asc' | 'desc'];
-              setSortKey(k);
-              setSortDir(d);
-            }}
-          >
-            <option value="rt_pct:desc">涨跌幅 ↓</option>
-            <option value="rt_pct:asc">涨跌幅 ↑</option>
-            <option value="added_at:desc">加入时间 ↓</option>
-            <option value="added_at:asc">加入时间 ↑</option>
-          </select>
-
           <div className={styles.viewToggle}>
             {(['table', 'card', 'groupCards', 'groupStats'] as ViewMode[]).map((m) => (
               <button
@@ -241,14 +241,18 @@ export default function WatchlistPage() {
         )}
 
         {viewMode === 'table' && !isLoading && total > 0 && (
-          <TableView
+          <WatchlistTable
             rows={visibleRows}
+            metrics={metrics}
             onPreview={(r) => setPreviewCode(r.code)}
-            onStar={(r) =>
-              patchItem.mutate({ id: r.id, body: { starred: !r.starred } })
-            }
             onRemove={(r) => removeItem.mutate(r.id)}
             onMoveTop={(r) => moveToTop.mutate(r.symbol)}
+            onToggleGroup={() => setGroupMgrOpen(true)}
+            isInSelectedGroup={(r) =>
+              selectedGroup !== 'all' &&
+              selectedGroup !== 'ungrouped' &&
+              r.group_ids.includes(selectedGroup)
+            }
           />
         )}
 
@@ -313,106 +317,6 @@ export default function WatchlistPage() {
 // ────────────────────────────────────────────────────────────────────
 // Sub-views
 // ────────────────────────────────────────────────────────────────────
-
-function TableView({
-  rows,
-  onPreview,
-  onStar,
-  onRemove,
-  onMoveTop,
-}: {
-  rows: EnrichedRow[];
-  onPreview: (r: EnrichedRow) => void;
-  onStar: (r: EnrichedRow) => void;
-  onRemove: (r: EnrichedRow) => void;
-  onMoveTop: (r: EnrichedRow) => void;
-}) {
-  return (
-    <div className={styles.table} data-testid="watchlist-table">
-      <div className={styles.tableHead}>
-        <div className={styles.colCode}>代码</div>
-        <div className={styles.colName}>名称</div>
-        <div className={`${styles.colPrice} ${styles.alignRight}`}>最新价</div>
-        <div className={`${styles.colPct} ${styles.alignRight}`}>涨跌幅</div>
-        <div className={`${styles.colTurn} ${styles.alignRight}`}>换手率</div>
-        <div className={styles.colNote}>备注</div>
-        <div className={styles.colActions}>操作</div>
-      </div>
-      {rows.map((row) => (
-        <TableRow
-          key={row.id}
-          row={row}
-          onPreview={() => onPreview(row)}
-          onStar={() => onStar(row)}
-          onRemove={() => onRemove(row)}
-          onMoveTop={() => onMoveTop(row)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function TableRow({
-  row,
-  onPreview,
-  onStar,
-  onRemove,
-  onMoveTop,
-}: {
-  row: EnrichedRow;
-  onPreview: () => void;
-  onStar: () => void;
-  onRemove: () => void;
-  onMoveTop: () => void;
-}) {
-  const price = row.rt_price ?? row.close ?? null;
-  const pct = row.rt_pct ?? row.change_pct ?? null;
-  const turnover = row.turnover_pct ?? null;
-  const isUp = (pct ?? 0) >= 0;
-
-  return (
-    <div className={styles.tableRow} data-testid={`row-${row.code}`}>
-      <div className={`${styles.colCode} ${styles.mono}`}>{row.code}</div>
-      <div className={styles.colName}>
-        <Link to={`/stocks/${row.code}`} className={styles.nameLink} onClick={onPreview}>
-          {row.name}
-        </Link>
-      </div>
-      <div className={`${styles.colPrice} ${styles.alignRight}`}>
-        {price == null ? '—' : price.toFixed(2)}
-      </div>
-      <div className={`${styles.colPct} ${styles.alignRight}`}>
-        <span
-          className={`${styles.changeBadge} ${
-            isUp ? styles.badgeUp : pct != null ? styles.badgeDown : ''
-          }`}
-        >
-          {pct == null ? '—' : `${(pct * 100).toFixed(2)}%`}
-        </span>
-      </div>
-      <div className={`${styles.colTurn} ${styles.alignRight} ${styles.muted}`}>
-        {turnover == null ? '—' : `${turnover.toFixed(2)}%`}
-      </div>
-      <div className={`${styles.colNote} ${styles.muted}`}>{row.note || '—'}</div>
-      <div className={styles.colActions}>
-        <button type="button" onClick={onMoveTop} title="移到顶部" aria-label="移到顶部">
-          ↑
-        </button>
-        <button
-          type="button"
-          onClick={onStar}
-          aria-pressed={row.starred}
-          title={row.starred ? '取消星标' : '加星标'}
-        >
-          {row.starred ? '★' : '☆'}
-        </button>
-        <button type="button" onClick={onRemove} aria-label="删除" title="删除">
-          ✕
-        </button>
-      </div>
-    </div>
-  );
-}
 
 function CardGrid({
   rows,

@@ -4,7 +4,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -16,6 +16,7 @@ vi.mock('../api/watchlist', () => ({
   watchlistApi: {
     list: vi.fn(),
     enriched: vi.fn(),
+    metrics: vi.fn(),
     groups: vi.fn(),
     add: vi.fn(),
     batchAdd: vi.fn(),
@@ -59,6 +60,7 @@ const ENRICHED_EMPTY = {
   groups: [],
   as_of: '2026-10-02',
   elapsed_ms: 0,
+  tab_stats: {},
 };
 
 const ENRICHED_WITH_ROWS = {
@@ -101,6 +103,11 @@ const ENRICHED_WITH_ROWS = {
   ],
   as_of: '2026-10-02',
   elapsed_ms: 5,
+  tab_stats: {
+    all: { count: 1, sampled: 1, pct: 0.012 },
+    ungrouped: { count: 0, sampled: 0, pct: null },
+    g1: { count: 1, sampled: 1, pct: 0.012 },
+  },
 };
 
 function makeWrapper(initialPath = '/watchlist') {
@@ -118,6 +125,7 @@ beforeEach(() => {
   vi.mocked(watchlistApi.list).mockResolvedValue({ items: [], groups: [], total: 0 });
   vi.mocked(watchlistApi.groups).mockResolvedValue([]);
   vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_EMPTY);
+  vi.mocked(watchlistApi.metrics).mockResolvedValue({});
 });
 
 afterEach(() => {
@@ -144,9 +152,9 @@ describe('WatchlistPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('row-600519')).toBeInTheDocument();
     });
-    // 表头
-    expect(screen.getByText('代码')).toBeInTheDocument();
-    expect(screen.getByText('名称')).toBeInTheDocument();
+    // 表头 — 代码/名称 是一个合并列
+    expect(screen.getByText('代码/名称')).toBeInTheDocument();
+    expect(screen.getByText('现价')).toBeInTheDocument();
     expect(screen.getByText('涨跌幅')).toBeInTheDocument();
   });
 
@@ -235,5 +243,177 @@ describe('WatchlistPage', () => {
     expect(screen.getByTestId('stock-search-add-600519')).toBeInTheDocument();
     // The ✓ must not have an interactive role (it is informational, not a button)
     expect(screen.getByTestId('stock-search-added-000636').tagName.toLowerCase()).toBe('span');
+  });
+
+  it('search dropdown renders code with exchange suffix and a board tag', async () => {
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    const input = screen.getByPlaceholderText(/搜索代码/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'fhgk' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stock-search-row-000636')).toBeInTheDocument();
+    });
+
+    // Code shows the exchange suffix on the right
+    expect(screen.getByTestId('stock-search-row-000636')).toHaveTextContent(
+      '000636.SZ',
+    );
+    expect(screen.getByTestId('stock-search-row-600519')).toHaveTextContent(
+      '600519.SH',
+    );
+  });
+
+  it('search dropdown group button adds the hit into the picked group', async () => {
+    vi.mocked(watchlistApi.groups).mockResolvedValue([
+      {
+        id: 'g1',
+        user_id: 'u1',
+        name: '长线',
+        color: '#1e5eff',
+        sort: 1,
+        count: 0,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    vi.mocked(watchlistApi.add).mockResolvedValue({} as any);
+
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    const input = screen.getByPlaceholderText(/搜索代码/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'fhgk' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stock-search-group-600519')).toBeInTheDocument();
+    });
+
+    // Opening the group menu lists the user's groups
+    fireEvent.click(screen.getByTestId('stock-search-group-600519'));
+    await waitFor(() => {
+      expect(screen.getByTestId('stock-search-group-menu-600519')).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(screen.getByTestId('stock-search-group-menu-600519')).getByText(
+        '长线',
+      ),
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(watchlistApi.add)).toHaveBeenCalledWith({
+        code: '600519',
+        group_ids: ['g1'],
+      });
+    });
+  });
+
+  // ─── table columns ───────────────────────────────────────────────
+
+  it('table shows the nine columns from the reference layout', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('watchlist-table')).toBeInTheDocument();
+    });
+
+    for (const label of [
+      '代码/名称',
+      '现价',
+      '涨跌幅',
+      '换手率',
+      '量比',
+      'RSI14',
+      '60D 动量',
+      '连板',
+      '信号',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it('table row renders the code with its exchange suffix and the board tag', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('row-600519')).toBeInTheDocument();
+    });
+
+    // 600519 → SH main board → no board tag.
+    expect(screen.getByTestId('symbol-600519')).toHaveTextContent('600519.SH');
+    expect(screen.getByTestId('symbol-600519')).toHaveTextContent('贵州茅台');
+  });
+
+  it('table renders the daily metrics returned by the backend', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    vi.mocked(watchlistApi.metrics).mockResolvedValue({
+      '600519': {
+        rsi_14: 25.5,
+        momentum_60d: -3.25,
+        volume_ratio: 1.37,
+        signals: ['60日新低'],
+      },
+    });
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByText('25.5')).toBeInTheDocument();
+    });
+
+    const row = screen.getByTestId('row-600519');
+    expect(row).toHaveTextContent('1.37'); // 量比
+    expect(row).toHaveTextContent('25.5'); // RSI14
+    expect(row).toHaveTextContent('-3.25%'); // 60D 动量
+    expect(row).toHaveTextContent('60日新低'); // 信号
+  });
+
+  it('table renders the change pct as a percentage and the turnover as-is', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('row-600519')).toBeInTheDocument();
+    });
+
+    // `rt_pct` is a decimal fraction (0.012 = +1.2%) and is scaled up for
+    // display; `turnover_pct` is already a percentage number (0.45%).
+    const row = screen.getByTestId('row-600519');
+    expect(row).toHaveTextContent('1.20%');
+    expect(row).toHaveTextContent('0.45%');
+    // The 100×-inflated form must not appear.
+    expect(row).not.toHaveTextContent('120.00%');
+  });
+
+  it('table renders a dash for missing metrics', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    vi.mocked(watchlistApi.metrics).mockResolvedValue({});
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('row-600519')).toBeInTheDocument();
+    });
+
+    // No metrics → the RSI / 量比 / 信号 cells show the em-dash.
+    const row = screen.getByTestId('row-600519');
+    expect(row.querySelectorAll('span').length).toBeGreaterThan(0);
+    expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('clicking a column header sorts the rows by that column', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('watchlist-table')).toBeInTheDocument();
+    });
+
+    const header = screen.getByTestId('sort-symbol');
+    expect(header).toHaveAttribute('aria-sort', 'none');
+    fireEvent.click(header);
+    expect(header).toHaveAttribute('aria-sort', 'descending');
+    fireEvent.click(header);
+    expect(header).toHaveAttribute('aria-sort', 'ascending');
   });
 });

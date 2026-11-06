@@ -42,3 +42,26 @@ export function useEnriched(group: string, extColumns: string[] = []) {
     staleTime: 60_000,
   });
 }
+
+/**
+ * Daily-bar metrics for the given codes (RSI14 / 60D momentum / volume
+ * ratio / signals).
+ *
+ * Served by a dedicated endpoint because the metrics need daily
+ * K-lines, not the in-memory quote cache — keeping them out of
+ * `useEnriched` keeps that hot path a single in-memory join.
+ *
+ * The codes are sorted in the cache key so the same set in a different
+ * order hits the same entry.
+ */
+export function useWatchlistMetrics(codes: string[]) {
+  const sorted = [...codes].sort();
+  return useQuery({
+    queryKey: QK.watchlistMetrics(sorted),
+    queryFn: () => watchlistApi.metrics(sorted),
+    enabled: sorted.length > 0,
+    // The backend caches per symbol for 30 minutes — no need to
+    // refetch more often than that.
+    staleTime: 5 * 60_000,
+  });
+}

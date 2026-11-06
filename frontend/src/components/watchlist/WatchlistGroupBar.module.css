@@ -1,0 +1,89 @@
+/**
+ * Group tab bar — 全部 / 未分组 / custom groups.
+ *
+ * Each tab carries its member count and, when the group has members,
+ * the equal-weight average change of those members.
+ */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) 0;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--body-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  color: var(--body-text);
+  background: var(--color-n-100);
+}
+
+.tab[aria-selected='true'] {
+  color: var(--body-text);
+  border-color: var(--border-color);
+  background: var(--surface-bg);
+}
+
+/* The group-management action sits at the end of the bar. */
+.manage {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.manage:hover {
+  color: var(--body-text);
+  background: var(--color-n-100);
+}
+
+.dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.count {
+  color: var(--body-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pct {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--body-text-muted);
+}
+
+/* A-share convention: red = up, green = down. */
+.pct.is-up {
+  color: var(--color-up);
+}
+
+.pct.is-down {
+  color: var(--color-down);
+}

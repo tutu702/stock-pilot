@@ -43,6 +43,15 @@
   --color-info: #1e5eff;
   --color-info-bg: #e6f0ff;
 
+  /* ── Board tags (板块徽章) ──────────────────────────────────────── */
+  /* 创 (创业板) / 科 (科创板) / 北 (北交所) */
+  --color-board-chinext: #f97316;
+  --color-board-chinext-bg: rgba(249, 115, 22, 0.12);
+  --color-board-star: #22d3ee;
+  --color-board-star-bg: rgba(34, 211, 238, 0.12);
+  --color-board-bj: #a855f7;
+  --color-board-bj-bg: rgba(168, 85, 247, 0.12);
+
   /* ── Color · neutral ─────────────────────────────────────────────── */
   --color-n-0: #ffffff;
   --color-n-50: #f8fafc;       /* body bg */

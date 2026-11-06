@@ -70,6 +70,11 @@ export interface EnrichedRow {
   note: string | null;
   starred: boolean;
   added_at: string;
+  /**
+   * Units: `rt_pct` / `change_pct` / `pct_since_added` are decimal fractions
+   * (0.0424 = +4.24%) and must be multiplied by 100 for display, while
+   * `turnover_pct` is a percentage number (5.74 = 5.74%).
+   */
   rt_price: number | null;
   rt_pct: number | null;
   close: number | null;
@@ -85,11 +90,38 @@ export interface EnrichedRow {
   [key: `ext__${string}`]: number | string | null;
 }
 
+/**
+ * Per-symbol daily-bar metrics, keyed by code.
+ *
+ * Served by `GET /watchlist/metrics?codes=…` — separate from the
+ * enriched endpoint because these need daily K-lines (RSI14, 60-day
+ * momentum, volume ratio) rather than the in-memory quote cache.
+ */
+export interface DailyMetrics {
+  rsi_14: number | null;
+  momentum_60d: number | null;
+  volume_ratio: number | null;
+  signals: string[];
+}
+
+/**
+ * Member count and equal-weight average change of one group tab.
+ * Computed over the unfiltered row set, so every tab carries a figure
+ * regardless of which group is currently selected.
+ */
+export interface TabStat {
+  count: number;
+  sampled: number;
+  pct: number | null;
+}
+
 export interface EnrichedResponse {
   rows: EnrichedRow[];
   groups: WatchlistGroup[];
   as_of: string;
   elapsed_ms: number;
+  /** Keyed by 'all' | 'ungrouped' | group id. */
+  tab_stats: Record<string, TabStat>;
 }
 
 export interface ImportCandidate {
@@ -157,6 +189,16 @@ export const watchlistApi = {
     return api.get<EnrichedResponse>(
       `/watchlist/enriched${qs ? `?${qs}` : ''}`,
     );
+  },
+
+  /**
+   * Daily-bar metrics (RSI14 / 60D momentum / volume ratio / signals)
+   * for the given codes. Codes with no usable price history are absent
+   * from the returned map.
+   */
+  metrics: (codes: string[]) => {
+    const search = new URLSearchParams({ codes: codes.join(',') });
+    return api.get<Record<string, DailyMetrics>>(`/watchlist/metrics?${search.toString()}`);
   },
 
   groups: () => api.get<WatchlistGroup[]>('/watchlist/groups'),

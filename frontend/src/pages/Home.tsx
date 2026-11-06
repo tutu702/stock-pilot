@@ -40,7 +40,7 @@ import HeaderBar from '../components/HeaderBar';
 import { ApiError } from '../api/error';
 import {
   Conversation,
-  ConversationDetail,
+  ConversationMessages,
   Message,
   Scene,
   SCENE_LABELS,
@@ -55,6 +55,8 @@ import styles from './Home.module.css';
 const SCENES: Scene[] = ['market', 'stock', 'industry', 'strategy', 'free'];
 const MAX_ATTACHMENTS = 5;
 const DISCLAIMER = '本回答由 AI 生成，仅供参考，不构成投资建议。';
+/** Id of the optimistic copy of the prompt that is currently in flight. */
+const PENDING_USER_ID = '__pending_user__';
 
 const SUGGESTED_FOLLOWUPS = [
   '近 5 日资金流向？',
@@ -71,6 +73,10 @@ export default function AIConversationPage() {
   const [attachments, setAttachments] = useState<StreamAttachment[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [stoppedHere, setStoppedHere] = useState(false);
+  /** The prompt of the turn currently in flight. The backend persists
+   *  it when the stream starts, but the transcript only refetches once
+   *  the stream ends — until then the sent prompt is shown from here. */
+  const [pendingUser, setPendingUser] = useState<string | null>(null);
 
   const stream = useAIStream();
 
@@ -82,7 +88,7 @@ export default function AIConversationPage() {
 
   const detail = useQuery({
     queryKey: ['ai', 'conversation', activeId],
-    queryFn: () => conversationApi.detail(activeId!),
+    queryFn: () => conversationApi.messages(activeId!),
     enabled: Boolean(activeId),
     retry: false,
   });
@@ -122,6 +128,7 @@ export default function AIConversationPage() {
       setActiveId(null);
       stream.reset();
       setStoppedHere(false);
+      setPendingUser(null);
       return;
     }
     // Re-clicking the active scene — keep the current conversation.
@@ -135,6 +142,7 @@ export default function AIConversationPage() {
     setActiveId(id);
     stream.reset();
     setStoppedHere(false);
+    setPendingUser(null);
   };
 
   const onDeleteSession = (id: string, e: React.MouseEvent) => {
@@ -161,6 +169,10 @@ export default function AIConversationPage() {
     const trimmed = draft.trim();
     if (!trimmed || !activeId || stream.isStreaming) return;
     setStoppedHere(false);
+    // Show the prompt right away — the backend persists it when the
+    // stream starts, but the transcript refetches only after the stream
+    // ends, so without this the input looks like it swallowed the text.
+    setPendingUser(trimmed);
     await stream.start({
       conversationId: activeId,
       content: trimmed,
@@ -189,7 +201,53 @@ export default function AIConversationPage() {
     if (stream.state.status === 'idle') setStoppedHere(false);
   }, [stream.state.status]);
 
-  const messages = detail.data?.messages ?? [];
+  // The backend writes the user row and the assistant row while the
+  // stream runs. Refetch the transcript once the stream reaches a
+  // terminal state, otherwise the finished reply never lands in the
+  // list.
+  useEffect(() => {
+    const status = stream.state.status;
+    if (status !== 'done' && status !== 'error' && status !== 'stopped') return;
+    if (!activeId) return;
+    void queryClient.invalidateQueries({ queryKey: ['ai', 'conversation', activeId] });
+  }, [stream.state.status, activeId, queryClient]);
+
+  // The backend pages backwards with a `before_ts` cursor and returns
+  // the rows newest-first — reverse them so the transcript reads
+  // top-down.
+  const serverMessages = useMemo(
+    () => (detail.data?.items ?? []).slice().reverse(),
+    [detail.data],
+  );
+
+  /** True once the backend's copy of the streamed reply has arrived. */
+  const serverHasAssistant = useMemo(() => {
+    const id = stream.state.assistantMessageId;
+    if (!id) return false;
+    return serverMessages.some((m) => m.id === id);
+  }, [serverMessages, stream.state.assistantMessageId]);
+
+  const messages = useMemo(() => {
+    if (!pendingUser) return serverMessages;
+    // The turn is already on the server (its assistant row exists) —
+    // the optimistic copy would be a duplicate.
+    if (serverHasAssistant) return serverMessages;
+    // Same check for the user row, in case the transcript was refetched
+    // while the stream was still running.
+    const lastAssistant = serverMessages.map((m) => m.role).lastIndexOf('assistant');
+    const alreadyStored = serverMessages
+      .slice(lastAssistant + 1)
+      .some((m) => m.role === 'user' && m.content === pendingUser);
+    if (alreadyStored) return serverMessages;
+    const optimistic: Message = {
+      id: PENDING_USER_ID,
+      role: 'user',
+      content: pendingUser,
+      status: 'done',
+      created_at: '',
+    };
+    return [...serverMessages, optimistic];
+  }, [serverMessages, pendingUser, serverHasAssistant]);
 
   return (
     <div className={styles.page} data-testid="ai-page">
@@ -225,6 +283,7 @@ export default function AIConversationPage() {
               streamContent={stream.state.content}
               streamStatus={stream.state.status}
               streamErrorMessage={stream.state.errorMessage}
+              streamPending={!serverHasAssistant}
               stoppedHere={stoppedHere}
               onFollowup={setDraft}
             />
@@ -473,6 +532,7 @@ function MessageStream({
   streamContent,
   streamStatus,
   streamErrorMessage,
+  streamPending,
   stoppedHere,
   onFollowup,
 }: {
@@ -480,6 +540,8 @@ function MessageStream({
   streamContent: string;
   streamStatus: ReturnType<typeof useAIStream>['state']['status'];
   streamErrorMessage?: string;
+  /** True while the backend has not yet returned its copy of the reply. */
+  streamPending: boolean;
   stoppedHere: boolean;
   onFollowup: (q: string) => void;
 }) {
@@ -499,13 +561,23 @@ function MessageStream({
     streamStatus === 'streaming' ||
     streamStatus === 'connecting';
 
+  // The streamed reply stays on screen until the backend's copy of the
+  // same message arrives — otherwise the bubble blinks out the moment
+  // the stream ends and the transcript has not caught up yet.
+  const showStreamBubble =
+    streamStatus !== 'error' &&
+    streamStatus !== 'stopped' &&
+    (streamStatus === 'connecting' ||
+      streamStatus === 'streaming' ||
+      (streamPending && streamContent !== ''));
+
   return (
     <div className={styles.stream} ref={scrollerRef} data-testid="message-stream">
       {messages.map((m) => (
         <Bubble key={m.id} message={m} />
       ))}
 
-      {(streamStatus === 'connecting' || streamStatus === 'streaming') && (
+      {showStreamBubble && (
         <AssistantBubble
           streaming
           content={streamContent || '…'}
@@ -1079,5 +1151,5 @@ function AttachmentPopover({
   );
 }
 
-// Re-export so the unit test can mock the detail shape.
-export type { ConversationDetail };
+// Re-export so a unit test can mock the message-list shape.
+export type { ConversationMessages };

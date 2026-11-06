@@ -1,0 +1,263 @@
+/**
+ * Watchlist table — header row and data rows share one grid so the
+ * columns line up exactly.
+ *
+ * Grid columns:
+ *   代码/名称 | 现价 | 涨跌幅 | 换手率 | 量比 | RSI14 | 60D动量 | 连板 | 信号
+ */
+
+.table {
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.head,
+.row {
+  display: grid;
+  grid-template-columns:
+    minmax(220px, 2.2fr)  /* 代码/名称 */
+    minmax(72px, 0.7fr)   /* 现价 */
+    minmax(82px, 0.8fr)   /* 涨跌幅 */
+    minmax(82px, 0.8fr)   /* 换手率 */
+    minmax(64px, 0.6fr)   /* 量比 */
+    minmax(72px, 0.7fr)   /* RSI14 */
+    minmax(88px, 0.85fr)  /* 60D 动量 */
+    minmax(60px, 0.6fr)   /* 连板 */
+    minmax(96px, 0.95fr); /* 信号 */
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* ── Header ─────────────────────────────────────────────────────── */
+
+.head {
+  background: var(--body-bg);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  color: var(--body-text-muted);
+  font-weight: var(--font-weight-medium);
+}
+
+.headCell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.headCell:hover {
+  color: var(--body-text);
+}
+
+.sortIcon {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.6;
+}
+
+.headCell:hover .sortIcon {
+  opacity: 1;
+}
+
+/* ── Rows ───────────────────────────────────────────────────────── */
+
+.row {
+  font-size: 13px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.row:hover {
+  background: var(--color-primary-50);
+}
+
+.cell {
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alignRight {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.alignRight {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* ── 代码/名称 cell ─────────────────────────────────────────────── */
+
+.symbolCell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.symbolMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--body-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.symbolMain:hover .symbolCode {
+  color: var(--color-primary-600);
+}
+
+.symbolCode {
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+
+.symbolName {
+  font-weight: var(--font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Board tag (创 / 科 / 北) */
+.tag {
+  flex-shrink: 0;
+  padding: 0 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-size: 10px;
+  font-weight: var(--font-weight-bold);
+  line-height: 15px;
+}
+
+.tagChinext {
+  color: var(--color-board-chinext);
+  background: var(--color-board-chinext-bg);
+  border-color: var(--color-board-chinext);
+}
+
+.tagStar {
+  color: var(--color-board-star);
+  background: var(--color-board-star-bg);
+  border-color: var(--color-board-star);
+}
+
+.tagBj {
+  color: var(--color-board-bj);
+  background: var(--color-board-bj-bg);
+  border-color: var(--color-board-bj);
+}
+
+/* ── Row actions (inside the 代码/名称 cell) ────────────────────── */
+
+.rowActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.rowAction {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--body-text-muted);
+  cursor: pointer;
+}
+
+.rowAction:hover {
+  background: var(--color-n-100);
+  color: var(--color-primary-600);
+}
+
+/* ── Value colors ───────────────────────────────────────────────── */
+
+.up {
+  color: var(--color-up);
+  font-weight: var(--font-weight-semibold);
+}
+
+.down {
+  color: var(--color-down);
+  font-weight: var(--font-weight-semibold);
+}
+
+.mutedValue {
+  color: var(--body-text-muted);
+}
+
+/* RSI: overbought / oversold */
+.overbought {
+  color: var(--color-up);
+}
+
+.oversold {
+  color: var(--color-down);
+}
+
+/* 连板 badge */
+.limitUp {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-up-bg);
+  color: var(--color-up);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 信号 pill */
+.signal {
+  display: inline-block;
+  margin-right: var(--space-1);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+/* 60日新高 — 涨 */
+.signalUp {
+  background: var(--color-up-bg);
+  color: var(--color-up);
+}
+
+/* 60日新低 — 跌 */
+.signalDown {
+  background: var(--color-down-bg);
+  color: var(--color-down);
+}

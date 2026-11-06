@@ -22,6 +22,13 @@ export const QK = {
     ['watchlist', 'enriched', group, extHash] as const,
   watchlistKlineBatch: (symbols: string[], days: number) =>
     ['watchlist', 'kline-batch', symbols.slice().sort().join(','), days] as const,
+  /**
+   * Daily-bar metrics (RSI14 / 60D momentum / volume ratio / signals).
+   * Codes are sorted so the same set in a different order hits the
+   * same cache entry.
+   */
+  watchlistMetrics: (codes: string[]) =>
+    ['watchlist', 'metrics', codes.slice().sort().join(',')] as const,
   minuteBatch: (symbols: string[]) =>
     ['watchlist', 'minute-batch', symbols.slice().sort().join(',')] as const,
   watchlistColumns: () => ['watchlist', 'columns'] as const,

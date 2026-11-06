@@ -52,9 +52,13 @@ export interface Message {
   created_at: string;
 }
 
-export interface ConversationDetail {
-  conversation: Conversation;
-  messages: Message[];
+/** The message list of one conversation.
+ *
+ * The backend pages backwards with a `before_ts` cursor and returns the
+ * rows newest-first — a caller that renders them in reading order has
+ * to reverse the list. */
+export interface ConversationMessages {
+  items: Message[];
 }
 
 export interface StreamAttachment {
@@ -73,8 +77,8 @@ export const conversationApi = {
   }) => api.post<Conversation>('/ai/conversations', body),
 
   /** `before_ts` paginates older messages (cursor, not offset). */
-  detail: (id: string, before_ts?: string) =>
-    api.get<ConversationDetail>(
+  messages: (id: string, before_ts?: string) =>
+    api.get<ConversationMessages>(
       `/ai/conversations/${encodeURIComponent(id)}/messages`,
       { query: before_ts ? { before_ts } : undefined },
     ),

@@ -35,6 +35,7 @@ import {
   stocksApi,
 } from '../api/stocks';
 import { watchlistApi } from '../api/watchlist';
+import { useWatchlist } from '../lib/useSharedQueries';
 import styles from './Stock.module.css';
 
 type Tab = 'intraday' | 'kline' | 'fundamentals' | 'news' | 'chips';
@@ -79,18 +80,18 @@ export function StockDetailContent({
   // Watchlist toggle — based on `detail.is_watchlisted`. We don't try to
   // synthesise a separate mutation; we add or remove a single row keyed
   // on the stock code and let the server reconcile.
-  const watchlist = useQuery({
-    queryKey: ['watchlist'],
-    queryFn: watchlistApi.list,
-  });
+  //
+  // `useWatchlist` returns the items array directly (not the list
+  // response), so the star state reads `watchlist.data` as an array.
+  const watchlist = useWatchlist();
   const watched = useMemo(
-    () => (watchlist.data?.items ?? []).some((it) => it.code === code),
+    () => (watchlist.data ?? []).some((it) => it.code === code),
     [watchlist.data, code],
   );
   const star = useMutation({
     mutationFn: async () => {
       if (watched) {
-        const existing = (watchlist.data?.items ?? []).find((it) => it.code === code);
+        const existing = (watchlist.data ?? []).find((it) => it.code === code);
         if (existing) await watchlistApi.remove(existing.id);
       } else {
         await watchlistApi.add({ code });

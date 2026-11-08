@@ -22,6 +22,7 @@ import {
   type PatchGroupRequest,
   type PatchWatchlistRequest,
 } from '../api/watchlist';
+import { toast } from '../components/Toast';
 import { QK } from './queryKeys';
 
 /** Write the backend response back into list + groups caches; invalidate enriched. */
@@ -114,7 +115,11 @@ export function usePatchGroup() {
     onSuccess: (group) => {
       qc.setQueryData(QK.watchlistGroups(), (old: any) => {
         if (!Array.isArray(old)) return old;
-        return old.map((g: any) => (g.id === group.id ? group : g));
+        return old.map((g: any) =>
+          // The PATCH response carries `count: 0` (the backend does not
+          // re-aggregate on update) — keep the cached member count.
+          g.id === group.id ? { ...group, count: g.count } : g,
+        );
       });
     },
   });
@@ -171,6 +176,16 @@ export function useAdd() {
         return [item, ...filtered];
       });
       qc.invalidateQueries({ queryKey: ['watchlist', 'enriched'], exact: false });
+    },
+    onError: (err: unknown) => {
+      // The backend rejects a duplicate add with 409 — surface it as a
+      // toast rather than an unhandled rejection.
+      const e = err as { code?: string; message?: string };
+      if (e?.code === 'conflict.already_in_watchlist') {
+        toast.info(e.message ?? '该股票已在自选中', '无需重复添加');
+        return;
+      }
+      toast.error(e?.message ?? '添加失败');
     },
   });
 }

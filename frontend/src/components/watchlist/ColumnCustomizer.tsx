@@ -1,35 +1,37 @@
 /**
- * Column-customization side drawer (from right, 500px wide):
- *   - Lists all builtin + ext columns with ↑↓ reorder controls.
- *   - Each row: visibility checkbox / pinned left|right|none / builtin vs ext tag.
- *   - Ext column magnifier → DimensionMembersDialog (callback).
- *   - Bottom "Save" → saveColumnConfig (localStorage + backend user_preference).
- *   - Top "Restore defaults".
+ * Column-customization drawer (from the right, 360px wide).
+ *
+ * Layout mirrors the reference design:
+ *   - Header: 「自定义列」 + close
+ *   - Search box: filters columns by name
+ *   - 「已启用 N 列 · 拖拽排序」: the visible columns, drag to reorder
+ *   - 「+ 内置列」: builtin columns, grouped and collapsible
+ *   - 「扩展股票列」: ext-data columns, grouped and collapsible
+ *
+ * Changes apply immediately — the table re-renders as the user
+ * toggles and reorders. The config is persisted by the container.
  */
 
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import { api } from '../../api/client';
-import { QK } from '../../lib/queryKeys';
-import { useQueryClient } from '@tanstack/react-query';
+import {
+  BUILTIN_COLUMN_DEFS,
+  COLUMN_GROUPS,
+  EXT_GROUPS,
+  extColumnDef,
+  extColumnId,
+  reorderVisibleColumns,
+  type ColumnConfig,
+} from '../../lib/watchlist-column-defs';
 
-export interface ColumnConfig {
-  id: string;
-  source: { type: 'builtin' | 'ext'; field?: string; configId?: string; fieldName?: string };
-  visible: boolean;
-  pinned?: 'left' | 'right' | null;
-  candleConfig?: { days: number };
-  intradayConfig?: { mode: 'ticks' };
-}
+import styles from './ColumnCustomizer.module.css';
 
 export interface ColumnCustomizerProps {
   open: boolean;
   columns: ColumnConfig[];
   onClose: () => void;
+  /** Called on every change — the container applies it to the table. */
   onChange: (next: ColumnConfig[]) => void;
-  onReset: () => void;
-  /** Callback for clicking the magnifier on an ext field. */
-  onDimensionClick?: (configId: string, fieldName: string, value: string | number) => void;
 }
 
 export function ColumnCustomizer({
@@ -37,143 +39,338 @@ export function ColumnCustomizer({
   columns,
   onClose,
   onChange,
-  onReset,
 }: ColumnCustomizerProps) {
-  const [local, setLocal] = useState<ColumnConfig[]>(columns);
-  const [saving, setSaving] = useState(false);
-  const qc = useQueryClient();
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  /** Id of the row currently being dragged (within the visible list). */
+  const [dragId, setDragId] = useState<string | null>(null);
+  /** Id of the row the pointer is hovering over. */
+  const [dropId, setDropId] = useState<string | null>(null);
 
-  // Sync local state when external columns change (e.g. user clicked "Restore defaults").
-  useEffect(() => {
-    setLocal(columns);
-  }, [columns]);
+  const visible = useMemo(() => columns.filter((c) => c.visible), [columns]);
+
+  const q = query.trim().toLowerCase();
+
+  /** Visible columns matching the search, in config order. */
+  const visibleFiltered = useMemo(() => {
+    if (!q) return visible;
+    return visible.filter((c) => labelOf(c.id).toLowerCase().includes(q));
+  }, [visible, q]);
+
+  const builtinGroups = useMemo(
+    () =>
+      COLUMN_GROUPS.map((g) => {
+        const cols = BUILTIN_COLUMN_DEFS.filter((d) => d.group === g.id);
+        const matched = q
+          ? cols.filter((d) => d.label.toLowerCase().includes(q))
+          : cols;
+        return { ...g, cols: matched };
+      }).filter((g) => g.cols.length > 0),
+    [q],
+  );
+
+  const extGroups = useMemo(
+    () =>
+      EXT_GROUPS.map((g) => {
+        const matched = q
+          ? g.fields.filter((f) => f.label.toLowerCase().includes(q))
+          : g.fields;
+        return { ...g, fields: matched };
+      }).filter((g) => g.fields.length > 0),
+    [q],
+  );
 
   if (!open) return null;
 
-  function toggleVisible(id: string) {
-    setLocal((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, visible: !c.visible } : c)),
-    );
+  function labelOf(id: string): string {
+    if (id.startsWith('ext:')) {
+      const [, configId, fieldName] = id.split(':');
+      const group = EXT_GROUPS.find((g) => g.id === configId);
+      return (
+        group?.fields.find((f) => f.name === fieldName)?.label ?? fieldName ?? id
+      );
+    }
+    return BUILTIN_COLUMN_DEFS.find((d) => d.id === id)?.label ?? id;
   }
 
-  function cyclePinned(id: string) {
-    setLocal((prev) =>
-      prev.map((c) => {
-        if (c.id !== id) return c;
-        const order: Array<'left' | 'right' | null> = ['left', 'right', null];
-        const idx = order.indexOf(c.pinned ?? null);
-        return { ...c, pinned: order[(idx + 1) % order.length] };
-      }),
-    );
+  function isVisible(id: string): boolean {
+    return columns.some((c) => c.id === id && c.visible);
   }
 
-  function move(id: string, dir: -1 | 1) {
-    setLocal((prev) => {
-      const idx = prev.findIndex((c) => c.id === id);
-      if (idx < 0) return prev;
-      const target = idx + dir;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[idx], next[target]] = [next[target], next[idx]];
+  /** Toggle a column on/off; newly enabled columns go to the end. */
+  function toggle(id: string) {
+    const next = columns.map((c) =>
+      c.id === id ? { ...c, visible: !c.visible } : c,
+    );
+    onChange(next);
+  }
+
+  /** Enable an ext column that is not part of the config yet. */
+  function enableExt(configId: string, fieldName: string) {
+    const id = extColumnId(configId, fieldName);
+    if (columns.some((c) => c.id === id)) {
+      toggle(id);
+      return;
+    }
+    const def = extColumnDef(
+      EXT_GROUPS.find((g) => g.id === configId)!,
+      fieldName,
+    );
+    if (!def) return;
+    onChange([
+      ...columns,
+      { id, source: { type: 'ext', configId, fieldName }, visible: true },
+    ]);
+  }
+
+  function toggleGroup(gid: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(gid)) next.delete(gid);
+      else next.add(gid);
       return next;
     });
   }
 
-  async function save() {
-    setSaving(true);
-    try {
-      // localStorage immediately, then backend fire-and-forget.
-      try {
-        localStorage.setItem('watchlistColumns', JSON.stringify(local));
-      } catch {
-        /* ignore */
-      }
-      // Sync cache (QK.watchlistColumns)
-      qc.setQueryData(QK.watchlistColumns(), local);
-      onChange(local);
-      try {
-        await api.put('/settings/preferences/watchlist-columns', { columns: local });
-      } catch (e) {
-        // A backend failure does not affect the local copy — user_preference persistence can be retried.
-        console.warn('[column-customizer] save to server failed:', e);
-      }
-      onClose();
-    } finally {
-      setSaving(false);
-    }
+  function handleDrop(targetId: string) {
+    if (!dragId || dragId === targetId) return;
+    const from = visible.findIndex((c) => c.id === dragId);
+    const to = visible.findIndex((c) => c.id === targetId);
+    if (from < 0 || to < 0) return;
+    // Reorder within the visible list; the hidden columns keep their
+    // relative order at the tail.
+    const next = [...visible];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    onChange(reorderVisibleColumns(columns, next.map((c) => c.id)));
+  }
+
+  /** Number of visible columns in a group (for the `n/total` badge). */
+  function groupCount(cols: { id: string }[]): string {
+    const on = cols.filter((c) => isVisible(c.id)).length;
+    return `${on}/${cols.length}`;
   }
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
+    <div className={styles.backdrop} onClick={onClose}>
       <aside
-        className="drawer column-customizer"
-        aria-label="列设置"
+        className={styles.panel}
+        aria-label="自定义列"
         onClick={(e) => e.stopPropagation()}
         data-testid="column-customizer"
       >
-        <header className="drawer-header">
-          <h3>列设置</h3>
-          <button type="button" onClick={onClose} aria-label="关闭">✕</button>
-        </header>
-
-        <div className="drawer-actions">
-          <button type="button" onClick={onReset}>恢复默认</button>
-        </div>
-
-        <ul className="column-list">
-          {local.map((c, i) => (
-            <li key={c.id} className="column-item">
-              <input
-                type="checkbox"
-                checked={c.visible}
-                onChange={() => toggleVisible(c.id)}
-                aria-label={`显示 ${c.id}`}
-              />
-              <button
-                type="button"
-                className="column-pin"
-                onClick={() => cyclePinned(c.id)}
-                title={`pinned: ${c.pinned ?? 'none'} (点击切换)`}
-              >
-                {c.pinned === 'left' && '◀'}
-                {c.pinned === 'right' && '▶'}
-                {!c.pinned && '·'}
-              </button>
-              <span className="column-id">{c.id}</span>
-              <span className="muted column-source">({c.source.type})</span>
-              <button
-                type="button"
-                className="column-up"
-                onClick={() => move(c.id, -1)}
-                disabled={i === 0}
-                aria-label="上移"
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                className="column-down"
-                onClick={() => move(c.id, 1)}
-                disabled={i === local.length - 1}
-                aria-label="下移"
-              >
-                ↓
-              </button>
-            </li>
-          ))}
-        </ul>
-
-        <footer className="drawer-footer">
-          <button type="button" onClick={onClose}>取消</button>
+        <header className={styles.header}>
+          <h3>自定义列</h3>
           <button
             type="button"
-            onClick={save}
-            disabled={saving}
-            data-testid="column-customizer-save"
+            className={styles.close}
+            onClick={onClose}
+            aria-label="关闭"
           >
-            {saving ? '保存中…' : '保存'}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12" />
+              <path d="M18 6L6 18" />
+            </svg>
           </button>
-        </footer>
+        </header>
+
+        <div className={styles.searchWrap}>
+          <svg className={styles.searchIcon} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            type="search"
+            className={styles.search}
+            placeholder="搜索列名..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="搜索列名"
+          />
+        </div>
+
+        <div className={styles.body}>
+          {/* ── 已启用 ───────────────────────────────────────────── */}
+          <section className={styles.section}>
+            <div className={styles.sectionTitle}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
+                <circle cx="12" cy="12" r="2.6" />
+              </svg>
+              <span>
+                已启用 {visible.length} 列 · 拖拽排序
+              </span>
+            </div>
+
+            {visibleFiltered.length === 0 ? (
+              <p className={styles.emptyHint}>没有匹配的列</p>
+            ) : (
+              <ul className={styles.enabledList}>
+                {visibleFiltered.map((c) => (
+                  <li
+                    key={c.id}
+                    className={`${styles.enabledItem} ${
+                      dropId === c.id ? styles.dropTarget : ''
+                    }`}
+                    draggable
+                    onDragStart={() => setDragId(c.id)}
+                    onDragEnd={() => {
+                      setDragId(null);
+                      setDropId(null);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDropId(c.id);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDrop(c.id);
+                      setDragId(null);
+                      setDropId(null);
+                    }}
+                    data-testid={`enabled-col-${c.id}`}
+                  >
+                    <svg className={styles.grip} width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <circle cx="9" cy="6" r="1.6" />
+                      <circle cx="15" cy="6" r="1.6" />
+                      <circle cx="9" cy="12" r="1.6" />
+                      <circle cx="15" cy="12" r="1.6" />
+                      <circle cx="9" cy="18" r="1.6" />
+                      <circle cx="15" cy="18" r="1.6" />
+                    </svg>
+                    <span className={styles.enabledLabel}>{labelOf(c.id)}</span>
+                    <button
+                      type="button"
+                      className={styles.removeBtn}
+                      onClick={() => toggle(c.id)}
+                      aria-label={`移除 ${labelOf(c.id)}`}
+                      title="移出列表"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <path d="M6 6l12 12" />
+                        <path d="M18 6L6 18" />
+                      </svg>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <hr className={styles.divider} />
+
+          {/* ── 内置列 ───────────────────────────────────────────── */}
+          <section className={styles.section}>
+            <div className={styles.sectionTitle}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+              <span>内置列</span>
+            </div>
+
+            {builtinGroups.map((g) => {
+              const isOpen = expanded.has(g.id);
+              return (
+                <div key={g.id}>
+                  <button
+                    type="button"
+                    className={styles.groupRow}
+                    onClick={() => toggleGroup(g.id)}
+                    aria-expanded={isOpen}
+                    data-testid={`group-${g.id}`}
+                  >
+                    <svg className={styles.chevron} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {isOpen ? <path d="m6 9 6 6 6-6" /> : <path d="m9 6 6 6-6 6" />}
+                    </svg>
+                    <span className={styles.groupIcon}>{g.icon}</span>
+                    <span className={styles.groupLabel}>{g.label}</span>
+                    <span className={styles.groupCount}>{groupCount(g.cols)}</span>
+                  </button>
+
+                  {isOpen && (
+                    <ul className={styles.colList}>
+                      {g.cols.map((d) => (
+                        <li key={d.id}>
+                          <label className={styles.colRow}>
+                            <input
+                              type="checkbox"
+                              checked={isVisible(d.id)}
+                              onChange={() => toggle(d.id)}
+                              aria-label={`显示 ${d.label}`}
+                              data-testid={`toggle-${d.id}`}
+                            />
+                            <span className={styles.colLabel}>{d.label}</span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+
+          <hr className={styles.divider} />
+
+          {/* ── 扩展股票列 ───────────────────────────────────────── */}
+          <section className={styles.section}>
+            <div className={styles.sectionTitle}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 9h18M9 9v11" />
+              </svg>
+              <span>扩展股票列</span>
+            </div>
+
+            {extGroups.map((g) => {
+              const isOpen = expanded.has(g.id);
+              const defs = g.fields
+                .map((f) => extColumnDef(g, f.name))
+                .filter((d): d is NonNullable<typeof d> => d !== null);
+              return (
+                <div key={g.id}>
+                  <button
+                    type="button"
+                    className={styles.groupRow}
+                    onClick={() => toggleGroup(g.id)}
+                    aria-expanded={isOpen}
+                    data-testid={`ext-group-${g.id}`}
+                  >
+                    <svg className={styles.chevron} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {isOpen ? <path d="m6 9 6 6 6-6" /> : <path d="m9 6 6 6-6 6" />}
+                    </svg>
+                    <span className={styles.groupIcon}>{g.icon}</span>
+                    <span className={styles.groupLabel}>{g.label}</span>
+                    <span className={styles.groupCount}>{groupCount(defs)}</span>
+                  </button>
+
+                  {isOpen && (
+                    <ul className={styles.colList}>
+                      {g.fields.map((f) => {
+                        const id = extColumnId(g.id, f.name);
+                        return (
+                          <li key={id}>
+                            <label className={styles.colRow}>
+                              <input
+                                type="checkbox"
+                                checked={isVisible(id)}
+                                onChange={() => enableExt(g.id, f.name)}
+                                aria-label={`显示 ${f.label}`}
+                                data-testid={`toggle-${id}`}
+                              />
+                              <span className={styles.colLabel}>{f.label}</span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        </div>
       </aside>
     </div>
   );

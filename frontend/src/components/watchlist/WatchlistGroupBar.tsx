@@ -23,7 +23,6 @@ export interface WatchlistGroupBarProps {
   onSelect: (id: string) => void;
   onManage: () => void;
   onClear: (id: string) => void;
-  onReorder: (orderedIds: string[]) => void;
   /** Per-tab counts, keyed by 'all' | 'ungrouped' | groupId. */
   counts?: Record<string, number>;
   /** Per-tab average change, keyed by 'all' | 'ungrouped' | groupId. */

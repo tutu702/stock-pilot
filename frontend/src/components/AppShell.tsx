@@ -30,6 +30,9 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 
 import { useSessionStore } from '../auth/store';
 import { useMessagesUnread } from '../hooks/useMessagesUnread';
+import { useWatchlistGroups } from '../lib/useSharedQueries';
+import { useGroupsInNavQuery } from '../lib/watchlist-nav-pref';
+import { resolveGroupColor } from '../lib/watchlist-group-colors';
 import styles from './AppShell.module.css';
 
 interface NavEntry {
@@ -130,6 +133,12 @@ export default function AppShell() {
   const unread = useMessagesUnread();
   const unreadCount = unread.data?.unread ?? 0;
 
+  // Watchlist groups as a sub-menu under 自选 — opt-in via the group
+  // manager's「显示在侧边栏」switch.
+  const groupsInNav = useGroupsInNavQuery().data ?? false;
+  const groupsQuery = useWatchlistGroups();
+  const groups = groupsInNav ? (groupsQuery.data ?? []) : [];
+
   const toggle = () => {
     setCollapsed((prev) => {
       const next = !prev;
@@ -161,9 +170,10 @@ export default function AppShell() {
         <nav className={styles.nav} aria-label="主要功能">
           {PRIMARY_NAV.map((entry) => {
             const isMessages = entry.to === '/messages';
+            const isWatchlist = entry.to === '/watchlist';
             return (
+              <div key={entry.to} className={styles.navGroup}>
                 <NavLink
-                  key={entry.to}
                   to={entry.to}
                   end={entry.to === '/'}
                   className={({ isActive }) =>
@@ -191,7 +201,46 @@ export default function AppShell() {
                     </span>
                   )}
                 </NavLink>
-              );
+
+                {/* Watchlist groups as a sub-menu under 自选. */}
+                {isWatchlist && groups.length > 0 && (
+                  <div className={styles.subNav} data-testid="watchlist-subnav">
+                    {groups.map((g) => {
+                      const color = resolveGroupColor(g.color);
+                      return (
+                        <NavLink
+                          key={g.id}
+                          to={`/watchlist?group=${g.id}`}
+                          className={({ isActive }) =>
+                            `${styles.subNavItem} ${isActive ? styles.active : ''}`
+                          }
+                          data-testid={`subnav-group-${g.id}`}
+                        >
+                          <span
+                            className={styles.subNavDot}
+                            style={{
+                              background: g.color ?? 'var(--color-n-400)',
+                            }}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className={`${styles.subNavLabel} ${
+                              collapsed ? styles.navLabelHidden : ''
+                            }`}
+                            data-color={color?.id}
+                          >
+                            {g.name}
+                          </span>
+                          {!collapsed && (
+                            <span className={styles.subNavCount}>{g.count}</span>
+                          )}
+                        </NavLink>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
           })}
         </nav>
 

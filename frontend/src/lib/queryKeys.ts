@@ -32,6 +32,10 @@ export const QK = {
   minuteBatch: (symbols: string[]) =>
     ['watchlist', 'minute-batch', symbols.slice().sort().join(',')] as const,
   watchlistColumns: () => ['watchlist', 'columns'] as const,
+  /**
+   * 「显示在侧边栏」偏好 — 自选分组是否在左侧菜单展开成子菜单。
+   */
+  watchlistGroupsInNav: () => ['watchlist', 'groups-in-nav'] as const,
   /** Instrument search */
   instrumentSearch: (q: string, types: string) =>
     ['instrument-search', q.trim(), types] as const,

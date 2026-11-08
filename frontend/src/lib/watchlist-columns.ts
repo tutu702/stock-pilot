@@ -2,55 +2,34 @@
  * Column-customization config loader and saver.
  *
  * Three-tier fallback load:
- *   1) Backend `GET /api/v1/settings/preferences/watchlist.columns.v2`
- *   2) localStorage `watchlistColumns`
- *   3) `BUILTIN_COLUMNS` default
+ *   1) Backend `GET /api/v1/settings/preferences/watchlist.columns.v3`
+ *   2) localStorage `watchlistColumns.v3`
+ *   3) `DEFAULT_COLUMN_CONFIG` fallback
  *
  * Dual-write save: localStorage immediately + backend PUT (fire-and-forget;
  * a failed PUT does not block the local write).
- * Schema validation: missing builtin columns are auto-appended so an old
- * payload from the backend doesn't lose definitions.
+ * Schema validation: unknown column ids are dropped and missing builtin
+ * columns are auto-appended, so an old payload never loses definitions.
+ *
+ * The column *definitions* (label / group / data source) live in
+ * `watchlist-column-defs.ts` — this module only owns persistence.
  */
 
 import { api } from '../api/client';
+import {
+  COLUMN_DEF_BY_ID,
+  DEFAULT_COLUMN_CONFIG,
+  type ColumnConfig,
+} from './watchlist-column-defs';
 
-// ─── Types ──────────────────────────────────────────────────────────
+export type { ColumnConfig } from './watchlist-column-defs';
 
-export interface ColumnConfig {
-  id: string;
-  source: {
-    type: 'builtin' | 'ext';
-    field?: string;
-    configId?: string;
-    fieldName?: string;
-  };
-  visible: boolean;
-  pinned?: 'left' | 'right' | null;
-  candleConfig?: { days: number };
-  intradayConfig?: { mode: 'ticks' };
-}
+export { BUILTIN_COLUMN_DEFS, COLUMN_DEF_BY_ID, DEFAULT_COLUMN_CONFIG } from './watchlist-column-defs';
 
-// ─── Builtin columns (default) ─────────────────────────────────────
-
-export const BUILTIN_COLUMNS: ColumnConfig[] = [
-  { id: 'code', source: { type: 'builtin', field: 'code' }, visible: true, pinned: 'left' },
-  { id: 'name', source: { type: 'builtin', field: 'name' }, visible: true, pinned: 'left' },
-  { id: 'price', source: { type: 'builtin', field: 'rt_price' }, visible: true },
-  { id: 'pct', source: { type: 'builtin', field: 'rt_pct' }, visible: true },
-  { id: 'change', source: { type: 'builtin', field: 'change' }, visible: false },
-  { id: 'speed', source: { type: 'builtin', field: 'change_speed' }, visible: false },
-  { id: 'turnover', source: { type: 'builtin', field: 'turnover_pct' }, visible: true },
-  { id: 'ratio', source: { type: 'builtin', field: 'volume_ratio' }, visible: false },
-  { id: 'since_added', source: { type: 'builtin', field: 'pct_since_added' }, visible: false },
-  { id: 'limit_ups', source: { type: 'builtin', field: 'consecutive_limit_ups' }, visible: false },
-  { id: 'candle', source: { type: 'builtin', field: 'candle' }, visible: false, candleConfig: { days: 60 } },
-  { id: 'intraday', source: { type: 'builtin', field: 'intraday' }, visible: false, intradayConfig: { mode: 'ticks' } },
-  { id: 'note', source: { type: 'builtin', field: 'note' }, visible: true },
-  { id: 'star', source: { type: 'builtin', field: 'starred' }, visible: true },
-];
-
-const PREF_KEY = 'watchlist.columns.v2';
-const LS_KEY = 'watchlistColumns';
+/** Preference key on the backend. */
+export const PREF_KEY = 'watchlist.columns.v3';
+/** localStorage key. */
+export const LS_KEY = 'watchlistColumns.v3';
 
 // ─── Schema validate + merge missing builtin ────────────────────────
 
@@ -62,29 +41,44 @@ export function validateColumn(c: unknown): c is ColumnConfig {
   if (!o.source || typeof o.source !== 'object') return false;
   const s = o.source as Record<string, unknown>;
   if (s.type !== 'builtin' && s.type !== 'ext') return false;
+  if (s.type === 'ext') {
+    if (typeof s.configId !== 'string' || !s.configId) return false;
+    if (typeof s.fieldName !== 'string' || !s.fieldName) return false;
+  }
   if (typeof o.visible !== 'boolean') return false;
-  if (o.pinned != null && !['left', 'right'].includes(o.pinned as string)) return false;
   return true;
 }
 
-/** Merge builtin defaults: missing builtin columns from the user config are
- *  appended to the end, keeping backward compatibility. */
+/**
+ * Merge builtin defaults: builtin columns missing from the user config
+ * are appended to the end, keeping backward compatibility.
+ */
 export function mergeBuiltinDefaults(user: ColumnConfig[]): ColumnConfig[] {
   const userIds = new Set(user.map((c) => c.id));
-  const missing = BUILTIN_COLUMNS.filter((c) => !userIds.has(c.id));
+  const missing = DEFAULT_COLUMN_CONFIG.filter((c) => !userIds.has(c.id));
   return [...user, ...missing];
+}
+
+/**
+ * Drop entries whose id is unknown to the registry.
+ *
+ * A payload saved by an older build may reference a column that no
+ * longer exists — rendering it would produce an empty column forever.
+ */
+export function dropUnknownColumns(columns: ColumnConfig[]): ColumnConfig[] {
+  return columns.filter((c) => COLUMN_DEF_BY_ID.has(c.id));
 }
 
 // ─── Load (3-tier fallback) ────────────────────────────────────────
 
 /**
- * Load column config: backend → localStorage → BUILTIN default.
+ * Load column config: backend → localStorage → builtin default.
  *
- * - Backend success: validate + merge builtin, return (also overwrite localStorage).
- * - Backend 404: fall back to localStorage.
- * - Backend error: fall back to localStorage.
- * - localStorage hit: merge builtin, return.
- * - Neither: return BUILTIN default.
+ * - Backend success: validate + drop unknown + merge builtin, return
+ *   (also overwrite localStorage).
+ * - Backend 404 / error: fall back to localStorage.
+ * - localStorage hit: same treatment as the backend payload.
+ * - Neither: return the builtin default.
  */
 export async function loadColumnConfig(): Promise<ColumnConfig[]> {
   // 1) Try backend
@@ -94,7 +88,7 @@ export async function loadColumnConfig(): Promise<ColumnConfig[]> {
     );
     if (resp && Array.isArray(resp.value)) {
       const valid = resp.value.filter(validateColumn);
-      const merged = mergeBuiltinDefaults(valid);
+      const merged = mergeBuiltinDefaults(dropUnknownColumns(valid));
       try {
         localStorage.setItem(LS_KEY, JSON.stringify(merged));
       } catch {
@@ -114,7 +108,7 @@ export async function loadColumnConfig(): Promise<ColumnConfig[]> {
       if (Array.isArray(parsed)) {
         const valid = parsed.filter(validateColumn);
         if (valid.length > 0) {
-          return mergeBuiltinDefaults(valid);
+          return mergeBuiltinDefaults(dropUnknownColumns(valid));
         }
       }
     }
@@ -122,14 +116,16 @@ export async function loadColumnConfig(): Promise<ColumnConfig[]> {
     /* ignore parse error */
   }
 
-  // 3) BUILTIN default
-  return BUILTIN_COLUMNS.map((c) => ({ ...c }));
+  // 3) Builtin default
+  return DEFAULT_COLUMN_CONFIG.map((c) => ({ ...c }));
 }
 
 // ─── Save (dual-write: localStorage + backend) ──────────────────────
 
-/** Save column config: write localStorage immediately + PUT to backend
- *  (a failed PUT does not affect the local copy). */
+/**
+ * Save column config: write localStorage immediately + PUT to backend
+ * (a failed PUT does not affect the local copy).
+ */
 export async function saveColumnConfig(next: ColumnConfig[]): Promise<void> {
   const safe = next.filter(validateColumn);
   try {
@@ -146,6 +142,8 @@ export async function saveColumnConfig(next: ColumnConfig[]): Promise<void> {
     console.warn('[watchlist-columns] save to server failed:', e);
   }
 }
+
+// ─── Helpers ────────────────────────────────────────────────────────
 
 /** List visible ext columns and produce the `ext_columns` query parameter. */
 export function listExtColumns(columns: ColumnConfig[]): string[] {

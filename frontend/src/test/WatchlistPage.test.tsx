@@ -245,6 +245,39 @@ describe('WatchlistPage', () => {
     expect(screen.getByTestId('stock-search-added-000636').tagName.toLowerCase()).toBe('span');
   });
 
+  it('does not fire an add request for a stock already in the watchlist', async () => {
+    vi.mocked(watchlistApi.list).mockResolvedValue({
+      items: [
+        {
+          id: 'i1',
+          code: '000636',
+          symbol: 'SZ000636',
+          name: '风华高科',
+          asset_type: 'stock',
+          group_ids: [],
+          note: null,
+          starred: false,
+          added_at: '2026-01-01T00:00:00Z',
+        } as any,
+      ],
+      groups: [],
+      total: 1,
+    });
+
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    const input = screen.getByPlaceholderText(/搜索代码/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'fhgk' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stock-search-row-000636')).toBeInTheDocument();
+    });
+
+    // The row shows ✓ (not an add button) — there is nothing to click.
+    expect(screen.queryByTestId('stock-search-add-000636')).not.toBeInTheDocument();
+    expect(vi.mocked(watchlistApi.add)).not.toHaveBeenCalled();
+  });
+
   it('search dropdown renders code with exchange suffix and a board tag', async () => {
     render(<WatchlistPage />, { wrapper: makeWrapper() });
 
@@ -415,5 +448,53 @@ describe('WatchlistPage', () => {
     expect(header).toHaveAttribute('aria-sort', 'descending');
     fireEvent.click(header);
     expect(header).toHaveAttribute('aria-sort', 'ascending');
+  });
+
+  // ─── 列设置 ──────────────────────────────────────────────────────
+
+  it('places the 列设置 button right after 管理分组', () => {
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+    // The group bar also has a 管理分组 button (icon-only, aria-label),
+    // so pick the hero one by its text content.
+    const manage = screen
+      .getAllByRole('button', { name: '管理分组' })
+      .find((b) => b.textContent === '管理分组')!;
+    const customize = screen.getByRole('button', { name: '列设置' });
+    // Both live in the same action row, 列设置 comes right after 管理分组.
+    expect(customize.parentElement).toBe(manage.parentElement);
+    const siblings = [...manage.parentElement!.children];
+    expect(siblings.indexOf(customize)).toBe(siblings.indexOf(manage) + 1);
+  });
+
+  it('opens the column customizer when 列设置 is clicked', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('column-customizer')).toBeInTheDocument();
+    });
+  });
+
+  it('hides a table column when it is unchecked in the customizer', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('watchlist-table')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('sort-volume_ratio')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('column-customizer')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('enabled-col-volume_ratio'));
+    fireEvent.click(screen.getByLabelText('移除 量比'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('sort-volume_ratio')).not.toBeInTheDocument();
+    });
   });
 });

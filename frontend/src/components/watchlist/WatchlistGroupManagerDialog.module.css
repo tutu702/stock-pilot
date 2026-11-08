@@ -1,0 +1,396 @@
+/**
+ * 管理自选分组弹窗样式。
+ *
+ * Token usage:
+ *   - surface / border / muted → 面板底色、分隔线、次要文字
+ *   - primary → 新建按钮、开关开启态
+ *   - danger → 删除按钮
+ *
+ * 分组名颜色由内联的 `--group-text` / `--group-text-dark` 提供
+ * （见 `lib/watchlist-group-colors.ts`），深色主题下自动切换。
+ */
+
+/* ── Header ──────────────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--font-weight-bold);
+  color: var(--body-text);
+}
+
+.subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.close:hover {
+  background: var(--color-n-100);
+  color: var(--body-text);
+}
+
+/* ── 显示在侧边栏 ────────────────────────────────────────────────── */
+
+.toggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.toggleText {
+  min-width: 0;
+}
+
+.toggleLabel {
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
+.toggleHint {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 36px;
+  height: 20px;
+  appearance: none;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-n-200);
+  cursor: pointer;
+  padding: 0;
+  transition: background var(--motion-fast) var(--ease-standard);
+}
+
+.switchOn {
+  background: var(--color-primary-500);
+}
+
+.switchKnob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-n-0);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--motion-fast) var(--ease-standard);
+}
+
+.switchOn .switchKnob {
+  transform: translateX(16px);
+}
+
+/* ── 新建 ────────────────────────────────────────────────────────── */
+
+.createBlock {
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.createRow {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.nameInput {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font-size: 13px;
+}
+
+.nameInput:focus {
+  outline: none;
+  border-color: var(--color-primary-500);
+}
+
+.createBtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-primary-500);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-500);
+  color: #fff;
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.createBtn:hover:not(:disabled) {
+  background: var(--color-primary-600);
+  border-color: var(--color-primary-600);
+}
+
+/* ── 颜色盘 ──────────────────────────────────────────────────────── */
+
+.paletteRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.paletteLabel {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.swatch {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: transform var(--motion-fast) var(--ease-standard);
+}
+
+.swatch:hover {
+  transform: scale(1.12);
+}
+
+.swatchActive {
+  border-color: var(--body-text);
+  box-shadow: 0 0 0 2px var(--surface-bg);
+}
+
+/* ── 校验错误 ────────────────────────────────────────────────────── */
+
+.error {
+  margin: var(--space-2) 0 0;
+  font-size: 12px;
+  color: var(--color-danger);
+}
+
+/* ── 分组列表 ────────────────────────────────────────────────────── */
+
+.list {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-2);
+  border-radius: var(--radius-md);
+  min-height: 48px;
+}
+
+.item:hover {
+  background: var(--color-n-100);
+}
+
+.bar {
+  flex-shrink: 0;
+  width: 4px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
+/* 分组名配色 — 浅色 / 深色主题各一套（见 lib/watchlist-group-colors.ts）。 */
+.name[data-color='sky'] { color: #0369a1; }
+.name[data-color='blue'] { color: #1d4ed8; }
+.name[data-color='indigo'] { color: #4338ca; }
+.name[data-color='violet'] { color: #6d28d9; }
+.name[data-color='fuchsia'] { color: #a21caf; }
+.name[data-color='rose'] { color: #be123c; }
+.name[data-color='orange'] { color: #c2410c; }
+.name[data-color='amber'] { color: #b45309; }
+.name[data-color='lime'] { color: #4d7c0f; }
+.name[data-color='emerald'] { color: #047857; }
+.name[data-color='teal'] { color: #0f766e; }
+.name[data-color='cyan'] { color: #0e7490; }
+
+[data-theme='dark'] .name[data-color='sky'] { color: #7dd3fc; }
+[data-theme='dark'] .name[data-color='blue'] { color: #93c5fd; }
+[data-theme='dark'] .name[data-color='indigo'] { color: #a5b4fc; }
+[data-theme='dark'] .name[data-color='violet'] { color: #c4b5fd; }
+[data-theme='dark'] .name[data-color='fuchsia'] { color: #f0abfc; }
+[data-theme='dark'] .name[data-color='rose'] { color: #fda4af; }
+[data-theme='dark'] .name[data-color='orange'] { color: #fdba74; }
+[data-theme='dark'] .name[data-color='amber'] { color: #fcd34d; }
+[data-theme='dark'] .name[data-color='lime'] { color: #bef264; }
+[data-theme='dark'] .name[data-color='emerald'] { color: #6ee7b7; }
+[data-theme='dark'] .name[data-color='teal'] { color: #5eead4; }
+[data-theme='dark'] .name[data-color='cyan'] { color: #67e8f9; }
+
+.renameInput {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-primary-500);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font-size: 13px;
+}
+
+.renameInput:focus {
+  outline: none;
+}
+
+/* ── 行内重命名（名称 + 颜色） ─────────────────────────────────────── */
+
+.editBlock {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.editRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.editPalette {
+  padding-left: 1px;
+}
+
+/* ── 行内删除确认 ────────────────────────────────────────────────── */
+
+.deletePrompt {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--body-text-muted);
+}
+
+.confirmBtn {
+  appearance: none;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.confirmBtn:hover:not(:disabled) {
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.confirmBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.count {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--body-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.actionBtn {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+}
+
+.actionBtn:hover:not(:disabled) {
+  background: var(--color-n-200);
+  color: var(--color-primary-600);
+}
+
+.actionDanger:hover:not(:disabled) {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}

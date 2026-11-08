@@ -1,0 +1,265 @@
+/**
+ * 自定义列抽屉（右侧滑出）。
+ *
+ * Token usage:
+ *   - surface / border / muted → 面板底色、分隔线、次要文字
+ *   - primary → 展开状态、计数徽标
+ *   - up / down → A 股红涨绿跌（本面板不涉及行情色）
+ */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 999;
+}
+
+.panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(360px, 86vw);
+  background: var(--surface-bg);
+  border-left: 1px solid var(--border-color);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  z-index: 1000;
+}
+
+/* ── Header ──────────────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+}
+
+.close:hover {
+  background: var(--color-n-100);
+  color: var(--body-text);
+}
+
+/* ── Search ──────────────────────────────────────────────────────── */
+
+.searchWrap {
+  position: relative;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+
+.searchIcon {
+  position: absolute;
+  left: calc(var(--space-4) + 9px);
+  top: 50%;
+  transform: translateY(-35%);
+  color: var(--body-text-muted);
+  pointer-events: none;
+}
+
+.search {
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--space-3) 0 30px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--body-bg);
+  color: var(--body-text);
+  font-size: 13px;
+}
+
+.search:focus {
+  outline: none;
+  border-color: var(--color-primary-500);
+}
+
+/* ── Body ────────────────────────────────────────────────────────── */
+
+.body {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: var(--space-6);
+}
+
+.section {
+  padding: var(--space-3) var(--space-3) 0;
+}
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-2);
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.emptyHint {
+  margin: var(--space-2) var(--space-1);
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.divider {
+  border: none;
+  border-top: 1px solid var(--border-color);
+  margin: var(--space-4) var(--space-3) 0;
+}
+
+/* ── 已启用 ──────────────────────────────────────────────────────── */
+
+.enabledList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.enabledItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--body-text);
+  cursor: grab;
+}
+
+.enabledItem:hover {
+  background: var(--color-n-100);
+}
+
+.dropTarget {
+  background: var(--color-primary-50);
+  box-shadow: inset 0 2px 0 var(--color-primary-500);
+}
+
+.grip {
+  color: var(--body-text-muted);
+  flex-shrink: 0;
+}
+
+.enabledLabel {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.removeBtn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+}
+
+.enabledItem:hover .removeBtn {
+  opacity: 1;
+}
+
+.removeBtn:hover {
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
+}
+
+/* ── 分组 ────────────────────────────────────────────────────────── */
+
+.groupRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+  color: var(--body-text);
+}
+
+.groupRow:hover {
+  background: var(--color-n-100);
+}
+
+.chevron {
+  color: var(--body-text-muted);
+  flex-shrink: 0;
+}
+
+.groupIcon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.groupLabel {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groupCount {
+  font-size: 11px;
+  color: var(--body-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 列清单 ──────────────────────────────────────────────────────── */
+
+.colList {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0 0 0 var(--space-5);
+}
+
+.colRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  font-size: 12px;
+  color: var(--body-text);
+  cursor: pointer;
+}
+
+.colRow:hover {
+  background: var(--color-n-100);
+  border-radius: var(--radius-sm);
+}
+
+.colLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -13,11 +13,19 @@ import { useQuery } from '@tanstack/react-query';
 import { watchlistApi } from '../api/watchlist';
 import { extHash, QK } from './queryKeys';
 
+/**
+ * The user's watchlist items.
+ *
+ * The cache holds the **items array** — not the raw list response —
+ * because every write hook (`useAdd`, `useRemoveItem`, …) writes the
+ * array straight back into `QK.watchlist()`. Keeping one shape avoids
+ * the `select`/write mismatch that silently empties the list after a
+ * mutation.
+ */
 export function useWatchlist() {
   return useQuery({
     queryKey: QK.watchlist(),
-    queryFn: () => watchlistApi.list(),
-    select: (res) => res.items,
+    queryFn: async () => (await watchlistApi.list()).items,
     staleTime: 60_000,
   });
 }

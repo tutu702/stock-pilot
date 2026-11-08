@@ -16,16 +16,7 @@
 .head,
 .row {
   display: grid;
-  grid-template-columns:
-    minmax(220px, 2.2fr)  /* 代码/名称 */
-    minmax(72px, 0.7fr)   /* 现价 */
-    minmax(82px, 0.8fr)   /* 涨跌幅 */
-    minmax(82px, 0.8fr)   /* 换手率 */
-    minmax(64px, 0.6fr)   /* 量比 */
-    minmax(72px, 0.7fr)   /* RSI14 */
-    minmax(88px, 0.85fr)  /* 60D 动量 */
-    minmax(60px, 0.6fr)   /* 连板 */
-    minmax(96px, 0.95fr); /* 信号 */
+  /* The track list is set inline from the enabled columns. */
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
@@ -237,6 +228,13 @@
   color: var(--color-up);
   font-size: 11px;
   font-weight: var(--font-weight-semibold);
+}
+
+/* 信号 pill 容器 */
+.signalList {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }
 
 /* 信号 pill */

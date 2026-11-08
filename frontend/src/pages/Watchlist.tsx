@@ -15,8 +15,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 
 import HeaderBar from '../components/HeaderBar';
+import { toast } from '../components/Toast';
 import {
   useEnriched,
   useWatchlist,
@@ -38,15 +40,24 @@ import { WatchlistGroupStatsBar } from '../components/watchlist/WatchlistGroupSt
 import { WatchlistGroupCards } from '../components/watchlist/WatchlistGroupCards';
 import { WatchlistImportDialog } from '../components/watchlist/WatchlistImportDialog';
 import { WatchlistGroupManagerDialog } from '../components/watchlist/WatchlistGroupManagerDialog';
-import { ColumnCustomizer, type ColumnConfig } from '../components/watchlist/ColumnCustomizer';
+import { ColumnCustomizer } from '../components/watchlist/ColumnCustomizer';
 import { StockDetailDialog } from '../components/watchlist/StockDetailDialog';
 import { StockSearchBox } from '../components/watchlist/StockSearchBox';
 import { WatchlistTable } from '../components/watchlist/WatchlistTable';
 
 import {
-  BUILTIN_COLUMNS,
+  DEFAULT_COLUMN_CONFIG,
+  listExtColumns,
   loadColumnConfig,
+  saveColumnConfig,
+  type ColumnConfig,
 } from '../lib/watchlist-columns';
+import { resolveVisibleColumns } from '../lib/watchlist-column-defs';
+import {
+  useGroupsInNavQuery,
+  useSetGroupsInNav,
+} from '../lib/watchlist-nav-pref';
+import { QK } from '../lib/queryKeys';
 
 import styles from './Watchlist.module.css';
 
@@ -76,11 +87,12 @@ function persistViewMode(m: ViewMode) {
 
 export default function WatchlistPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const qc = useQueryClient();
   const selectedGroup = searchParams.get('group') ?? 'all';
 
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
 
-  const [columns, setColumns] = useState<ColumnConfig[]>(BUILTIN_COLUMNS);
+  const [columns, setColumns] = useState<ColumnConfig[]>(DEFAULT_COLUMN_CONFIG);
 
   // Load column config on mount (backend → localStorage → BUILTIN fallback).
   useEffect(() => {
@@ -99,12 +111,17 @@ export default function WatchlistPage() {
   const [groupMgrOpen, setGroupMgrOpen] = useState(false);
   const [previewCode, setPreviewCode] = useState<string | null>(null);
 
+  // 「显示在侧边栏」— 自选分组是否在左侧菜单展开成子菜单。
+  const groupsInNav = useGroupsInNavQuery().data ?? false;
+  const setGroupsInNav = useSetGroupsInNav();
+
   useEffect(() => {
     persistViewMode(viewMode);
   }, [viewMode]);
 
   // Data
-  const enriched = useEnriched(selectedGroup);
+  const extColumns = useMemo(() => listExtColumns(columns), [columns]);
+  const enriched = useEnriched(selectedGroup, extColumns);
   const groupsQuery = useWatchlistGroups();
   const watchlist = useWatchlist();
   const watchedCodes = useMemo(
@@ -137,17 +154,40 @@ export default function WatchlistPage() {
   }
 
   function handleAddHit(hit: InstrumentHit) {
+    // Already in the watchlist — the backend rejects this too, but
+    // guarding here keeps the UI from firing a doomed request.
+    if (watchedCodes.has(hit.code)) {
+      toast.info(`${hit.name} 已在自选中`, '无需重复添加');
+      return;
+    }
     addItem.mutate({ code: hit.code });
   }
 
   // Pick a group from the search dropdown → add the stock straight into
   // that group (the backend `add` endpoint merges group_ids).
   function handleAddHitToGroup(hit: InstrumentHit, groupId: string) {
+    if (watchedCodes.has(hit.code)) {
+      toast.info(`${hit.name} 已在自选中`, '无需重复添加');
+      return;
+    }
     addItem.mutate({ code: hit.code, group_ids: [groupId] });
   }
 
   function handlePreviewHit(hit: InstrumentHit) {
     setPreviewCode(hit.code);
+  }
+
+  // Column config → the ordered column defs the table renders.
+  const tableColumns = useMemo(
+    () => resolveVisibleColumns(columns),
+    [columns],
+  );
+
+  /** Apply a column-config change and persist it (localStorage + backend). */
+  function handleColumnsChange(next: ColumnConfig[]) {
+    setColumns(next);
+    qc.setQueryData(QK.watchlistColumns(), next);
+    void saveColumnConfig(next);
   }
 
   return (
@@ -178,6 +218,9 @@ export default function WatchlistPage() {
             <button type="button" className={styles.btnGhost} onClick={() => setGroupMgrOpen(true)}>
               管理分组
             </button>
+            <button type="button" className={styles.btnGhost} onClick={() => setCustomizerOpen(true)}>
+              列设置
+            </button>
           </div>
         </header>
 
@@ -187,9 +230,6 @@ export default function WatchlistPage() {
           onSelect={handleSelectGroup}
           onManage={() => setGroupMgrOpen(true)}
           onClear={(id) => clearGroup.mutate(id)}
-          onReorder={() => {
-            /* TODO: drag-reorder hook */
-          }}
           counts={Object.fromEntries(
             Object.entries(tabStats).map(([k, v]) => [k, v.count]),
           )}
@@ -218,10 +258,6 @@ export default function WatchlistPage() {
               </button>
             ))}
           </div>
-
-          <button type="button" onClick={() => setCustomizerOpen(true)}>
-            列设置
-          </button>
         </div>
 
         {/* Main view */}
@@ -244,6 +280,7 @@ export default function WatchlistPage() {
           <WatchlistTable
             rows={visibleRows}
             metrics={metrics}
+            columns={tableColumns}
             onPreview={(r) => setPreviewCode(r.code)}
             onRemove={(r) => removeItem.mutate(r.id)}
             onMoveTop={(r) => moveToTop.mutate(r.symbol)}
@@ -293,8 +330,9 @@ export default function WatchlistPage() {
       {groupMgrOpen && (
         <WatchlistGroupManagerDialog
           groups={groupsQuery.data ?? []}
+          groupsInNav={groupsInNav}
+          onToggleGroupsInNav={(next) => setGroupsInNav.mutate(next)}
           onClose={() => setGroupMgrOpen(false)}
-          onReorder={() => groupsQuery.refetch()}
         />
       )}
       {customizerOpen && (
@@ -302,12 +340,7 @@ export default function WatchlistPage() {
           open={customizerOpen}
           columns={columns}
           onClose={() => setCustomizerOpen(false)}
-          onChange={(next) => {
-            setColumns(next);
-            // ColumnCustomizer already writes backend + localStorage.
-            // Here we just mirror the change into local React state.
-          }}
-          onReset={() => setColumns(BUILTIN_COLUMNS)}
+          onChange={handleColumnsChange}
         />
       )}
     </div>

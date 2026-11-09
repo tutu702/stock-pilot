@@ -317,9 +317,16 @@ pub fn groups_cache_key(user_id: Uuid) -> String {
     format!("watchlist:groups:{user_id}")
 }
 
+/// Per-group statistics cache key — the sidebar polls these for the
+/// group sub-menu, so they are cached separately from the enriched rows.
+pub fn group_stats_cache_key(user_id: Uuid) -> String {
+    format!("watchlist:group_stats:{user_id}")
+}
+
 pub const LIST_CACHE_TTL: u64 = 5;
 pub const ENRICHED_CACHE_TTL: u64 = 5;
 pub const GROUPS_CACHE_TTL: u64 = 60;
+pub const GROUP_STATS_CACHE_TTL: u64 = 10;
 
 // ---------------------------------------------------------------------------
 // SymbolMetrics — computed fields for enriched rows

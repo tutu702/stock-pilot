@@ -165,6 +165,93 @@ impl<'a> WatchlistService<'a> {
         Ok(resp)
     }
 
+    /// Per-group member count and equal-weight average change.
+    ///
+    /// Same figures as the enriched response's `tab_stats`, but computed
+    /// without assembling the full row payloads — the sidebar polls them
+    /// for the group sub-menu and does not need prices per stock.
+    pub async fn group_stats(&self, user_id: Uuid) -> AppResult<HashMap<String, TabStat>> {
+        let cache_key = crate::models::watchlist::group_stats_cache_key(user_id);
+
+        if let Some(redis) = self.redis.as_ref() {
+            let mut conn = redis.clone();
+            if let Ok(Some(json)) = conn.get::<_, Option<String>>(&cache_key).await {
+                if let Ok(stats) = serde_json::from_str::<HashMap<String, TabStat>>(&json) {
+                    return Ok(stats);
+                }
+            }
+        }
+
+        let rows: Vec<(String, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT symbol, group_ids FROM watchlist WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_all(self.db)
+        .await
+        .map_err(|e| AppError::Internal(format!("watchlist group_stats select: {e}")))?;
+
+        let symbols: Vec<String> = rows.iter().map(|(s, _)| s.clone()).collect();
+
+        let quote_map = self.resolve_quotes_for(&symbols).await;
+
+        let mut buckets: HashMap<String, (usize, Vec<f64>)> = HashMap::new();
+        let mut push = |key: &str, pct: Option<f64>| {
+            let b = buckets.entry(key.to_string()).or_insert((0, Vec::new()));
+            b.0 += 1;
+            if let Some(p) = pct.filter(|v| v.is_finite()) {
+                b.1.push(p);
+            }
+        };
+
+        for (symbol, group_ids) in &rows {
+            // The quote's `change_pct` is a percentage number; the rest of
+            // the project works in decimal fractions.
+            let pct = quote_map.get(symbol).map(|q| q.change_pct / 100.0);
+            push("all", pct);
+            if group_ids.is_empty() {
+                push("ungrouped", pct);
+            } else {
+                for gid in group_ids {
+                    push(&gid.to_string(), pct);
+                }
+            }
+        }
+
+        let stats: HashMap<String, TabStat> = buckets
+            .into_iter()
+            .map(|(key, (count, pcts))| {
+                let pct = if pcts.is_empty() {
+                    None
+                } else {
+                    Some(pcts.iter().sum::<f64>() / pcts.len() as f64)
+                };
+                (
+                    key,
+                    TabStat {
+                        count,
+                        sampled: pcts.len(),
+                        pct,
+                    },
+                )
+            })
+            .collect();
+
+        if let Some(redis) = self.redis.as_ref() {
+            let mut conn = redis.clone();
+            if let Ok(json) = serde_json::to_string(&stats) {
+                let _: redis::RedisResult<()> = conn
+                    .set_ex(
+                        &cache_key,
+                        json,
+                        crate::models::watchlist::GROUP_STATS_CACHE_TTL,
+                    )
+                    .await;
+            }
+        }
+
+        Ok(stats)
+    }
+
     /// Resolve the quote of every watchlist row.
     ///
     /// Three layers, cheapest first:
@@ -179,15 +266,25 @@ impl<'a> WatchlistService<'a> {
     /// simply absent from the map — the row then renders with `—` instead
     /// of failing the whole request.
     async fn resolve_quotes(&self, items: &[WatchlistItem]) -> HashMap<String, Quote> {
-        let mut out: HashMap<String, Quote> = HashMap::with_capacity(items.len());
+        let symbols: Vec<String> = items.iter().map(|i| i.symbol.clone()).collect();
+        self.resolve_quotes_for(&symbols).await
+    }
+
+    /// Resolve the quote of every given symbol.
+    ///
+    /// Same three-layer lookup as [`Self::resolve_quotes`], but keyed by
+    /// symbol alone so callers that do not need full rows (the group
+    /// statistics) can reuse it.
+    async fn resolve_quotes_for(&self, symbols: &[String]) -> HashMap<String, Quote> {
+        let mut out: HashMap<String, Quote> = HashMap::with_capacity(symbols.len());
         let mut missing: Vec<String> = Vec::new();
 
-        for item in items {
-            match self.quotes.get(item.symbol.as_str()) {
+        for symbol in symbols {
+            match self.quotes.get(symbol.as_str()) {
                 Some(entry) => {
-                    out.insert(item.symbol.clone(), entry.value().clone());
+                    out.insert(symbol.clone(), entry.value().clone());
                 }
-                None => missing.push(item.symbol.clone()),
+                None => missing.push(symbol.clone()),
             }
         }
         if missing.is_empty() {
@@ -267,6 +364,22 @@ impl<'a> WatchlistService<'a> {
             if n.chars().count() > 200 {
                 return Err(AppError::ValidationRequired);
             }
+        }
+
+        // A stock can only be added once. The UPSERT below merges
+        // `group_ids` for the "add to group" flow, but a plain add of an
+        // already-present code is a user error — reject it instead of
+        // silently re-adding.
+        let already_present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM watchlist WHERE user_id = $1 AND code = $2)",
+        )
+        .bind(user_id)
+        .bind(&code)
+        .fetch_one(self.db)
+        .await
+        .map_err(|e| AppError::Internal(format!("watchlist add exists check: {e}")))?;
+        if already_present {
+            return Err(AppError::ConflictAlreadyInWatchlist);
         }
 
         // 1) Look up name + symbol from stock_basic; fallback if missing
@@ -444,17 +557,21 @@ impl<'a> WatchlistService<'a> {
         self.list_all(user_id).await
     }
 
+    /// Move a row to the top of the watchlist.
+    ///
+    /// The row is addressed by its bare ticker (`300285`) or its exchange
+    /// symbol (`SZ300285`) — both spellings are accepted.
     pub async fn move_to_top(
         &mut self,
         user_id: Uuid,
-        symbol: &str,
+        code: &str,
     ) -> AppResult<WatchlistListResponse> {
         let affected = sqlx::query(
             "UPDATE watchlist SET added_at = now(), updated_at = now()
-             WHERE user_id = $1 AND symbol = $2",
+             WHERE user_id = $1 AND (code = $2 OR symbol = $2)",
         )
         .bind(user_id)
-        .bind(symbol)
+        .bind(code)
         .execute(self.db)
         .await
         .map_err(|e| AppError::Internal(format!("watchlist move_to_top: {e}")))?

@@ -29,7 +29,7 @@ use crate::middleware::auth::UserContext;
 use crate::models::watchlist::{
     BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput,
     EnrichedResponse, ImportCodesInput, ImportResult, OcrStatus, PatchGroupInput,
-    PatchWatchlistInput, ReorderGroupsInput, WatchlistGroup, WatchlistItem,
+    PatchWatchlistInput, ReorderGroupsInput, TabStat, WatchlistGroup, WatchlistItem,
     WatchlistListResponse,
 };
 use crate::services::daily_metrics::{self, DailyMetrics};
@@ -44,6 +44,20 @@ pub struct EnrichedQuery {
     pub group: Option<String>,
     #[serde(default)]
     pub ext_columns: Option<String>,
+}
+
+/// `GET /api/v1/watchlist/group-stats`
+///
+/// Per-group member count and equal-weight average change, keyed by
+/// `all` / `ungrouped` / group id. Powers the sidebar group sub-menu.
+async fn group_stats(
+    State(state): State<AppState>,
+    axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+) -> AppResult<Json<HashMap<String, TabStat>>> {
+    let user_id = parse_user_id(&ctx)?;
+    let svc = make_service_mut(&state);
+    let stats = svc.group_stats(user_id).await?;
+    Ok(Json(stats))
 }
 
 /// `GET /api/v1/watchlist/metrics?codes=600519,000636`
@@ -460,6 +474,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         // list / enriched
         .route("/", get(list))
         .route("/enriched", get(enriched))
+        .route("/group-stats", get(group_stats))
         .route("/metrics", get(metrics))
         // single stock
         .route("/", post(add).delete(clear_all))

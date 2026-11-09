@@ -103,6 +103,31 @@ pub struct KlineIndicators {
     pub macd: MacdSet,
     #[serde(default)]
     pub kdj: KdjSet,
+    /// RSI(14).
+    #[serde(default)]
+    pub rsi: Vec<Option<f64>>,
+    /// Bollinger bands (MA20 ± 2σ).
+    #[serde(default)]
+    pub boll: BollSet,
+    /// Moving averages of the traded volume (the volume pane's rails).
+    #[serde(default)]
+    pub vol_ma5: Vec<Option<f64>>,
+    #[serde(default)]
+    pub vol_ma10: Vec<Option<f64>>,
+    /// Turnover rate in percent — `None` when the free-float share count
+    /// is unknown.
+    #[serde(default)]
+    pub turnover: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BollSet {
+    /// MA20 + 2σ.
+    pub upper: Vec<Option<f64>>,
+    /// MA20.
+    pub mid: Vec<Option<f64>>,
+    /// MA20 − 2σ.
+    pub lower: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -194,12 +219,96 @@ pub struct MarketStatus {
 /// Lightweight fundamentals block.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fundamentals {
-    pub main_business: String,
+    /// The company name.
+    pub name: String,
+    /// The industry of the company (from `stock_basic`).
     pub industry: String,
-    pub pe_ttm: f64,
-    pub pb: f64,
-    pub roe: f64,
-    pub profit_growth_5y: Vec<f64>,
-    pub dividend_yield: f64,
-    pub as_of: String,
+    /// The listing date — `YYYY-MM-DD`.
+    pub listing_date: Option<String>,
+    /// The reporting period the numbers belong to — `YYYY-MM-DD`.
+    pub period_end: Option<String>,
+    /// When the report was published.
+    pub announce_date: Option<String>,
+
+    /// The last traded price — the valuation ratios are derived from it.
+    pub price: Option<f64>,
+    /// Price / earnings (static, based on the last annual EPS).
+    pub pe: Option<f64>,
+    /// Price / book value per share.
+    pub pb: Option<f64>,
+    /// Market capitalisation / revenue.
+    pub ps: Option<f64>,
+    /// Total market capitalisation (yuan).
+    pub market_cap: Option<f64>,
+    /// Free-float market capitalisation (yuan).
+    pub float_cap: Option<f64>,
+
+    /// Return on equity (percent).
+    pub roe: Option<f64>,
+    /// Return on assets (percent).
+    pub roa: Option<f64>,
+    /// Gross margin (percent).
+    pub gross_margin: Option<f64>,
+    /// Net margin (percent).
+    pub net_margin: Option<f64>,
+
+    /// Year-on-year revenue growth (percent).
+    pub revenue_yoy: Option<f64>,
+    /// Year-on-year net profit growth (percent).
+    pub net_income_yoy: Option<f64>,
+
+    /// Basic earnings per share.
+    pub eps: Option<f64>,
+    /// Book value per share.
+    pub bps: Option<f64>,
+    /// Operating cash flow per share.
+    pub ocfps: Option<f64>,
+
+    /// Debt-to-asset ratio (percent).
+    pub debt_to_asset_ratio: Option<f64>,
+    pub total_assets: Option<f64>,
+    pub total_liabilities: Option<f64>,
+    pub total_equity: Option<f64>,
+
+    /// Revenue of the period (yuan).
+    pub revenue: Option<f64>,
+    /// Net profit of the period (yuan).
+    pub net_income: Option<f64>,
+    /// Net operating cash flow of the period (yuan).
+    pub net_operating_cash_flow: Option<f64>,
+    /// Capital expenditure of the period (yuan).
+    pub capex: Option<f64>,
+
+    /// Total shares (股).
+    pub total_shares: Option<f64>,
+    /// Free-float shares (股).
+    pub float_shares: Option<f64>,
+}
+
+/// The raw financial statements of one instrument — the upstream payload
+/// before the price is folded in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Financials {
+    pub period_end: Option<String>,
+    pub announce_date: Option<String>,
+    pub eps: Option<f64>,
+    pub bps: Option<f64>,
+    pub ocfps: Option<f64>,
+    pub roe: Option<f64>,
+    pub roa: Option<f64>,
+    pub gross_margin: Option<f64>,
+    pub net_margin: Option<f64>,
+    pub revenue_yoy: Option<f64>,
+    pub net_income_yoy: Option<f64>,
+    pub debt_to_asset_ratio: Option<f64>,
+    pub revenue: Option<f64>,
+    pub net_income: Option<f64>,
+    pub total_assets: Option<f64>,
+    pub total_liabilities: Option<f64>,
+    pub total_equity: Option<f64>,
+    pub net_operating_cash_flow: Option<f64>,
+    pub capex: Option<f64>,
+    pub total_shares: Option<f64>,
+    pub float_shares: Option<f64>,
+    pub listing_date: Option<String>,
 }

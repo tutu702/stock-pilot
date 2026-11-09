@@ -43,7 +43,12 @@ const RSI_PERIOD: usize = 14;
 const TRADING_MINUTES_PER_DAY: f64 = 240.0;
 
 /// How long a computed metric stays valid.
-const METRICS_TTL_SECONDS: u64 = 1800;
+///
+/// The daily bar of the current session is still forming, so the RSI
+/// (and the volume ratio) move with the live price. A long TTL would
+/// pin the table to a value from half an hour ago, which no longer
+/// matches what any reference platform shows.
+const METRICS_TTL_SECONDS: u64 = 300;
 
 /// How many symbols may hit the upstream concurrently on a cold cache.
 const UPSTREAM_CONCURRENCY: usize = 8;
@@ -163,19 +168,20 @@ pub fn elapsed_trading_minutes(now_cst: chrono::DateTime<chrono::FixedOffset>) -
 
 /// Fetch the daily bars of one symbol and compute its metrics.
 ///
-/// A failing upstream yields empty metrics rather than an error — the
-/// table then shows `—` for that row instead of failing the request.
+/// Returns `None` when the upstream call fails. A failure must not be
+/// cached: an empty result would otherwise sit in Redis for the whole
+/// TTL and blank out the row even after the upstream recovered.
 async fn fetch_and_compute(
     market: &Arc<dyn MarketSource>,
     code: &str,
     live_volume: Option<i64>,
     elapsed_minutes: u32,
-) -> DailyMetrics {
+) -> Option<DailyMetrics> {
     match market.kline(code, "day", None, None).await {
-        Ok(resp) => compute(&resp.bars, live_volume, elapsed_minutes),
+        Ok(resp) => Some(compute(&resp.bars, live_volume, elapsed_minutes)),
         Err(e) => {
             tracing::debug!(code, error = %e, "watchlist metrics: kline fetch failed");
-            DailyMetrics::default()
+            None
         }
     }
 }
@@ -231,17 +237,23 @@ pub async fn load_many(
     }
 
     // 2) Cold path — fetch from upstream with bounded concurrency.
-    let fetched: Vec<(String, DailyMetrics)> = futures::stream::iter(missing.into_iter().map(|code| {
-        let market = market.clone();
-        let volume = live_volumes.get(&code).copied();
-        async move {
-            let m = fetch_and_compute(&market, &code, volume, elapsed_minutes).await;
-            (code, m)
-        }
-    }))
-    .buffer_unordered(UPSTREAM_CONCURRENCY)
-    .collect()
-    .await;
+    let fetched: Vec<(String, DailyMetrics)> =
+        futures::stream::iter(missing.into_iter().map(|code| {
+            let market = market.clone();
+            let volume = live_volumes.get(&code).copied();
+            async move {
+                let m = fetch_and_compute(&market, &code, volume, elapsed_minutes).await;
+                (code, m)
+            }
+        }))
+        .buffer_unordered(UPSTREAM_CONCURRENCY)
+        .filter_map(|item| async move {
+            // A symbol whose upstream call failed is dropped instead of
+            // being cached as an empty result.
+            item.1.map(|m| (item.0, m))
+        })
+        .collect()
+        .await;
 
     // 3) Write the fresh results back to the cache.
     if let Some(conn) = redis.as_mut() {
@@ -390,5 +402,20 @@ mod tests {
         // 08:00 → before the open.
         let t = cst.with_ymd_and_hms(2026, 1, 5, 8, 0, 0).unwrap();
         assert_eq!(elapsed_trading_minutes(t), 0);
+    }
+
+    /// An upstream failure must not turn into a cached empty result —
+    /// that used to blank the row for the whole cache TTL.
+    #[tokio::test]
+    async fn a_failed_upstream_call_yields_no_metrics() {
+        use crate::adapters::tickflow::TickflowClient;
+        let market: Arc<dyn MarketSource> = Arc::new(TickflowClient::disabled());
+        let mut redis: Option<&mut redis::aio::ConnectionManager> = None;
+        let codes = vec!["SH600519".to_string()];
+        let out = load_many(&market, redis, &codes, &HashMap::new(), 0).await;
+        assert!(
+            out.is_empty(),
+            "a failed upstream must not produce a metrics entry"
+        );
     }
 }

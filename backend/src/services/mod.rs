@@ -11,6 +11,7 @@ pub mod daily_metrics;
 pub mod indicators;
 pub mod instruments;
 pub mod kline;
+pub mod levels;
 pub mod messages;
 pub mod news;
 pub mod sandbox;

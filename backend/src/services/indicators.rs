@@ -208,6 +208,32 @@ pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
+/// Bollinger bands — `MA(period) ± mult × σ`.
+///
+/// The deviation is the population standard deviation of the window,
+/// which is what the charting packages use.
+pub fn boll(
+    closes: &[f64],
+    period: usize,
+    mult: f64,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+    let mid = sma(closes, period);
+    let mut upper = vec![None; closes.len()];
+    let mut lower = vec![None; closes.len()];
+    if period == 0 || closes.len() < period {
+        return (upper, mid, lower);
+    }
+    for i in (period - 1)..closes.len() {
+        let window = &closes[i + 1 - period..=i];
+        let mean = window.iter().sum::<f64>() / period as f64;
+        let var = window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / period as f64;
+        let sd = var.sqrt();
+        upper[i] = Some(mean + mult * sd);
+        lower[i] = Some(mean - mult * sd);
+    }
+    (upper, mid, lower)
+}
+
 /// RSI from pre-averaged gain / loss. A zero average loss means no
 /// downside in the window → RSI 100.
 fn rsi_value(avg_gain: f64, avg_loss: f64) -> f64 {

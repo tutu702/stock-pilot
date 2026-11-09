@@ -98,6 +98,9 @@ pub enum AppError {
     #[error("资源已存在")]
     ConflictDuplicate,
 
+    #[error("该股票已在自选中")]
+    ConflictAlreadyInWatchlist,
+
     #[error("自选已达上限")]
     QuotaExceeded,
 
@@ -159,6 +162,7 @@ impl AppError {
             Self::NotFoundGroup => "not_found.group",
 
             Self::ConflictDuplicate => "conflict.duplicate",
+            Self::ConflictAlreadyInWatchlist => "conflict.already_in_watchlist",
             Self::QuotaExceeded => "quota.exceeded",
 
             Self::ImportTooManyImages => "import.too_many_images",
@@ -210,7 +214,9 @@ impl AppError {
             Self::ImportUnrecognized => StatusCode::UNPROCESSABLE_ENTITY,
 
             // 409
-            Self::AuthEmailRegistered | Self::ConflictDuplicate => StatusCode::CONFLICT,
+            Self::AuthEmailRegistered
+            | Self::ConflictDuplicate
+            | Self::ConflictAlreadyInWatchlist => StatusCode::CONFLICT,
 
             // 423
             Self::AuthAccountLocked => StatusCode::LOCKED,
@@ -339,6 +345,11 @@ mod tests {
                 429,
             ),
             (AppError::UpstreamLlmError, "upstream.llm_error", 502),
+            (
+                AppError::ConflictAlreadyInWatchlist,
+                "conflict.already_in_watchlist",
+                409,
+            ),
             (AppError::RateLimitExceeded, "rate_limit.exceeded", 429),
             (AppError::Internal("boom".into()), "internal", 500),
         ];
@@ -352,8 +363,8 @@ mod tests {
                 err
             );
         }
-        // 25 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
-        assert_eq!(cases.len(), 25);
+        // 26 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
+        assert_eq!(cases.len(), 26);
     }
 
     #[test]

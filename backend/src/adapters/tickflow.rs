@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::market::{
-    Fundamentals, IndexQuote, IntradayPoint, KlineBar, KlineResponse, MarketSession, MarketStats,
+    Financials, IndexQuote, IntradayPoint, KlineBar, KlineResponse, MarketSession, MarketStats,
     MarketStatus, Quote, RankItem, RankResponse, CST,
 };
 
@@ -92,10 +92,104 @@ pub trait MarketSource: Send + Sync + 'static {
         to: Option<&str>,
     ) -> AppResult<KlineResponse>;
     async fn intraday(&self, code: &str) -> AppResult<Vec<IntradayPoint>>;
-    async fn fundamentals(&self, code: &str) -> AppResult<Fundamentals>;
+
+    /// Minute bars of one past trading day — `date` is `YYYY-MM-DD` in CST.
+    ///
+    /// The live intraday endpoint only serves the current session, so the
+    /// historical bars come from the minute K-line endpoint with a day
+    /// range. Sources that cannot serve history return an empty list.
+    async fn intraday_on(&self, _code: &str, _date: &str) -> AppResult<Vec<IntradayPoint>> {
+        Ok(Vec::new())
+    }
+    /// The financial statements of an instrument.
+    ///
+    /// The upstream splits them into five statements; the ratios live in
+    /// the metrics record, the revenue and profit in the income
+    /// statement. The price is not part of the payload — the service
+    /// folds it in.
+    async fn financials(&self, code: &str) -> AppResult<Financials>;
     async fn indices(&self) -> AppResult<Vec<IndexQuote>>;
     async fn stats(&self) -> AppResult<MarketStats>;
     async fn rank(&self, rank_type: &str, limit: u32) -> AppResult<RankResponse>;
+
+    /// Free-float share count of an instrument.
+    ///
+    /// The key level analysis turns the daily volume into a turnover rate
+    /// with it, which is what drives the chip distribution decay. Sources
+    /// that don't publish it return `None` — the analysis then falls back
+    /// to a plain volume profile.
+    async fn float_shares(&self, _code: &str) -> Option<f64> {
+        None
+    }
+}
+
+/// Mirrors of the upstream's financial records.
+///
+/// The SDK keeps the record fields private, so the payload is read back
+/// through JSON. The field names match the upstream's.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawMetrics {
+    period_end: Option<String>,
+    announce_date: Option<String>,
+    eps_basic: Option<f64>,
+    bps: Option<f64>,
+    ocfps: Option<f64>,
+    roe: Option<f64>,
+    roa: Option<f64>,
+    gross_margin: Option<f64>,
+    net_margin: Option<f64>,
+    revenue_yoy: Option<f64>,
+    net_income_yoy: Option<f64>,
+    debt_to_asset_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawIncome {
+    period_end: Option<String>,
+    announce_date: Option<String>,
+    revenue: Option<f64>,
+    net_income: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawBalance {
+    total_assets: Option<f64>,
+    total_liabilities: Option<f64>,
+    total_equity: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawCash {
+    net_operating_cash_flow: Option<f64>,
+    capex: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawShares {
+    total_shares: Option<f64>,
+    float_shares: Option<f64>,
+}
+
+/// The latest record of a financial statement, as JSON.
+fn latest_json<T: serde::Serialize>(
+    resp: Option<tickflow::resources::financials::FinancialResponse<T>>,
+) -> Option<serde_json::Value> {
+    let map = match resp? {
+        tickflow::resources::financials::FinancialResponse::Raw(m) => m,
+        tickflow::resources::financials::FinancialResponse::DataFrame(_) => return None,
+    };
+    let mut records: Vec<serde_json::Value> = map
+        .into_values()
+        .flatten()
+        .filter_map(|r| serde_json::to_value(r).ok())
+        .collect();
+    records.sort_by_key(|v| {
+        v.get("period_end")
+            .and_then(|p| p.as_str())
+            .unwrap_or_default()
+            .to_string()
+    });
+    records.pop()
 }
 
 /// Concrete adapter over the [`tickflow`] SDK.
@@ -507,51 +601,98 @@ impl MarketSource for TickflowClient {
         Ok(kline_data_to_intraday(&data))
     }
 
-    async fn fundamentals(&self, code: &str) -> AppResult<Fundamentals> {
+    async fn financials(&self, code: &str) -> AppResult<Financials> {
         let sym = to_sdk_symbol(code);
-        // Pull a fresh quote so pe_ttm / pb flow from the upstream payload
-        // when the upstream surfaces them; fall back to instrument metadata
-        // for industry / name.
-        let resp = with_retry("fundamentals", || self.inner.quotes().symbol(&sym).send())
-            .await
-            .map_err(sdk_err)?;
-        let map = match resp {
-            tickflow::model::QuoteResponse::Raw(m) => m,
-            tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
-        };
-        let q = map.get(&sym).ok_or(AppError::NotFoundStock)?;
 
-        // Industry / business line — SDK instruments endpoint carries
-        // `ext.listing_date`, `exchange`, but no `main_business`. We use
-        // the name as a fallback; the project-level StockDetail handler
-        // owns the richer fundamentals (it joins our own DB).
+        // The SDK's financial records keep their fields private, so they
+        // are round-tripped through JSON into the mirrors below.
+        let metrics = latest_json(
+            self.inner
+                .financials()
+                .metrics([sym.clone()], None)
+                .await
+                .ok(),
+        )
+            .and_then(|v| serde_json::from_value::<RawMetrics>(v).ok());
+        let income = latest_json(
+            self.inner
+                .financials()
+                .income([sym.clone()], None)
+                .await
+                .ok(),
+        )
+            .and_then(|v| serde_json::from_value::<RawIncome>(v).ok());
+        let balance = latest_json(
+            self.inner
+                .financials()
+                .balance_sheet([sym.clone()], None)
+                .await
+                .ok(),
+        )
+            .and_then(|v| serde_json::from_value::<RawBalance>(v).ok());
+        let cash = latest_json(
+            self.inner
+                .financials()
+                .cash_flow([sym.clone()], None)
+                .await
+                .ok(),
+        )
+            .and_then(|v| serde_json::from_value::<RawCash>(v).ok());
+        let shares = latest_json(
+            self.inner
+                .financials()
+                .shares([sym.clone()], None)
+                .await
+                .ok(),
+        )
+            .and_then(|v| serde_json::from_value::<RawShares>(v).ok());
+
+        // The listing date and the share counts live on the instrument.
         let inst = self.inner.instruments().get(&sym).send().await.ok();
-        let industry = inst
-            .as_ref()
-            .map(|i| i.exchange.clone())
-            .unwrap_or_default();
-        let name = inst
-            .as_ref()
-            .and_then(|i| i.name.clone())
-            .unwrap_or_default();
+        let (listing_date, inst_float_shares, inst_total_shares) = match inst.as_ref().map(|i| &i.ext) {
+            Some(tickflow::model::instrument::InstrumentExt::Cn(c)) => (
+                c.listing_date.clone(),
+                c.float_shares,
+                c.total_shares,
+            ),
+            _ => (None, None, None),
+        };
 
-        Ok(Fundamentals {
-            main_business: name,
-            industry,
-            pe_ttm: q
-                .ext
+        Ok(Financials {
+            period_end: metrics
                 .as_ref()
-                .and_then(|e| match e {
-                    tickflow::model::quote::QuoteExtension::Cn(c)
-                    | tickflow::model::quote::QuoteExtension::Us(c)
-                    | tickflow::model::quote::QuoteExtension::Hk(c) => c.change_pct,
-                })
-                .unwrap_or(0.0), // SDK exposes change_pct in ext; pe/pb come from a separate metrics endpoint we don't pull here
-            pb: 0.0,
-            roe: 0.0,
-            profit_growth_5y: Vec::new(),
-            dividend_yield: 0.0,
-            as_of: now_cst().date_naive().to_string(),
+                .and_then(|m| m.period_end.clone())
+                .or_else(|| income.as_ref().and_then(|i| i.period_end.clone())),
+            announce_date: metrics
+                .as_ref()
+                .and_then(|m| m.announce_date.clone())
+                .or_else(|| income.as_ref().and_then(|i| i.announce_date.clone())),
+            eps: metrics.as_ref().and_then(|m| m.eps_basic),
+            bps: metrics.as_ref().and_then(|m| m.bps),
+            ocfps: metrics.as_ref().and_then(|m| m.ocfps),
+            roe: metrics.as_ref().and_then(|m| m.roe),
+            roa: metrics.as_ref().and_then(|m| m.roa),
+            gross_margin: metrics.as_ref().and_then(|m| m.gross_margin),
+            net_margin: metrics.as_ref().and_then(|m| m.net_margin),
+            revenue_yoy: metrics.as_ref().and_then(|m| m.revenue_yoy),
+            net_income_yoy: metrics.as_ref().and_then(|m| m.net_income_yoy),
+            debt_to_asset_ratio: metrics.as_ref().and_then(|m| m.debt_to_asset_ratio),
+            revenue: income.as_ref().and_then(|i| i.revenue),
+            net_income: income.as_ref().and_then(|i| i.net_income),
+            total_assets: balance.as_ref().and_then(|b| b.total_assets),
+            total_liabilities: balance.as_ref().and_then(|b| b.total_liabilities),
+            total_equity: balance.as_ref().and_then(|b| b.total_equity),
+            net_operating_cash_flow: cash.as_ref().and_then(|c| c.net_operating_cash_flow),
+            capex: cash.as_ref().and_then(|c| c.capex),
+            total_shares: shares
+                .as_ref()
+                .and_then(|s| s.total_shares)
+                .or(inst_total_shares),
+            float_shares: shares
+                .as_ref()
+                .and_then(|s| s.float_shares)
+                .or(inst_float_shares),
+            listing_date,
         })
     }
 
@@ -696,6 +837,39 @@ impl MarketSource for TickflowClient {
             as_of,
         })
     }
+
+    async fn intraday_on(&self, code: &str, date: &str) -> AppResult<Vec<IntradayPoint>> {
+        let sym = to_sdk_symbol(code);
+        let Some((start, end)) = cst_day_range(date) else {
+            return Err(AppError::ValidationRequired);
+        };
+        let resp = with_retry("intraday_on", || {
+            self.inner
+                .klines()
+                .get(&sym)
+                .period(Period::M1)
+                .start_time(start)
+                .end_time(end)
+                .count(240)
+                .send()
+        })
+        .await
+        .map_err(sdk_err)?;
+        let data = match resp {
+            tickflow::model::kline::KlineResponse::Raw(d) => d,
+            tickflow::model::kline::KlineResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+        };
+        Ok(minute_bars_to_intraday(&data))
+    }
+
+    async fn float_shares(&self, code: &str) -> Option<f64> {
+        let sym = to_sdk_symbol(code);
+        let inst = self.inner.instruments().get(&sym).send().await.ok()?;
+        match inst.ext {
+            tickflow::model::instrument::InstrumentExt::Cn(c) => c.float_shares,
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,26 +898,13 @@ pub fn to_sdk_symbol(code: &str) -> String {
 
 /// Infer the exchange suffix of a bare 6-digit A-share ticker.
 ///
-/// | prefix | exchange | examples |
-/// |---|---|---|
-/// | `6`      | `SH` | 600519 贵州茅台, 688981 中芯国际 |
-/// | `5`      | `SH` | 510300 沪深 300 ETF |
-/// | `9`      | `SH` | 900xxx B 股 |
-/// | `0`,`3`  | `SZ` | 000001 平安银行, 300433 蓝思科技 |
-/// | `1`      | `SZ` | 159xxx ETF, 12xxxx 可转债 |
-/// | `2`      | `SZ` | 2xxxxx B 股 |
-/// | `4`,`8`  | `BJ` | 4xxxxx / 8xxxxx 北交所 |
+/// The mapping lives in [`crate::models::codes`] so the API layer and the
+/// SDK layer agree on which exchange a ticker belongs to.
 ///
 /// Index codes are ambiguous (`000001` is both 上证指数 and 平安银行) —
 /// callers that know the asset type must pass the prefixed form
 /// (`SH000001`) instead of a bare ticker.
-pub fn exchange_of(ticker: &str) -> &'static str {
-    match ticker.as_bytes().first() {
-        Some(b'6') | Some(b'5') | Some(b'9') => "SH",
-        Some(b'4') | Some(b'8') => "BJ",
-        _ => "SZ",
-    }
-}
+pub use crate::models::codes::exchange_of;
 
 /// Inverse of [`to_sdk_symbol`].
 pub fn from_sdk_symbol(sym: &str) -> String {
@@ -765,13 +926,10 @@ pub fn to_project_symbol(code: &str) -> String {
     if code.contains('.') {
         return from_sdk_symbol(code);
     }
-    if code.len() == 8 {
-        return code.to_string();
+    match crate::models::codes::normalize(code) {
+        Some(c) => c.symbol,
+        None => code.to_string(),
     }
-    if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
-        return format!("{}{code}", exchange_of(code));
-    }
-    code.to_string()
 }
 
 fn quote_from_sdk(q: SdkQuote) -> Quote {
@@ -888,6 +1046,46 @@ fn kline_data_to_bars(data: &KlineData) -> Vec<KlineBar> {
             amount: data.amount[i],
         })
         .collect()
+}
+
+/// The CST epoch-ms bounds of one calendar day, `None` for a malformed
+/// date.
+fn cst_day_range(date: &str) -> Option<(i64, i64)> {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let cst = chrono::FixedOffset::east_opt(8 * 3600)?;
+    let start = cst.from_local_datetime(&day.and_hms_opt(0, 0, 0)?).single()?;
+    let end = cst.from_local_datetime(&day.and_hms_opt(23, 59, 59)?).single()?;
+    Some((start.timestamp_millis(), end.timestamp_millis()))
+}
+
+/// Minute bars → intraday points.
+///
+/// The average price is the running VWAP (cumulative amount / cumulative
+/// volume) — the same line the trading terminals draw. The upstream
+/// reports the volume in 手 (lots of 100 shares) while the amount is in
+/// yuan, so the volume has to be scaled by 100 to get a price.
+fn minute_bars_to_intraday(data: &KlineData) -> Vec<IntradayPoint> {
+    const SHARES_PER_LOT: f64 = 100.0;
+    let n = data.close.len();
+    let mut out = Vec::with_capacity(n);
+    let mut cum_amount = 0.0f64;
+    let mut cum_volume = 0.0f64;
+    for i in 0..n {
+        cum_amount += data.amount[i];
+        cum_volume += data.volume[i] as f64;
+        let avg_price = if cum_volume > 0.0 {
+            cum_amount / (cum_volume * SHARES_PER_LOT)
+        } else {
+            data.close[i]
+        };
+        out.push(IntradayPoint {
+            ts: timestamp_to_cst(data.timestamp[i]).to_rfc3339(),
+            price: data.close[i],
+            volume: data.volume[i],
+            avg_price,
+        });
+    }
+    out
 }
 
 fn kline_data_to_intraday(data: &KlineData) -> Vec<IntradayPoint> {

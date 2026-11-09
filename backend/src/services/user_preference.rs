@@ -125,7 +125,11 @@ pub async fn delete(state: &AppState, user_id: Uuid, key: &str) -> AppResult<()>
 pub fn is_allowed_key(key: &str) -> bool {
     matches!(
         key,
-        "watchlist.columns" | "watchlist.view" | "watchlist.columns.v2"
+        "watchlist.columns"
+            | "watchlist.view"
+            | "watchlist.columns.v2"
+            | "watchlist.columns.v3"
+            | "watchlist.groups_in_nav"
     )
 }
 
@@ -140,6 +144,8 @@ mod tests {
         assert!(is_allowed_key("watchlist.columns"));
         assert!(is_allowed_key("watchlist.view"));
         assert!(is_allowed_key("watchlist.columns.v2"));
+        assert!(is_allowed_key("watchlist.columns.v3"));
+        assert!(is_allowed_key("watchlist.groups_in_nav"));
     }
 
     #[test]

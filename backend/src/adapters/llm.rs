@@ -349,20 +349,13 @@ async fn stream_once(
 
         // Frames are separated by a blank line (`\n\n`); CRLF is also
         // accepted for servers that don't normalise.
-        loop {
-            if let Some(idx) = find_blank_line(&buffer) {
-                let raw: String = buffer.drain(..idx).collect();
-                // Strip the trailing blank line(s).
-                let trimmed = raw.trim_end_matches('\n').trim_end_matches('\r');
-                if let Some(event) = parse_sse_frame(trimmed) {
-                    match handle_sse_event(event, tx).await {
-                        FrameOutcome::Continue => {}
-                        FrameOutcome::Closed => return StreamOutcome::Done,
-                        FrameOutcome::Errored => return StreamOutcome::Done,
-                    }
+        while let Some(frame) = take_frame(&mut buffer) {
+            if let Some(event) = parse_sse_frame(&frame) {
+                match handle_sse_event(event, tx).await {
+                    FrameOutcome::Continue => {}
+                    FrameOutcome::Closed => return StreamOutcome::Done,
+                    FrameOutcome::Errored => return StreamOutcome::Done,
                 }
-            } else {
-                break;
             }
         }
     }
@@ -453,12 +446,34 @@ struct RawToolCall {
     arguments: Value,
 }
 
-fn find_blank_line(s: &str) -> Option<usize> {
-    // Find the first occurrence of `\n\n` or `\r\n\r\n`.
+/// Locate the next frame separator in `s`.
+///
+/// Returns the byte index where the frame ends and the length of the
+/// separator itself (`\n\n` or `\r\n\r\n`). The caller must consume both
+/// — leaving the separator in the buffer makes the next lookup match at
+/// index 0 with an empty frame, and the parse loop spins forever.
+fn find_blank_line(s: &str) -> Option<(usize, usize)> {
     if let Some(idx) = s.find("\n\n") {
-        return Some(idx);
+        return Some((idx, 2));
     }
-    s.find("\r\n\r\n")
+    s.find("\r\n\r\n").map(|idx| (idx, 4))
+}
+
+/// Pull the next complete SSE frame out of `buffer`.
+///
+/// Returns `None` while the buffer holds only a partial frame. The
+/// separator is consumed together with the frame — otherwise the next
+/// call would match the same separator at index 0, return an empty
+/// frame, and spin forever without consuming any input.
+fn take_frame(buffer: &mut String) -> Option<String> {
+    let (idx, sep_len) = find_blank_line(buffer)?;
+    let raw: String = buffer.drain(..idx).collect();
+    let _: String = buffer.drain(..sep_len).collect();
+    Some(
+        raw.trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string(),
+    )
 }
 
 fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
@@ -577,14 +592,25 @@ fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
 }
 
 fn parse_usage(v: Option<&Value>) -> Option<Usage> {
-    let v = v?;
+    // `"usage": null` is what most providers put on every chunk except
+    // the last one (DeepSeek does exactly that). It means "no usage
+    // yet" — not "a usage of zero". Treating it as a zeroed usage made
+    // the consumer treat the *first* chunk as the final one and close
+    // the stream before a single token arrived.
+    let obj = v?.as_object()?;
+    let field = |name: &str| obj.get(name).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    let prompt_tokens = field("prompt_tokens");
+    let completion_tokens = field("completion_tokens");
+    let total_tokens = field("total_tokens");
+    // An object without any token counter carries no information — the
+    // stream must not be terminated on it.
+    if prompt_tokens == 0 && completion_tokens == 0 && total_tokens == 0 {
+        return None;
+    }
     Some(Usage {
-        prompt_tokens: v.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-        completion_tokens: v
-            .get("completion_tokens")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0) as u32,
-        total_tokens: v.get("total_tokens").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
     })
 }
 
@@ -693,6 +719,109 @@ mod tests {
             parse_sse_frame(frame).unwrap(),
             ParsedSseEvent::Done
         ));
+    }
+
+    /// DeepSeek (and most OpenAI-compatible servers) put `"usage": null`
+    /// on every chunk but the last. Reading that as a zeroed usage made
+    /// the consumer treat the *first* chunk as the final one — the stream
+    /// closed before a single token was emitted and the UI showed an
+    /// empty reply.
+    #[test]
+    fn a_null_usage_is_not_a_usage() {
+        assert!(parse_usage(Some(&serde_json::json!(null))).is_none());
+        assert!(parse_usage(Some(&serde_json::json!({}))).is_none());
+        let u = parse_usage(Some(&serde_json::json!({
+            "prompt_tokens": 90,
+            "completion_tokens": 2048,
+            "total_tokens": 2138,
+        })))
+        .expect("real usage");
+        assert_eq!(u.total_tokens, 2138);
+        assert_eq!(u.completion_tokens, 2048);
+    }
+
+    /// A chunk whose usage is null must not terminate the stream — the
+    /// content delta in the same chunk still has to be delivered.
+    #[test]
+    fn a_null_usage_chunk_keeps_its_content() {
+        let frame = r#"data: {"choices":[{"delta":{"content":"你好","reasoning_content":null}}],"usage":null}"#;
+        match parse_sse_frame(frame).unwrap() {
+            ParsedSseEvent::Chunk { content, usage, .. } => {
+                assert_eq!(content.as_deref(), Some("你好"));
+                assert!(usage.is_none(), "null usage must not be reported");
+            }
+            _ => panic!("expected chunk"),
+        }
+    }
+
+    /// The frame splitter must consume the separator along with the
+    /// frame. Leaving it behind made every lookup match at index 0 with
+    /// an empty frame, so the parse loop spun forever and the stream
+    /// never delivered a token.
+    #[test]
+    fn take_frame_consumes_the_separator() {
+        let mut buf = String::from("data: one\n\ndata: two\n\npartial");
+        assert_eq!(take_frame(&mut buf).as_deref(), Some("data: one"));
+        assert_eq!(take_frame(&mut buf).as_deref(), Some("data: two"));
+        // The trailing partial frame has no separator yet.
+        assert_eq!(take_frame(&mut buf), None);
+        assert_eq!(buf, "partial");
+    }
+
+    #[test]
+    fn take_frame_handles_crlf_separators() {
+        let mut buf = String::from("data: one\r\n\r\ndata: two\r\n\r\n");
+        assert_eq!(take_frame(&mut buf).as_deref(), Some("data: one"));
+        assert_eq!(take_frame(&mut buf).as_deref(), Some("data: two"));
+        assert_eq!(take_frame(&mut buf), None);
+    }
+
+    /// A realistic DeepSeek body: a long run of reasoning chunks, then the
+    /// content chunks, then the final usage frame. Every content delta
+    /// must come out, in order.
+    #[test]
+    fn a_reasoning_model_body_yields_every_content_delta() {
+        let mut body = String::new();
+        body.push_str(
+            r#"data: {"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":"思考"}}],"usage":null}"#,
+        );
+        body.push_str("\n\n");
+        body.push_str(
+            r#"data: {"choices":[{"delta":{"content":"你好","reasoning_content":null}}],"usage":null}"#,
+        );
+        body.push_str("\n\n");
+        body.push_str(
+            r#"data: {"choices":[{"delta":{"content":"世界","reasoning_content":null}}],"usage":null}"#,
+        );
+        body.push_str("\n\n");
+        body.push_str(
+            r#"data: {"choices":[{"delta":{"content":"","reasoning_content":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":7,"total_tokens":16}}"#,
+        );
+        body.push_str("\n\n");
+
+        let mut buffer = body.clone();
+        let mut content = String::new();
+        let mut usage = None;
+        let mut frames = 0;
+        while let Some(frame) = take_frame(&mut buffer) {
+            frames += 1;
+            if let ParsedSseEvent::Chunk {
+                content: c,
+                usage: u,
+                ..
+            } = parse_sse_frame(&frame).unwrap()
+            {
+                if let Some(c) = c {
+                    content.push_str(&c);
+                }
+                if u.is_some() {
+                    usage = u;
+                }
+            }
+        }
+        assert_eq!(frames, 4);
+        assert_eq!(content, "你好世界");
+        assert_eq!(usage.map(|u| u.total_tokens), Some(16));
     }
 
     #[test]

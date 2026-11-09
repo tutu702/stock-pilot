@@ -24,6 +24,7 @@ use tracing::{debug, warn};
 
 use crate::adapters::tickflow::MarketSource;
 use crate::error::{AppError, AppResult};
+use crate::models::codes::Code;
 use crate::models::market::{KlineBar, KlineIndicators, KlineResponse, CST};
 use crate::services::indicators;
 
@@ -73,12 +74,16 @@ impl<'a> KlineService<'a> {
     /// Build the full kline payload for one (code, period, range). Hits
     /// Redis cache first; on miss, fetches from upstream and computes
     /// indicators. `redis` is `None` in tests / Redis-less dev.
+    ///
+    /// The cache key and the echoed `code` use the bare ticker; the
+    /// upstream call uses the exchange symbol.
     pub async fn compute(
         &self,
-        code: &str,
+        code: &Code,
         period: &str,
         from: Option<&str>,
         to: Option<&str>,
+        float_shares: Option<f64>,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<KlineResponse> {
         validate_period(period)?;
@@ -93,7 +98,7 @@ impl<'a> KlineService<'a> {
         }
         validate_minute_range(period, to_date, today_cst)?;
 
-        let cache_key = cache_key(code, period, to_date);
+        let cache_key = cache_key(&code.bare, period, from, to_date);
         // We split the Redis borrow so both halves (read + write) share
         // a single mutable handle. `ConnectionManager` is cheaply cloneable
         // but cloning inside this hot path would burn an allocation per
@@ -119,14 +124,16 @@ impl<'a> KlineService<'a> {
         self.metrics.record_miss();
 
         // 2. Upstream fetch.
-        let upstream = self.market.kline(code, period, None, None).await?;
+        let upstream = self.market.kline(&code.symbol, period, None, None).await?;
 
-        // 3. Build the response with computed indicators.
-        let indicators = compute_indicators(&upstream.bars);
+        // 3. Restrict to the requested window, then build the response
+        //    with the indicators computed over the same bars.
+        let bars = filter_by_date(upstream.bars, from, to);
+        let indicators = compute_indicators(&bars, float_shares);
         let resp = KlineResponse {
             period: period.to_string(),
-            code: code.to_string(),
-            bars: upstream.bars,
+            code: code.bare.clone(),
+            bars,
             indicators,
         };
 
@@ -186,16 +193,35 @@ fn today_date_cst() -> NaiveDate {
     now.date_naive()
 }
 
-fn cache_key(code: &str, period: &str, to_date: NaiveDate) -> String {
-    format!("kline:{code}:{period}:{to_date}")
+fn cache_key(code: &str, period: &str, from: Option<&str>, to_date: NaiveDate) -> String {
+    // `v2` — the payload gained the RSI / Bollinger / turnover fields;
+    // older entries would decode without them.
+    format!(
+        "kline:v2:{code}:{period}:{}:{to_date}",
+        from.unwrap_or("-")
+    )
+}
+
+/// Keep the bars inside the `YYYY-MM-DD` range. ISO dates compare
+/// lexicographically, so a plain string comparison is enough.
+fn filter_by_date(
+    bars: Vec<KlineBar>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Vec<KlineBar> {
+    bars.into_iter()
+        .filter(|b| from.map(|f| b.ts.as_str() >= f).unwrap_or(true))
+        .filter(|b| to.map(|t| b.ts.as_str() <= t).unwrap_or(true))
+        .collect()
 }
 
 /// Pure computation — exported (and tested) so the route layer can also
 /// compute indicators offline when running with a `disabled()` client.
-pub fn compute_indicators(bars: &[KlineBar]) -> KlineIndicators {
+pub fn compute_indicators(bars: &[KlineBar], float_shares: Option<f64>) -> KlineIndicators {
     let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
     let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
+    let volumes: Vec<f64> = bars.iter().map(|b| b.volume as f64).collect();
 
     let ma5 = indicators::sma(&closes, 5);
     let ma10 = indicators::sma(&closes, 10);
@@ -203,6 +229,21 @@ pub fn compute_indicators(bars: &[KlineBar]) -> KlineIndicators {
     let ma60 = indicators::sma(&closes, 60);
     let (diff, dea, hist) = indicators::macd(&closes, 12, 26, 9);
     let (k, d, j) = indicators::kdj(&highs, &lows, &closes, 9, 3, 3);
+    let rsi = indicators::rsi(&closes, 14);
+    let (boll_upper, boll_mid, boll_lower) = indicators::boll(&closes, 20, 2.0);
+    let vol_ma5 = indicators::sma(&volumes, 5);
+    let vol_ma10 = indicators::sma(&volumes, 10);
+
+    // Turnover rate — the volume is reported in 手, the share count in
+    // shares, so the volume is scaled by 100 before the percentage.
+    let turnover = float_shares
+        .filter(|s| *s > 0.0)
+        .map(|shares| {
+            bars.iter()
+                .map(|b| Some(b.volume as f64 * 100.0 / shares * 100.0))
+                .collect()
+        })
+        .unwrap_or_else(|| vec![None; bars.len()]);
 
     KlineIndicators {
         ma5,
@@ -211,17 +252,61 @@ pub fn compute_indicators(bars: &[KlineBar]) -> KlineIndicators {
         ma60,
         macd: crate::models::market::MacdSet { diff, dea, hist },
         kdj: crate::models::market::KdjSet { k, d, j },
+        rsi,
+        boll: crate::models::market::BollSet {
+            upper: boll_upper,
+            mid: boll_mid,
+            lower: boll_lower,
+        },
+        vol_ma5,
+        vol_ma10,
+        turnover,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bar(ts: &str, close: f64) -> KlineBar {
+        KlineBar {
+            ts: ts.to_string(),
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 100,
+            amount: close * 100.0,
+        }
+    }
     use crate::adapters::tickflow::{MarketSource, TickflowClient};
 
     fn fixture() -> (Arc<dyn MarketSource>, Arc<CacheMetrics>) {
         let market: Arc<dyn MarketSource> = Arc::new(TickflowClient::disabled());
         (market, Arc::new(CacheMetrics::default()))
+    }
+
+    /// The code used by the kline tests — `600519` / `SH600519`.
+    fn code() -> Code {
+        crate::models::codes::normalize("SH600519").expect("valid code")
+    }
+
+    #[test]
+    fn date_filter_keeps_only_the_bars_of_the_range() {
+        let bars = vec![
+            bar("2026-01-05", 10.0),
+            bar("2026-02-10", 11.0),
+            bar("2026-03-15", 12.0),
+        ];
+        let filtered = filter_by_date(bars, Some("2026-02-01"), Some("2026-03-01"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].ts, "2026-02-10");
+    }
+
+    #[test]
+    fn date_filter_without_a_range_keeps_everything() {
+        let bars = vec![bar("2026-01-05", 10.0), bar("2026-02-10", 11.0)];
+        assert_eq!(filter_by_date(bars, None, None).len(), 2);
     }
 
     #[test]
@@ -237,7 +322,7 @@ mod tests {
     #[test]
     fn empty_bars_yield_all_null_indicators() {
         // Suspended / IPO-late case (AC §6).
-        let ind = compute_indicators(&[]);
+        let ind = compute_indicators(&[], None);
         assert!(ind.ma5.is_empty());
         assert!(ind.ma10.is_empty());
         assert!(ind.ma60.is_empty());
@@ -263,7 +348,7 @@ mod tests {
                 amount: 0.0,
             })
             .collect();
-        let ind = compute_indicators(&bars);
+        let ind = compute_indicators(&bars, None);
         assert_eq!(ind.ma5.len(), 30);
         assert_eq!(ind.ma60.len(), 30);
         // MA60: only 30 bars, period 60 → entire series is warm-up.
@@ -290,7 +375,7 @@ mod tests {
         let today = today_date_cst();
         let yesterday = today.pred_opt().unwrap();
         let res = svc
-            .compute("SH600519", "1m", None, Some(&yesterday.to_string()), None)
+            .compute(&code(), "1m", None, Some(&yesterday.to_string()), None, None)
             .await;
         assert!(matches!(res, Err(AppError::ValidationOutOfRange)));
     }
@@ -307,7 +392,7 @@ mod tests {
         // that the period validation passes (not UpstreamTickflow).
         let today = today_date_cst();
         let res = svc
-            .compute("SH600519", "5m", None, Some(&today.to_string()), None)
+            .compute(&code(), "5m", None, Some(&today.to_string()), None, None)
             .await;
         assert!(matches!(res, Err(AppError::UpstreamTickflow)));
     }
@@ -319,7 +404,7 @@ mod tests {
             market: &market,
             metrics,
         };
-        let res = svc.compute("SH600519", "2y", None, None, None).await;
+        let res = svc.compute(&code(), "2y", None, None, None, None).await;
         assert!(matches!(res, Err(AppError::ValidationRequired)));
     }
 
@@ -331,7 +416,7 @@ mod tests {
             metrics,
         };
         let res = svc
-            .compute("SH600519", "day", Some("not-a-date"), None, None)
+            .compute(&code(), "day", Some("not-a-date"), None, None, None)
             .await;
         assert!(matches!(res, Err(AppError::ValidationRequired)));
     }
@@ -345,10 +430,11 @@ mod tests {
         };
         let res = svc
             .compute(
-                "SH600519",
+                &code(),
                 "day",
                 Some("2026-12-01"),
                 Some("2026-11-01"),
+                None,
                 None,
             )
             .await;

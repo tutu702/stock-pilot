@@ -37,7 +37,12 @@ use crate::crypto;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// Fixed disclaimer appended to every assistant message (SPEC §5.8).
+/// Fixed disclaimer shown at the bottom of every assistant bubble.
+///
+/// The web client renders it as its own element (AC §7), so it is NOT
+/// appended to the persisted message content — doing that showed the
+/// disclaimer twice, once inline in the text and once as the styled
+/// footer.
 pub const DISCLAIMER: &str = "本回答由 AI 生成，仅供参考，不构成投资建议。";
 
 /// How many messages to send to the LLM as context (SPEC §4.9).
@@ -667,14 +672,8 @@ pub async fn begin_stream(
         .execute(&db)
         .await;
 
-        // Append the disclaimer if the message completed cleanly.
-        if final_status == "done" {
-            let _ = sqlx::query("UPDATE messages SET content = content || $2 WHERE id = $1")
-                .bind(assistant_id)
-                .bind(DISCLAIMER)
-                .execute(&db)
-                .await;
-        }
+        // The disclaimer is rendered by the client (AC §7) — the stored
+        // content stays the model's own answer.
 
         if !last_event_was_error && !cancel_for_task.is_cancelled() {
             let _ = sse_tx

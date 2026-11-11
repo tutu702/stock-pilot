@@ -63,6 +63,8 @@ export function WatchlistTable({
   isInSelectedGroup,
 }: WatchlistTableProps) {
   const [sort, setSort] = useState<SortState>({ key: 'pct', dir: 'desc' });
+  // The row waiting for the delete confirmation — its code, or null.
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   /** The sortable column def matching the current sort key. */
   const sortColumn = useMemo(
@@ -77,6 +79,18 @@ export function WatchlistTable({
       if (prev.dir === 'asc') return { key, dir: null };
       return { key, dir: 'desc' };
     });
+  }
+
+  /**
+   * Move a row to the top of the watchlist.
+   *
+   * The server bumps `added_at`, but the table sorts by the change
+   * percentage by default — the row would not appear to move. Switching
+   * the sort back to the watchlist order makes the move visible.
+   */
+  function handleMoveTop(row: EnrichedRow) {
+    setSort({ key: null, dir: null });
+    onMoveTop(row);
   }
 
   const sortedRows = useMemo(() => {
@@ -117,6 +131,7 @@ export function WatchlistTable({
               key={col.id}
               type="button"
               role="columnheader"
+              data-column={col.id}
               aria-sort={
                 active
                   ? sort.dir === 'asc'
@@ -202,22 +217,39 @@ export function WatchlistTable({
                           </svg>
                         </button>
                       )}
+                      {confirmRemove === row.code ? (
+                        <button
+                          type="button"
+                          className={`${styles.rowAction} ${styles.rowActionConfirm}`}
+                          onClick={() => {
+                            setConfirmRemove(null);
+                            onRemove(row);
+                          }}
+                          onMouseLeave={() => setConfirmRemove(null)}
+                          aria-label={`确认将 ${row.name} 移出自选`}
+                          title="确认移出自选"
+                          data-testid={`remove-confirm-${row.code}`}
+                        >
+                          确认
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.rowAction}
+                          onClick={() => setConfirmRemove(row.code)}
+                          aria-label={`将 ${row.name} 移出自选`}
+                          title="移出自选"
+                          data-testid={`remove-${row.code}`}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M5 12h14" />
+                          </svg>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={styles.rowAction}
-                        onClick={() => onRemove(row)}
-                        aria-label={`将 ${row.name} 移出自选`}
-                        title="移出自选"
-                        data-testid={`remove-${row.code}`}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M5 12h14" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.rowAction}
-                        onClick={() => onMoveTop(row)}
+                        onClick={() => handleMoveTop(row)}
                         aria-label={`将 ${row.name} 移到顶部`}
                         title="移到顶部"
                         data-testid={`move-top-${row.code}`}
@@ -237,7 +269,7 @@ export function WatchlistTable({
               // Signal column — a row of pills.
               if (Array.isArray(value)) {
                 return (
-                  <div key={col.id} className={styles.cell}>
+                  <div key={col.id} className={`${styles.cell} ${styles.signalCell}`}>
                     <span className={styles.signalList}>
                       {value.map((s) => (
                         <span

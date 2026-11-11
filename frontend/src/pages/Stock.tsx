@@ -5,12 +5,13 @@
  *   ┌───────────────────────────────────────────────────────────┐
  *   │ 名称   代码          现价 ………  ★  🔍                       │
  *   ├───────────────────────────────────────────────────────────┤
- *   │ [分时] [K线] [基本面] [新闻] [筹码]                          │
+ *   │ [关键价位] [分时] [K线] [基本面] [新闻] [筹码]               │
  *   ├───────────────────────────────────────────────────────────┤
  *   │ tab content                                                │
  *   └───────────────────────────────────────────────────────────┘
  *
  * Tabs:
+ *   关键价位 — 日 K + 11 类关键价位(成交密集区/枢轴点/前高前低/通道…)
  *   分时     — intraday line via /stocks/:code/intraday
  *   K线      — Canvas chart with 6 periods + MA5/10/20/60 + zoom
  *   基本面   — /stocks/:code/fundamentals
@@ -21,34 +22,38 @@
  * 🔍 navigates to /home with a stock attachment the AI chat can pick up.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import KlineChart, { KlineIndicatorOverlay, sma } from '../components/KlineChart';
 import { QuoteNumber } from '../components/QuoteNumber';
+import KeyLevelsPanel from '../components/stock/KeyLevelsPanel';
+import QuoteWindow from '../components/stock/QuoteWindow';
+import type { DateRange } from '../components/stock/DateRangePicker';
 import { useQuote } from '../hooks/useQuote';
-import {
-  Fundamentals,
-  KlineBar,
-  KlinePeriod,
-  stocksApi,
-} from '../api/stocks';
+import { Fundamentals, stocksApi } from '../api/stocks';
 import { watchlistApi } from '../api/watchlist';
 import { useWatchlist } from '../lib/useSharedQueries';
 import styles from './Stock.module.css';
 
-type Tab = 'intraday' | 'kline' | 'fundamentals' | 'news' | 'chips';
+type Tab = 'quote' | 'levels' | 'fundamentals' | 'news';
+
+/** `YYYY-MM-DD` of the day `months` months ago. */
+function monthsAgo(months: number): string {
+  const date = new Date();
+  date.setMonth(date.getMonth() - months);
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 const TABS: Array<{ key: Tab; label: string }> = [
-  { key: 'intraday', label: '分时' },
-  { key: 'kline', label: 'K线' },
+  { key: 'quote', label: '行情' },
+  { key: 'levels', label: '关键价位' },
   { key: 'fundamentals', label: '基本面' },
   { key: 'news', label: '新闻' },
-  { key: 'chips', label: '筹码' },
 ];
-
-const KLINE_PERIODS: KlinePeriod[] = ['1m', '5m', '15m', '30m', '1h', 'day', 'week', 'month'];
 
 export default function StockPage() {
   const { code = '' } = useParams<{ code: string }>();
@@ -69,11 +74,11 @@ export function StockDetailContent({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<Tab>('intraday');
-  const [period, setPeriod] = useState<KlinePeriod>('day');
-  const [indicators, setIndicators] = useState<Set<'ma5' | 'ma10' | 'ma20' | 'ma60'>>(
-    new Set(['ma5', 'ma10', 'ma20', 'ma60']),
-  );
+  const [tab, setTab] = useState<Tab>('quote');
+  // The window is shared by the quote window and the key level analysis.
+  // It opens on the last six months — long enough for the trend lines,
+  // short enough for the candles to stay readable.
+  const [range, setRange] = useState<DateRange>({ from: monthsAgo(6), to: '' });
 
   const { quote, detail, isLoading, isError, refetch } = useQuote(code, { pollMs: 3000 });
 
@@ -100,37 +105,11 @@ export function StockDetailContent({
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['watchlist'] }),
   });
 
-  // K-line fetch + indicator overlays.
-  const kline = useQuery({
-    queryKey: ['stocks', code, 'kline', period],
-    queryFn: () => stocksApi.kline(code, { period }),
-    enabled: tab === 'kline' && Boolean(code),
-  });
-
-  const intraday = useQuery({
-    queryKey: ['stocks', code, 'intraday'],
-    queryFn: () => stocksApi.intraday(code),
-    enabled: tab === 'intraday' && Boolean(code),
-  });
-
   const fundamentals = useQuery({
     queryKey: ['stocks', code, 'fundamentals'],
     queryFn: () => stocksApi.fundamentals(code),
     enabled: tab === 'fundamentals' && Boolean(code),
   });
-
-  // Indicator overlays — derived from bars.
-  const indicatorOverlays: KlineIndicatorOverlay[] = useMemo(() => {
-    const bars = kline.data?.bars ?? [];
-    const overlays: KlineIndicatorOverlay[] = [];
-    if (indicators.has('ma5')) overlays.push({ key: 'ma5', color: '#1e5eff', values: sma(bars, 5) });
-    if (indicators.has('ma10')) overlays.push({ key: 'ma10', color: '#f5a623', values: sma(bars, 10) });
-    if (indicators.has('ma20')) overlays.push({ key: 'ma20', color: '#c8323a', values: sma(bars, 20) });
-    if (indicators.has('ma60')) overlays.push({ key: 'ma60', color: '#117a3f', values: sma(bars, 60) });
-    return overlays;
-  }, [kline.data, indicators]);
-
-  const intradaySeries = useMemo(() => intraday.data?.points ?? [], [intraday.data]);
 
   function aiSearch() {
     const attachment = encodeURIComponent(JSON.stringify({ type: 'stock', code }));
@@ -163,10 +142,13 @@ export function StockDetailContent({
             <div className={styles.code}>{detail?.code ?? code}</div>
           </div>
           <div className={styles.priceBlock}>
-            <QuoteNumber value={quote?.price} change={quote?.change} mode="price" precision={2} />
-            <div className={styles.changeRow}>
+            <div className={styles.priceRow}>
+              <QuoteNumber value={quote?.price} change={quote?.change} mode="price" precision={2} />
               <QuoteNumber value={quote?.change} mode="change" />
               <QuoteNumber value={quote?.change_pct} mode="change-pct" precision={2} />
+              {quote?.turnover_pct !== undefined && (
+                <span className={styles.turnover}>换手 {quote.turnover_pct.toFixed(2)}%</span>
+              )}
             </div>
           </div>
         </div>
@@ -198,26 +180,6 @@ export function StockDetailContent({
         </div>
       </header>
 
-      {quote && (
-        <section className={styles.quoteStrip} data-testid="quote-strip">
-          <QuoteStat label="今开" value={quote.open} mode="flat" />
-          <QuoteStat label="昨收" value={quote.prev_close} mode="flat" />
-          <QuoteStat label="最高" value={quote.high} mode="flat" />
-          <QuoteStat label="最低" value={quote.low} mode="flat" />
-          <QuoteStat label="成交量" value={quote.volume} mode="flat" precision={0} />
-          <QuoteStat label="成交额" value={quote.amount} mode="flat" precision={0} />
-          {quote.turnover_pct !== undefined && (
-            <QuoteStat label="换手率" value={quote.turnover_pct} mode="flat" precision={2} suffix="%" />
-          )}
-          {quote.pe_ttm !== undefined && (
-            <QuoteStat label="PE TTM" value={quote.pe_ttm} mode="flat" precision={2} />
-          )}
-          {quote.pb !== undefined && (
-            <QuoteStat label="PB" value={quote.pb} mode="flat" precision={2} />
-          )}
-        </section>
-      )}
-
       <nav className={styles.tabs} role="tablist">
         {TABS.map((t) => (
           <button
@@ -233,57 +195,17 @@ export function StockDetailContent({
       </nav>
 
       <section className={styles.panel}>
-        {tab === 'intraday' && (
-          <IntradayPanel points={intradaySeries} loading={intraday.isLoading} error={intraday.isError} onRetry={intraday.refetch} />
+        {tab === 'quote' && (
+          <QuoteWindow code={code} range={range} onRangeChange={setRange} />
         )}
-        {tab === 'kline' && (
-          <KlinePanel
-            bars={kline.data?.bars ?? []}
-            indicators={indicatorOverlays}
-            period={period}
-            onPeriodChange={setPeriod}
-            enabledIndicators={indicators}
-            onToggleIndicator={(k) => {
-              const next = new Set(indicators);
-              if (next.has(k)) next.delete(k);
-              else next.add(k);
-              setIndicators(next);
-            }}
-            loading={kline.isLoading}
-            error={kline.isError}
-            onRetry={kline.refetch}
-          />
+        {tab === 'levels' && (
+          <KeyLevelsPanel code={code} close={quote?.price} range={range} onRangeChange={setRange} />
         )}
         {tab === 'fundamentals' && (
           <FundamentalsPanel data={fundamentals.data} loading={fundamentals.isLoading} error={fundamentals.isError} onRetry={fundamentals.refetch} />
         )}
         {tab === 'news' && <Placeholder label="新闻模块将在后续 Issue 中接入" />}
-        {tab === 'chips' && <Placeholder label="筹码分布模块将在后续 Issue 中接入" />}
       </section>
-    </div>
-  );
-}
-
-function QuoteStat({
-  label,
-  value,
-  mode,
-  precision = 2,
-  suffix,
-}: {
-  label: string;
-  value: number | null | undefined;
-  mode: 'flat' | 'change' | 'change-pct' | 'price';
-  precision?: number;
-  suffix?: string;
-}) {
-  return (
-    <div className={styles.statItem}>
-      <div className={styles.statLabel}>{label}</div>
-      <div className={styles.statValue}>
-        <QuoteNumber value={value} mode={mode} precision={precision} />
-        {suffix && <span className={styles.suffix}>{suffix}</span>}
-      </div>
     </div>
   );
 }
@@ -291,148 +213,6 @@ function QuoteStat({
 // ---------------------------------------------------------------------------
 // Tab panels
 // ---------------------------------------------------------------------------
-
-function IntradayPanel({
-  points,
-  loading,
-  error,
-  onRetry,
-}: {
-  points: { ts: string; price: number; avg_price: number }[];
-  loading: boolean;
-  error: boolean;
-  onRetry: () => void;
-}) {
-  if (loading) return <div className={styles.placeholder}>加载分时数据…</div>;
-  if (error) {
-    return (
-      <div className={styles.errorInline}>
-        <span>分时数据加载失败</span>
-        <button type="button" onClick={onRetry}>重试</button>
-      </div>
-    );
-  }
-  if (points.length === 0) {
-    return <div className={styles.placeholder}>暂无分时数据</div>;
-  }
-  return (
-    <div className={styles.intradayWrap}>
-      <IntradaySparkline points={points} />
-      <ol className={styles.intradayList}>
-        {points.slice(-10).reverse().map((p) => (
-          <li key={p.ts}>
-            <span className={styles.muted}>{p.ts.slice(11, 16)}</span>
-            <QuoteNumber value={p.price} mode="flat" precision={2} />
-            <span className={styles.muted}>均价 {p.avg_price.toFixed(2)}</span>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-function IntradaySparkline({ points }: { points: { price: number }[] }) {
-  const width = 720;
-  const height = 200;
-  if (points.length < 2) {
-    return <svg width={width} height={height} role="img" aria-label="分时图" />;
-  }
-  const min = Math.min(...points.map((p) => p.price));
-  const max = Math.max(...points.map((p) => p.price));
-  const span = max - min || 1;
-  const step = width / (points.length - 1);
-  const path = points.map((p, i) => {
-    const x = i * step;
-    const y = height - ((p.price - min) / span) * height;
-    return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-  const open = points[0].price;
-  const last = points[points.length - 1].price;
-  const color = last >= open ? 'var(--up)' : 'var(--down)';
-  return (
-    <svg width="100%" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="分时图" className={styles.intradaySvg}>
-      <path d={path} fill="none" stroke={color} strokeWidth={1.5} />
-    </svg>
-  );
-}
-
-function KlinePanel({
-  bars,
-  indicators,
-  period,
-  onPeriodChange,
-  enabledIndicators,
-  onToggleIndicator,
-  loading,
-  error,
-  onRetry,
-}: {
-  bars: KlineBar[];
-  indicators: KlineIndicatorOverlay[];
-  period: KlinePeriod;
-  onPeriodChange: (p: KlinePeriod) => void;
-  enabledIndicators: Set<'ma5' | 'ma10' | 'ma20' | 'ma60'>;
-  onToggleIndicator: (k: 'ma5' | 'ma10' | 'ma20' | 'ma60') => void;
-  loading: boolean;
-  error: boolean;
-  onRetry: () => void;
-}) {
-  // Preserve the user's zoom range when possible — the chart manages its
-  // own range, but when `bars` change we keep the same fractional window.
-  const [zoom, setZoom] = useState<{ from: number; to: number } | null>(null);
-  useEffect(() => {
-    // Reset on period change so the user gets a clean view; the chart
-    // component already maintains internal range otherwise.
-    setZoom(null);
-  }, [period]);
-  return (
-    <div className={styles.klineWrap}>
-      <div className={styles.klineToolbar}>
-        <select
-          value={period}
-          onChange={(e) => onPeriodChange(e.target.value as KlinePeriod)}
-          className={styles.select}
-          aria-label="K线周期"
-        >
-          {KLINE_PERIODS.map((p) => (
-            <option key={p} value={p}>{p.toUpperCase()}</option>
-          ))}
-        </select>
-        <div className={styles.indicatorToggles}>
-          {(['ma5', 'ma10', 'ma20', 'ma60'] as const).map((k) => (
-            <label key={k} className={styles.indicatorToggle}>
-              <input
-                type="checkbox"
-                checked={enabledIndicators.has(k)}
-                onChange={() => onToggleIndicator(k)}
-              />
-              {k.toUpperCase()}
-            </label>
-          ))}
-        </div>
-      </div>
-      {loading && <div className={styles.placeholder}>加载 K 线…</div>}
-      {error && (
-        <div className={styles.errorInline}>
-          <span>K 线加载失败</span>
-          <button type="button" onClick={onRetry}>重试</button>
-        </div>
-      )}
-      {!loading && !error && bars.length > 0 && (
-        <KlineChart
-          bars={bars}
-          indicators={indicators}
-          range={zoom ?? undefined}
-          onRangeChange={setZoom}
-          height={360}
-        />
-      )}
-      {!loading && !error && bars.length === 0 && (
-        <div className={styles.placeholder}>暂无 K 线数据</div>
-      )}
-    </div>
-  );
-}
 
 function FundamentalsPanel({
   data,
@@ -455,44 +235,134 @@ function FundamentalsPanel({
     );
   }
   if (!data) return <div className={styles.placeholder}>暂无数据</div>;
+
   return (
-    <div className={styles.fundamentalsGrid}>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>主营业务</div>
-        <div>{data.main_business}</div>
-      </div>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>行业</div>
-        <div>{data.industry}</div>
-      </div>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>PE TTM</div>
-        <div>{data.pe_ttm.toFixed(2)}</div>
-      </div>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>PB</div>
-        <div>{data.pb.toFixed(2)}</div>
-      </div>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>ROE</div>
-        <div>{data.roe.toFixed(2)}%</div>
-      </div>
-      <div className={styles.factCard}>
-        <div className={styles.factLabel}>股息率</div>
-        <div>{data.dividend_yield.toFixed(2)}%</div>
-      </div>
-      <div className={`${styles.factCard} ${styles.factCardWide}`}>
-        <div className={styles.factLabel}>近 5 年利润增速</div>
-        <div className={styles.growthList}>
-          {data.profit_growth_5y.map((g, i) => (
-            <span key={i}>
-              <QuoteNumber value={g} mode="change-pct" precision={1} />
-            </span>
-          ))}
-        </div>
+    <div className={styles.fundamentals} data-testid="fundamentals-panel">
+      <header className={styles.fundamentalsHead}>
+        <span className={styles.fundamentalsName}>{data.name}</span>
+        {data.industry && <span className={styles.fundamentalsMeta}>{data.industry}</span>}
+        {data.listing_date && (
+          <span className={styles.fundamentalsMeta}>上市 {data.listing_date}</span>
+        )}
+        {data.period_end && (
+          <span className={styles.fundamentalsMeta}>
+            报告期 {data.period_end}
+            {data.announce_date ? ` · 公告 ${data.announce_date}` : ''}
+          </span>
+        )}
+      </header>
+
+      <FundamentalsSection title="估值">
+        <FundFact label="现价" value={data.price?.toFixed(2)} />
+        <FundFact label="市盈率 PE" value={data.pe?.toFixed(2)} />
+        <FundFact label="市净率 PB" value={data.pb?.toFixed(2)} />
+        <FundFact label="市销率 PS" value={data.ps?.toFixed(2)} />
+        <FundFact label="总市值" value={fmtAmount(data.market_cap)} />
+        <FundFact label="流通市值" value={fmtAmount(data.float_cap)} />
+      </FundamentalsSection>
+
+      <FundamentalsSection title="盈利能力">
+        <FundFact label="ROE" value={fmtPercent(data.roe)} tone={data.roe} />
+        <FundFact label="ROA" value={fmtPercent(data.roa)} tone={data.roa} />
+        <FundFact label="毛利率" value={fmtPercent(data.gross_margin)} />
+        <FundFact label="净利率" value={fmtPercent(data.net_margin)} />
+      </FundamentalsSection>
+
+      <FundamentalsSection title="成长能力">
+        <FundFact label="营收同比" value={fmtPercent(data.revenue_yoy)} tone={data.revenue_yoy} />
+        <FundFact
+          label="净利同比"
+          value={fmtPercent(data.net_income_yoy)}
+          tone={data.net_income_yoy}
+        />
+      </FundamentalsSection>
+
+      <FundamentalsSection title="每股指标">
+        <FundFact label="每股收益 EPS" value={data.eps?.toFixed(3)} />
+        <FundFact label="每股净资产 BPS" value={data.bps?.toFixed(3)} />
+        <FundFact label="每股经营现金流" value={data.ocfps?.toFixed(3)} />
+      </FundamentalsSection>
+
+      <FundamentalsSection title="资产负债">
+        <FundFact label="资产负债率" value={fmtPercent(data.debt_to_asset_ratio)} />
+        <FundFact label="总资产" value={fmtAmount(data.total_assets)} />
+        <FundFact label="总负债" value={fmtAmount(data.total_liabilities)} />
+        <FundFact label="净资产" value={fmtAmount(data.total_equity)} />
+      </FundamentalsSection>
+
+      <FundamentalsSection title="利润与现金流">
+        <FundFact label="营业收入" value={fmtAmount(data.revenue)} />
+        <FundFact label="净利润" value={fmtAmount(data.net_income)} />
+        <FundFact label="经营现金流" value={fmtAmount(data.net_operating_cash_flow)} />
+        <FundFact label="资本开支" value={fmtAmount(data.capex)} />
+        <FundFact label="总股本" value={fmtCount(data.total_shares)} />
+        <FundFact label="流通股本" value={fmtCount(data.float_shares)} />
+      </FundamentalsSection>
+    </div>
+  );
+}
+
+function FundamentalsSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className={styles.fundamentalsSection}>
+      <h3 className={styles.fundamentalsTitle}>{title}</h3>
+      <div className={styles.fundamentalsGrid}>{children}</div>
+    </section>
+  );
+}
+
+function FundFact({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value?: string;
+  /** A signed number — decides the colour of the value. */
+  tone?: number | null;
+}) {
+  const color =
+    tone === undefined || tone === null || tone === 0
+      ? undefined
+      : tone > 0
+        ? 'var(--up)'
+        : 'var(--down)';
+  return (
+    <div className={styles.factCard}>
+      <div className={styles.factLabel}>{label}</div>
+      <div className={styles.factValue} style={color ? { color } : undefined}>
+        {value ?? '—'}
       </div>
     </div>
   );
+}
+
+/** `1.23亿` / `4567万` — the amounts are in yuan. */
+function fmtAmount(v?: number | null): string | undefined {
+  if (v === undefined || v === null || !Number.isFinite(v)) return undefined;
+  const abs = Math.abs(v);
+  if (abs >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
+  if (abs >= 1e4) return `${(v / 1e4).toFixed(2)}万`;
+  return v.toFixed(2);
+}
+
+/** The share counts are in 股. */
+function fmtCount(v?: number | null): string | undefined {
+  if (v === undefined || v === null || !Number.isFinite(v)) return undefined;
+  if (Math.abs(v) >= 1e8) return `${(v / 1e8).toFixed(2)}亿股`;
+  if (Math.abs(v) >= 1e4) return `${(v / 1e4).toFixed(2)}万股`;
+  return `${v.toFixed(0)}股`;
+}
+
+function fmtPercent(v?: number | null): string | undefined {
+  if (v === undefined || v === null || !Number.isFinite(v)) return undefined;
+  return `${v.toFixed(2)}%`;
 }
 
 function Placeholder({ label }: { label: string }) {

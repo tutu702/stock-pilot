@@ -33,6 +33,7 @@ import {
   MarketStatus,
   RankItem,
   RankType,
+  SectorKind,
 } from '../api/market';
 import styles from './Market.module.css';
 
@@ -52,27 +53,30 @@ const INDEX_PLACEHOLDERS = [
   { code: 'SH000688', name: '科创50', price: 0, change: 0, change_pct: 0 },
 ];
 
-type SectorTab = '全部' | '概念';
-const SECTOR_TABS: SectorTab[] = ['全部', '概念'];
+type SectorTab = '全部' | '行业' | '概念';
+const SECTOR_TABS: SectorTab[] = ['全部', '行业', '概念'];
 
-type StockRankTab = '涨幅榜' | '跌幅榜' | '成交额榜' | '涨跌榜' | '换手率榜';
+/** The board kind each tab asks the backend for. */
+const SECTOR_TAB_TO_KIND: Record<SectorTab, SectorKind> = {
+  全部: 'all',
+  行业: 'industry',
+  概念: 'concept',
+};
+
+type StockRankTab = '涨幅榜' | '跌幅榜' | '成交额榜' | '换手率榜';
 const STOCK_RANK_TABS: StockRankTab[] = [
   '涨幅榜',
   '跌幅榜',
   '成交额榜',
-  '涨跌榜',
   '换手率榜',
 ];
 
-/** Map UI tabs to the 3 rank types we actually have backend support for.
- *  "涨跌榜" / "换手率榜" fall through to the empty state — they exist in
- *  the design as forward-looking tabs. */
-const STOCK_TAB_TO_API: Record<StockRankTab, RankType | null> = {
+/** Map the UI tabs to the rank types the backend serves. */
+const STOCK_TAB_TO_API: Record<StockRankTab, RankType> = {
   涨幅榜: 'gainers',
   跌幅榜: 'losers',
   成交额榜: 'volume',
-  涨跌榜: null,
-  换手率榜: null,
+  换手率榜: 'turnover',
 };
 
 export default function MarketPage() {
@@ -154,13 +158,18 @@ export default function MarketPage() {
             onRetry={() => stats.refetch()}
           >
             {stats.data && (
-              <div className={styles.statsInline}>
-                <span className={styles.up}>涨 {formatNum(stats.data.advance)}</span>
-                <span className={styles.dotSep}>·</span>
-                <span className={styles.down}>跌 {formatNum(stats.data.decline)}</span>
-                <span className={styles.dotSep}>·</span>
-                <span>平 {formatNum(stats.data.flat)}</span>
-              </div>
+              <>
+                <div className={styles.statsInline}>
+                  <span className={styles.up}>{formatNum(stats.data.advance)}</span>
+                  <span className={styles.dotSep}>/</span>
+                  <span>{formatNum(stats.data.flat)}</span>
+                  <span className={styles.dotSep}>/</span>
+                  <span className={styles.down}>{formatNum(stats.data.decline)}</span>
+                </div>
+                <div className={styles.statsHint}>
+                  上涨率 {upRatio(stats.data)}
+                </div>
+              </>
             )}
           </StatsCard>
 
@@ -188,12 +197,14 @@ export default function MarketPage() {
             onRetry={() => stats.refetch()}
           >
             {stats.data && (
-              <div className={styles.statsInline}>
-                <AmountDisplay
-                  advance={stats.data.advance}
-                  decline={stats.data.decline}
-                />
-              </div>
+              <>
+                <div className={styles.statsInline}>
+                  {formatAmount(stats.data.total_amount)}
+                </div>
+                <div className={styles.statsHint}>
+                  均额 {formatAmount(stats.data.avg_amount)}
+                </div>
+              </>
             )}
           </StatsCard>
         </section>
@@ -224,7 +235,7 @@ export default function MarketPage() {
 
           <div className={styles.rankCard}>
             <header className={styles.rankHeader}>
-              <h3 className={styles.rankTitle}>个股榜单</h3>
+              <h3 className={styles.rankTitle}>个股排行</h3>
               <div className={styles.tabs}>
                 {STOCK_RANK_TABS.map((tab) => (
                   <button
@@ -383,57 +394,82 @@ function StatsCard({
   );
 }
 
-function AmountDisplay({ advance, decline }: { advance: number; decline: number }) {
-  // We don't actually get a turnover number from the backend today, so
-  // surface the (advance + decline) ticker count formatted like an amount
-  // — same as the design shows "9,823.4亿". The frontend only renders
-  // what the API gives; this keeps the slot live until the backend
-  // grows a `turnover` field on MarketStats.
-  const v = (advance + decline) * 1000;
-  if (v >= 1e8) return <span>{(v / 1e8).toFixed(1)}亿</span>;
-  if (v >= 1e4) return <span>{(v / 1e4).toFixed(1)}万</span>;
-  return <span>{v.toLocaleString('zh-CN')}</span>;
-}
-
 function SectorTable({ tab }: { tab: SectorTab }) {
-  // Backend doesn't have a sectors endpoint yet; render deterministic
-  // placeholders so the slot isn't empty during demos. Replace with
-  // `marketApi.sectors(tab)` when Issue #21 ships that contract.
-  const rows = useMemo(() => SECTOR_PLACEHOLDER, []);
+  const kind = SECTOR_TAB_TO_KIND[tab];
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['market', 'sectors', kind],
+    queryFn: () => marketApi.sectors(kind, 10),
+    refetchInterval: INTERVALS.rank,
+    retry: false,
+  });
+
+  const rows = data?.items ?? [];
+
   return (
-      <ol className={styles.sectorList} data-testid="sector-list">
-        {rows.map((row) => (
-          <li key={row.name} className={styles.sectorRow}>
-            <span className={styles.sectorRank}>{row.rank}</span>
-            <div className={styles.sectorMid}>
-              <div className={styles.sectorName}>{row.name}</div>
-              <div className={styles.sectorLeader}>
-                领涨：<span className={styles.sectorLeaderCode}>{row.leaderCode}</span>
-                <span className={styles.sectorLeaderName}>{row.leaderName}</span>
-              </div>
+    <ol className={styles.sectorList} data-testid="sector-list">
+      {isError && (
+        <li className={styles.sectorHint}>
+          板块数据加载失败
+          <button type="button" onClick={() => refetch()} className={styles.indexRetry}>
+            重试
+          </button>
+        </li>
+      )}
+      {isLoading && !data && <li className={styles.sectorHint}>加载板块…</li>}
+      {!isLoading && !isError && rows.length === 0 && (
+        <li className={styles.sectorHint}>
+          {tab === '概念' ? '上游暂无概念板块数据' : '暂无板块数据'}
+        </li>
+      )}
+      {rows.map((row) => (
+        <li key={`${row.name}-${row.rank}`} className={styles.sectorRow}>
+          <span className={styles.sectorRank}>{row.rank}</span>
+          <div className={styles.sectorMid}>
+            <div className={styles.sectorName}>
+              {row.name}
+              <span className={styles.sectorCount}>{row.count}只</span>
             </div>
-            <span className={`${styles.sectorPct} ${styles.up}`}>
-              +{row.changePct.toFixed(2)}%
-            </span>
-          </li>
-        ))}
-        {tab === '概念' && (
-          <li className={styles.sectorHint}>
-            概念板块数据接入后切换至「概念」标签查看。
-          </li>
-        )}
-      </ol>
+            <div className={styles.sectorLeader}>
+              领涨：
+              {row.leader ? (
+                <Link to={`/stocks/${row.leader.code}`} className={styles.sectorLeaderCode}>
+                  {row.leader.name}
+                </Link>
+              ) : (
+                <span className={styles.sectorLeaderName}>—</span>
+              )}
+              {row.leader && (
+                <span
+                  className={`${styles.sectorLeaderPct} ${
+                    row.leader.change_pct >= 0 ? styles.up : styles.down
+                  }`}
+                >
+                  {row.leader.change_pct >= 0 ? '+' : ''}
+                  {row.leader.change_pct.toFixed(2)}%
+                </span>
+              )}
+            </div>
+          </div>
+          <span
+            className={`${styles.sectorPct} ${
+              row.change_pct >= 0 ? styles.up : styles.down
+            }`}
+          >
+            {row.change_pct >= 0 ? '+' : ''}
+            {row.change_pct.toFixed(2)}%
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
 function StockRankTable({ tab }: { tab: StockRankTab }) {
   const apiType = STOCK_TAB_TO_API[tab];
-  const enabled = apiType !== null;
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['market', 'rank', apiType],
-    queryFn: () => marketApi.rank(apiType!, 10),
-    enabled,
-    refetchInterval: enabled ? INTERVALS.rank : false,
+    queryFn: () => marketApi.rank(apiType, 10),
+    refetchInterval: INTERVALS.rank,
     retry: false,
   });
 
@@ -444,7 +480,7 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
         <span>名称</span>
         <span className={styles.right}>最新价</span>
         <span className={styles.right}>涨跌幅</span>
-        <span className={styles.right}>量比</span>
+        <span className={styles.right}>换手</span>
       </div>
 
       {isError && (
@@ -460,15 +496,11 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
         <div className={styles.stockTableLoading}>加载中…</div>
       )}
 
-      {!enabled && !isLoading && (
-        <div className={styles.stockTableLoading}>该榜单数据暂未接入</div>
-      )}
-
-      {enabled && data && data.items.length === 0 && (
+      {data && data.items.length === 0 && (
         <div className={styles.stockTableLoading}>暂无数据</div>
       )}
 
-      {enabled && data && data.items.length > 0 && (
+      {data && data.items.length > 0 && (
         <ol className={styles.stockTableBody} data-testid={`stock-rank-${tab}`}>
           {data.items.map((item) => (
             <StockRow key={item.code} item={item} />
@@ -480,7 +512,6 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
 }
 
 function StockRow({ item }: { item: RankItem }) {
-  const ratio = computeVolumeRatio(item);
   return (
     <li className={styles.stockRow}>
       <Link to={`/stocks/${item.code}`} className={styles.stockCode}>
@@ -500,23 +531,27 @@ function StockRow({ item }: { item: RankItem }) {
         {item.change_pct >= 0 ? '+' : ''}
         {item.change_pct.toFixed(2)}%
       </span>
-      <span className={`${styles.right} ${styles.stockRatio}`}>{ratio.toFixed(2)}</span>
+      <span className={`${styles.right} ${styles.stockRatio}`}>
+        {item.turnover_pct === null || item.turnover_pct === undefined
+          ? '—'
+          : `${item.turnover_pct.toFixed(2)}%`}
+      </span>
     </li>
   );
-}
-
-function computeVolumeRatio(item: RankItem): number {
-  if (!item.sparkline || item.sparkline.length === 0) return 1;
-  const recent = item.sparkline[item.sparkline.length - 1];
-  const avg =
-    item.sparkline.reduce((s, v) => s + v, 0) / item.sparkline.length;
-  if (avg <= 0) return 1;
-  return recent / avg;
 }
 
 // ---------------------------------------------------------------------------
 // Helpers + placeholders
 // ---------------------------------------------------------------------------
+
+/** `1.38万亿` / `535.0万` — the amounts are in yuan. */
+function formatAmount(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return '—';
+  if (v >= 1e12) return `${(v / 1e12).toFixed(2)}万亿`;
+  if (v >= 1e8) return `${(v / 1e8).toFixed(1)}亿`;
+  if (v >= 1e4) return `${(v / 1e4).toFixed(1)}万`;
+  return v.toLocaleString('zh-CN');
+}
 
 function formatToday(): string {
   const d = new Date();
@@ -527,24 +562,15 @@ function formatToday(): string {
   return `${yyyy}-${mm}-${dd} ${weekday}`;
 }
 
+/** The share of the market that rose — `43.3%`. */
+function upRatio(stats: { advance: number; decline: number; flat: number }): string {
+  const total = stats.advance + stats.decline + stats.flat;
+  if (!total) return '—';
+  return `${((stats.advance / total) * 100).toFixed(1)}%`;
+}
+
 function formatNum(n: number): string {
   return n.toLocaleString('zh-CN');
 }
 
-interface SectorPlaceholder {
-  rank: number;
-  name: string;
-  leaderCode: string;
-  leaderName: string;
-  changePct: number;
-}
 
-const SECTOR_PLACEHOLDER: SectorPlaceholder[] = [
-  { rank: 1, name: '白酒', leaderCode: '600519', leaderName: '贵州茅台', changePct: 4.32 },
-  { rank: 2, name: '新能源', leaderCode: '300750', leaderName: '宁德时代', changePct: 3.86 },
-  { rank: 3, name: '光伏设备', leaderCode: '601012', leaderName: '隆基绿能', changePct: 3.21 },
-  { rank: 4, name: '锂电池', leaderCode: '002594', leaderName: '比亚迪', changePct: 2.98 },
-  { rank: 5, name: '半导体', leaderCode: '688981', leaderName: '中芯国际', changePct: 2.45 },
-  { rank: 6, name: '银行', leaderCode: '600036', leaderName: '招商银行', changePct: 1.85 },
-  { rank: 7, name: '医药', leaderCode: '600276', leaderName: '恒瑞医药', changePct: 1.32 },
-];

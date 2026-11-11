@@ -35,10 +35,23 @@
   align-items: flex-end;
 }
 
-.priceBlock > :first-child {
-  font-size: var(--font-size-3xl);
+.priceRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-4);
+  font-size: var(--font-size-2xl);
   font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
+}
+
+.priceRow > :first-child {
+  font-size: var(--font-size-3xl);
+}
+
+.turnover {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-normal);
+  color: var(--body-text-muted);
 }
 
 .changeRow {
@@ -258,10 +271,56 @@
   font-size: var(--font-size-sm);
 }
 
+.fundamentals {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fundamentalsHead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.fundamentalsName {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.fundamentalsMeta {
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.fundamentalsSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fundamentalsTitle {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
 .fundamentalsGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--space-3);
+}
+
+.factValue {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-md);
+  font-variant-numeric: tabular-nums;
+  color: var(--body-text);
 }
 
 .factCard {

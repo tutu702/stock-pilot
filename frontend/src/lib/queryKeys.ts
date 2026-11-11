@@ -15,6 +15,11 @@ export const QK = {
   watchlist: () => ['watchlist', 'list'] as const,
   watchlistGroups: () => ['watchlist', 'groups'] as const,
   /**
+   * Per-group count + average change, keyed by 'all' | 'ungrouped' | group id.
+   * Drives the sidebar group sub-menu.
+   */
+  watchlistGroupStats: () => ['watchlist', 'group-stats'] as const,
+  /**
    * Enriched cache key: group + ext_columns combination.
    * - `ext_hash` is the short hash of the sorted join of `extColumnsParam`.
    */

@@ -203,6 +203,13 @@ export const watchlistApi = {
 
   groups: () => api.get<WatchlistGroup[]>('/watchlist/groups'),
 
+  /**
+   * Per-group member count and equal-weight average change.
+   * Keyed by 'all' | 'ungrouped' | group id.
+   */
+  groupStats: () =>
+    api.get<Record<string, TabStat>>('/watchlist/group-stats'),
+
   // ─── Write (single stock) ────────────────────────────────────────────────
   add: (body: AddWatchlistRequest) =>
     api.post<WatchlistItem>('/watchlist', body),
@@ -218,9 +225,9 @@ export const watchlistApi = {
 
   clearAll: () => api.delete<WatchlistListResponse>('/watchlist'),
 
-  moveToTop: (symbol: string) =>
+  moveToTop: (code: string) =>
     api.post<WatchlistListResponse>(
-      `/watchlist/${encodeURIComponent(symbol)}/top`,
+      `/watchlist/${encodeURIComponent(code)}/top`,
       {},
     ),
 

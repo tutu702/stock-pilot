@@ -26,11 +26,11 @@
  */
 
 import { ReactElement, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useSessionStore } from '../auth/store';
 import { useMessagesUnread } from '../hooks/useMessagesUnread';
-import { useWatchlistGroups } from '../lib/useSharedQueries';
+import { useWatchlistGroups, useWatchlistGroupStats } from '../lib/useSharedQueries';
 import { useGroupsInNavQuery } from '../lib/watchlist-nav-pref';
 import { resolveGroupColor } from '../lib/watchlist-group-colors';
 import styles from './AppShell.module.css';
@@ -119,10 +119,34 @@ const SYSTEM_NAV: NavEntry[] = [
 ];
 
 const COLLAPSE_KEY = 'stock-pilot.shell.collapsed';
+const GROUPS_OPEN_KEY = 'stock-pilot.shell.watchlistGroupsOpen';
 
 function readCollapsed(): boolean {
   if (typeof window === 'undefined') return false;
   return window.localStorage.getItem(COLLAPSE_KEY) === '1';
+}
+
+/** Whether the watchlist group sub-menu is expanded.
+ *
+ * The group list is **tucked away by default** — the sidebar keeps its
+ * compact shape until the user opens it (the 自选 row is the disclosure
+ * toggle). An explicit choice is remembered across reloads; without one
+ * the list is only open when the app was loaded straight onto the
+ * watchlist page, where the groups are what the user came for.
+ */
+function readGroupsOpen(): boolean {
+  if (typeof window === 'undefined') return false;
+  const stored = window.localStorage.getItem(GROUPS_OPEN_KEY);
+  if (stored === '1') return true;
+  if (stored === '0') return false;
+  return window.location.pathname === '/watchlist';
+}
+
+/** Format a decimal fraction as a signed percentage. */
+function fmtPct(pct: number | null | undefined): string {
+  if (pct == null || !Number.isFinite(pct)) return '';
+  const v = pct * 100;
+  return `${v > 0 ? '+' : ''}${v.toFixed(2)}%`;
 }
 
 export default function AppShell() {
@@ -134,10 +158,35 @@ export default function AppShell() {
   const unreadCount = unread.data?.unread ?? 0;
 
   // Watchlist groups as a sub-menu under 自选 — opt-in via the group
-  // manager's「显示在侧边栏」switch.
+  // manager's「显示在侧边栏」switch. Once enabled, the 自选 row itself
+  // collapses / expands the sub-menu.
   const groupsInNav = useGroupsInNavQuery().data ?? false;
   const groupsQuery = useWatchlistGroups();
   const groups = groupsInNav ? (groupsQuery.data ?? []) : [];
+
+  // The sub-menu only exists when the switch is on and the sidebar is
+  // expanded — a collapsed sidebar shows icons only.
+  const subMenuVisible = groupsInNav && !collapsed && groups.length > 0;
+  const [groupsOpen, setGroupsOpen] = useState<boolean>(() => readGroupsOpen());
+  const statsQuery = useWatchlistGroupStats(subMenuVisible && groupsOpen);
+  const stats = statsQuery.data ?? {};
+
+  // The active group comes from the query string, not from NavLink's
+  // `isActive` — every `/watchlist?group=…` link shares the same path, so
+  // NavLink would mark all of them active at once.
+  const location = useLocation();
+  const onWatchlist = location.pathname === '/watchlist';
+  const activeGroup = onWatchlist
+    ? new URLSearchParams(location.search).get('group') ?? 'all'
+    : '';
+
+  const toggleGroups = () => {
+    setGroupsOpen((prev) => {
+      const next = !prev;
+      window.localStorage.setItem(GROUPS_OPEN_KEY, next ? '1' : '0');
+      return next;
+    });
+  };
 
   const toggle = () => {
     setCollapsed((prev) => {
@@ -173,47 +222,100 @@ export default function AppShell() {
             const isWatchlist = entry.to === '/watchlist';
             return (
               <div key={entry.to} className={styles.navGroup}>
-                <NavLink
-                  to={entry.to}
-                  end={entry.to === '/'}
-                  className={({ isActive }) =>
-                    `${styles.navItem} ${isActive ? styles.navItemActive : ''}`
-                  }
-                  title={collapsed ? entry.label : undefined}
-                  data-testid={`nav-${entry.label}`}
-                >
-                  <span className={styles.navIcon} aria-hidden="true">
-                    {entry.icon}
-                  </span>
-                  <span
-                    className={`${styles.navLabel} ${
-                      collapsed ? styles.navLabelHidden : ''
+                {isWatchlist && subMenuVisible ? (
+                  /* The 自选 row becomes the sub-menu header: clicking it
+                     folds / unfolds the group list. */
+                  <button
+                    type="button"
+                    className={`${styles.navItem} ${styles.navItemToggle} ${
+                      activeGroup === 'all' ? styles.navItemActive : ''
                     }`}
+                    onClick={toggleGroups}
+                    aria-expanded={groupsOpen}
+                    aria-controls="watchlist-subnav"
+                    data-testid="nav-自选"
                   >
-                    {entry.label}
-                  </span>
-                  {isMessages && unreadCount > 0 && (
-                    <span
-                      className={styles.navBadge}
-                      data-testid="messages-nav-badge"
-                    >
-                      {unreadCount > 99 ? '99+' : unreadCount}
+                    <span className={styles.navIcon} aria-hidden="true">
+                      {entry.icon}
                     </span>
-                  )}
-                </NavLink>
+                    <span className={styles.navLabel}>{entry.label}</span>
+                    <span
+                      className={styles.navChevron}
+                      data-open={groupsOpen ? 'true' : 'false'}
+                      aria-hidden="true"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M6 9l6 6 6-6" />
+                      </svg>
+                    </span>
+                  </button>
+                ) : (
+                  <NavLink
+                    to={entry.to}
+                    end={entry.to === '/'}
+                    className={({ isActive }) =>
+                      `${styles.navItem} ${isActive ? styles.navItemActive : ''}`
+                    }
+                    title={collapsed ? entry.label : undefined}
+                    data-testid={`nav-${entry.label}`}
+                  >
+                    <span className={styles.navIcon} aria-hidden="true">
+                      {entry.icon}
+                    </span>
+                    <span
+                      className={`${styles.navLabel} ${
+                        collapsed ? styles.navLabelHidden : ''
+                      }`}
+                    >
+                      {entry.label}
+                    </span>
+                    {isMessages && unreadCount > 0 && (
+                      <span
+                        className={styles.navBadge}
+                        data-testid="messages-nav-badge"
+                      >
+                        {unreadCount > 99 ? '99+' : unreadCount}
+                      </span>
+                    )}
+                  </NavLink>
+                )}
 
                 {/* Watchlist groups as a sub-menu under 自选. */}
-                {isWatchlist && groups.length > 0 && (
-                  <div className={styles.subNav} data-testid="watchlist-subnav">
+                {isWatchlist && subMenuVisible && groupsOpen && (
+                  <div
+                    className={styles.subNav}
+                    id="watchlist-subnav"
+                    data-testid="watchlist-subnav"
+                  >
+                    <NavLink
+                      to="/watchlist"
+                      end
+                      className={`${styles.subNavItem} ${
+                        activeGroup === 'all' ? styles.active : ''
+                      }`}
+                      data-active={activeGroup === 'all' ? 'true' : 'false'}
+                      data-testid="subnav-all"
+                    >
+                      <span
+                        className={styles.subNavDot}
+                        style={{ background: 'var(--color-n-400)' }}
+                        aria-hidden="true"
+                      />
+                      <span className={styles.subNavLabel}>全部</span>
+                      <SubNavPct pct={stats.all?.pct} />
+                    </NavLink>
                     {groups.map((g) => {
                       const color = resolveGroupColor(g.color);
+                      const pct = stats[g.id]?.pct;
                       return (
                         <NavLink
                           key={g.id}
                           to={`/watchlist?group=${g.id}`}
-                          className={({ isActive }) =>
-                            `${styles.subNavItem} ${isActive ? styles.active : ''}`
-                          }
+                          className={`${styles.subNavItem} ${
+                            activeGroup === g.id ? styles.active : ''
+                          }`}
+                          title={`${g.name} (${g.count} 只)`}
+                          data-active={activeGroup === g.id ? 'true' : 'false'}
                           data-testid={`subnav-group-${g.id}`}
                         >
                           <span
@@ -224,16 +326,12 @@ export default function AppShell() {
                             aria-hidden="true"
                           />
                           <span
-                            className={`${styles.subNavLabel} ${
-                              collapsed ? styles.navLabelHidden : ''
-                            }`}
+                            className={styles.subNavLabel}
                             data-color={color?.id}
                           >
                             {g.name}
                           </span>
-                          {!collapsed && (
-                            <span className={styles.subNavCount}>{g.count}</span>
-                          )}
+                          <SubNavPct pct={pct} />
                         </NavLink>
                       );
                     })}
@@ -337,5 +435,20 @@ export default function AppShell() {
         </div>
       </main>
     </div>
+  );
+}
+
+/**
+ * The average change of one group, rendered on the right of its
+ * sub-menu row. Renders nothing when the group has no quote data.
+ */
+function SubNavPct({ pct }: { pct: number | null | undefined }) {
+  const text = fmtPct(pct);
+  if (!text) return null;
+  const cls = pct == null ? '' : pct > 0 ? styles.pctUp : pct < 0 ? styles.pctDown : '';
+  return (
+    <span className={`${styles.subNavPct} ${cls}`} data-testid="subnav-pct">
+      {text}
+    </span>
   );
 }

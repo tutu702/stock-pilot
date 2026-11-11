@@ -302,6 +302,13 @@
   flex-wrap: wrap;
 }
 
+/* The hint under the big numbers — 上涨率 43.3%. */
+.statsHint {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
 .statsLoading {
   font-size: 20px;
   color: var(--body-text-muted);
@@ -454,9 +461,21 @@
   gap: var(--space-1);
 }
 
+.sectorCount {
+  margin-left: var(--space-2);
+  font-size: 11px;
+  font-weight: var(--font-weight-normal);
+  color: var(--body-text-muted);
+}
+
 .sectorLeaderCode {
   font-family: var(--font-mono);
   color: var(--body-text-muted);
+}
+
+.sectorLeaderPct {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .sectorLeaderName {

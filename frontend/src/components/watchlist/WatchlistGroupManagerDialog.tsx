@@ -260,7 +260,7 @@ export function WatchlistGroupManagerDialog({
         <div className={styles.toggleRow}>
           <div className={styles.toggleText}>
             <div className={styles.toggleLabel}>显示在侧边栏</div>
-            <div className={styles.toggleHint}>开启后可在左侧菜单展开分组子菜单</div>
+            <div className={styles.toggleHint}>开启后可在左侧「自选」下折叠分组子菜单</div>
           </div>
           <button
             type="button"

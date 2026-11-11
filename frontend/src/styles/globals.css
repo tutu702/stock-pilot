@@ -182,7 +182,9 @@ button:disabled {
 
 .stock-detail-modal {
   width: min(1280px, 100%);
-  max-height: calc(100vh - var(--space-8));
+  /* The height follows the key level window (the tallest tab), so the
+     dialog does not jump between the tabs. */
+  height: min(850px, calc(100vh - var(--space-8)));
   background: var(--body-bg);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);

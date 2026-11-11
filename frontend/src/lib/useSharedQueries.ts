@@ -38,6 +38,22 @@ export function useWatchlistGroups() {
   });
 }
 
+/**
+ * Per-group count + average change for the sidebar sub-menu.
+ *
+ * Polled every 15 s while the sub-menu is open — the backend caches the
+ * figures for 10 s, so the poll stays cheap.
+ */
+export function useWatchlistGroupStats(enabled = true) {
+  return useQuery({
+    queryKey: QK.watchlistGroupStats(),
+    queryFn: () => watchlistApi.groupStats(),
+    enabled,
+    staleTime: 15_000,
+    refetchInterval: enabled ? 15_000 : false,
+  });
+}
+
 export function useEnriched(group: string, extColumns: string[] = []) {
   return useQuery({
     queryKey: QK.watchlistEnriched(group, extHash(extColumns)),

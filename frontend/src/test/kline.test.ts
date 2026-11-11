@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { sma } from '../components/KlineChart';
+import { sma, visibleValues } from '../components/KlineChart';
 import type { KlineBar } from '../api/stocks';
 
 function bars(closes: number[]): KlineBar[] {
@@ -54,5 +54,25 @@ describe('sma (simple moving average)', () => {
     expect(out[4]).toBe(3); // (1+2+3+4+5)/5
     expect(out[5]).toBe(4); // (2+3+4+5+6)/5
     expect(out[9]).toBe(8); // (6+7+8+9+10)/5
+  });
+});
+describe('visibleValues (overlay alignment)', () => {
+  it('slices the overlay by the visible window, not from the start', () => {
+    // The overlay is aligned with the full series; panning the chart
+    // must shift the window, otherwise the moving averages detach from
+    // the candles.
+    const series = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+    expect(visibleValues(series, 0, 3)).toEqual([10, 11, 12]);
+    expect(visibleValues(series, 5, 3)).toEqual([15, 16, 17]);
+    expect(visibleValues(series, 7, 3)).toEqual([17, 18, 19]);
+  });
+
+  it('keeps the nulls of the warm-up samples', () => {
+    const series = [null, null, 3, 4, 5];
+    expect(visibleValues(series, 1, 3)).toEqual([null, 3, 4]);
+  });
+
+  it('clamps to the series length', () => {
+    expect(visibleValues([1, 2, 3], 2, 5)).toEqual([3]);
   });
 });

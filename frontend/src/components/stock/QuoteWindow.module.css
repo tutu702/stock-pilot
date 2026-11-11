@@ -1,0 +1,177 @@
+.window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.paneHeader {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 20px;
+}
+
+.paneTitle {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
+.paneMeta {
+  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  color: var(--body-text-muted);
+}
+
+.maToggles {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.maToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  color: var(--body-text-muted);
+  cursor: pointer;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.placeholder {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--body-text-muted);
+}
+
+.errorInline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  color: var(--body-text-muted);
+}
+
+/* ── Readout (the candle under the pointer) ──────────────────────────── */
+
+.readout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--body-text);
+}
+
+.readoutLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.readoutDate {
+  color: var(--body-text-muted);
+}
+
+.muted {
+  color: var(--body-text-muted);
+}
+
+.up {
+  color: var(--up);
+}
+
+.down {
+  color: var(--down);
+}
+
+/* ── Sub-pane selector ───────────────────────────────────────────────── */
+
+.paneTabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.paneTab {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--body-text-muted);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+  transition: color var(--motion-fast), background-color var(--motion-fast);
+}
+
+.paneTab:hover {
+  color: var(--body-text);
+  background: var(--color-n-100);
+}
+
+.paneTabOn {
+  color: var(--body-text);
+  font-weight: var(--font-weight-medium);
+  border-color: var(--color-primary-300);
+  background: var(--color-primary-50);
+}
+
+[data-theme='dark'] .paneTabOn {
+  background: color-mix(in srgb, var(--color-primary-500) 18%, transparent);
+}
+
+.ratioSelect {
+  height: 24px;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text-muted);
+  font-size: var(--font-size-xs);
+}

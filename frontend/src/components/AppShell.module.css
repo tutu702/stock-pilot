@@ -87,6 +87,28 @@
 
 /* ── Sub-menu (watchlist groups under 自选) ─────────────────────── */
 
+/* The 自选 row acts as the sub-menu header — same look as a nav item. */
+.navItemToggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+
+.navChevron {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--body-text-muted);
+  transition: transform var(--motion-fast) var(--ease-standard);
+}
+
+.navChevron[data-open='false'] {
+  transform: rotate(-90deg);
+}
+
 .subNav {
   display: flex;
   flex-direction: column;
@@ -169,11 +191,20 @@
 [data-theme='dark'] .subNavLabel[data-color='teal'] { color: #5eead4; }
 [data-theme='dark'] .subNavLabel[data-color='cyan'] { color: #67e8f9; }
 
-.subNavCount {
+/* 分组等权涨跌幅 — A 股配色：红涨绿跌。 */
+.subNavPct {
   flex-shrink: 0;
-  font-size: 10px;
-  color: var(--body-text-muted);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
+  color: var(--body-text-muted);
+}
+
+.pctUp {
+  color: var(--color-up);
+}
+
+.pctDown {
+  color: var(--color-down);
 }
 
 .navItem {

@@ -98,7 +98,7 @@ export const BUILTIN_COLUMN_DEFS: ColumnDef[] = [
   { id: 'momentum_60d', label: '60D 动量', group: 'momentum', source: { type: 'builtin', field: 'momentum_60d' }, numeric: true, sortKey: 'momentum_60d', fmt: 'pct100', width: 'minmax(88px, 0.85fr)' },
 
   // 连板
-  { id: 'limit_ups', label: '连板', group: 'limit', source: { type: 'builtin', field: 'consecutive_limit_ups' }, numeric: true, sortKey: 'limit_ups', fmt: 'limit', width: 'minmax(60px, 0.6fr)' },
+  { id: 'limit_ups', label: '连板', group: 'limit', source: { type: 'builtin', field: 'consecutive_limit_ups' }, numeric: true, sortKey: 'limit_ups', fmt: 'limit', width: 'minmax(96px, 0.95fr)' },
   { id: 'limit_up_price', label: '涨停价', group: 'limit', source: { type: 'builtin', field: 'limit_up_price' }, numeric: true, sortKey: 'limit_up_price', fmt: 'price', width: 'minmax(80px, 0.75fr)' },
 
   // 信号

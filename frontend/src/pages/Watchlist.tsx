@@ -283,7 +283,7 @@ export default function WatchlistPage() {
             columns={tableColumns}
             onPreview={(r) => setPreviewCode(r.code)}
             onRemove={(r) => removeItem.mutate(r.id)}
-            onMoveTop={(r) => moveToTop.mutate(r.symbol)}
+            onMoveTop={(r) => moveToTop.mutate(r.code)}
             onToggleGroup={() => setGroupMgrOpen(true)}
             isInSelectedGroup={(r) =>
               selectedGroup !== 'all' &&

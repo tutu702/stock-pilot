@@ -73,7 +73,7 @@ export function useRemoveItem() {
 export function useMoveToTop() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (symbol: string) => watchlistApi.moveToTop(symbol),
+    mutationFn: (code: string) => watchlistApi.moveToTop(code),
     onSuccess: (data) => syncCache(qc, data),
   });
 }

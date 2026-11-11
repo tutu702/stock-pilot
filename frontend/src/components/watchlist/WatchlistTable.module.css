@@ -194,6 +194,33 @@
   color: var(--color-primary-600);
 }
 
+/* The delete button turns into a confirmation — it needs more room than
+   the icon buttons and reads as a warning. */
+.rowActionConfirm {
+  width: auto;
+  min-width: 34px;
+  padding: 0 var(--space-2);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.rowActionConfirm:hover {
+  background: var(--color-danger);
+  color: var(--color-n-0);
+}
+
+/* The limit-up count is right-aligned and the signals are left-aligned,
+   so without extra padding the two columns read as one. */
+.signalCell {
+  padding-left: var(--space-4);
+}
+
+.headCell[data-column='signals'] {
+  padding-left: var(--space-4);
+}
+
 /* ── Value colors ───────────────────────────────────────────────── */
 
 .up {

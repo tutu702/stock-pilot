@@ -434,6 +434,45 @@ describe('WatchlistPage', () => {
     expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(3);
   });
 
+  it('asks for confirmation before removing a row', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    vi.mocked(watchlistApi.remove).mockResolvedValue({ items: [], groups: [], total: 0 });
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+    await waitFor(() => {
+      expect(screen.getByTestId('row-600519')).toBeInTheDocument();
+    });
+
+    // The first click only turns the icon into a confirmation.
+    fireEvent.click(screen.getByTestId('remove-600519'));
+    expect(screen.getByTestId('remove-confirm-600519')).toBeInTheDocument();
+    expect(watchlistApi.remove).not.toHaveBeenCalled();
+
+    // The confirmation removes the row.
+    fireEvent.click(screen.getByTestId('remove-confirm-600519'));
+    await waitFor(() => {
+      expect(watchlistApi.remove).toHaveBeenCalledWith('i1');
+    });
+  });
+
+  it('moves a row to the top of the watchlist', async () => {
+    vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
+    vi.mocked(watchlistApi.moveToTop).mockResolvedValue({
+      items: [],
+      groups: [],
+      total: 0,
+    });
+    render(<WatchlistPage />, { wrapper: makeWrapper() });
+    await waitFor(() => {
+      expect(screen.getByTestId('row-600519')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('move-top-600519'));
+    await waitFor(() => {
+      // The bare ticker — the endpoint accepts both spellings.
+      expect(watchlistApi.moveToTop).toHaveBeenCalledWith('600519');
+    });
+  });
+
   it('clicking a column header sorts the rows by that column', async () => {
     vi.mocked(watchlistApi.enriched).mockResolvedValue(ENRICHED_WITH_ROWS);
     render(<WatchlistPage />, { wrapper: makeWrapper() });

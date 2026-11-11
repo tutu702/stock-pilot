@@ -52,6 +52,21 @@
   --color-board-bj: #a855f7;
   --color-board-bj-bg: rgba(168, 85, 247, 0.12);
 
+  /* ── Color · key price levels (关键价位) ─────────────────────────── */
+  /* One colour per level group — the chart lines, the toolbar dots and
+     the overview rows all read the same token. */
+  --level-sr: #ea580c;          /* 成交密集区 */
+  --level-pivot: #7c3aed;       /* 枢轴点 */
+  --level-extreme: #a16207;     /* 前高前低 */
+  --level-boll: #c2410c;        /* 布林带 */
+  --level-keltner-s: #0891b2;   /* Keltner 短期 */
+  --level-keltner-m: #0e7490;   /* Keltner 中期 */
+  --level-keltner-l: #155e75;   /* Keltner 长期 */
+  --level-atr-stop: #dc2626;    /* ATR 通道 */
+  --level-gap: #db2777;         /* 缺口位 */
+  --level-fib: #4d7c0f;         /* 斐波那契 */
+  --level-round: #64748b;       /* 整数关口 */
+
   /* ── Color · neutral ─────────────────────────────────────────────── */
   --color-n-0: #ffffff;
   --color-n-50: #f8fafc;       /* body bg */
@@ -175,4 +190,17 @@
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+
+  /* Key price levels — lighter variants so they read on a dark surface. */
+  --level-sr: #fb923c;
+  --level-pivot: #a78bfa;
+  --level-extreme: #fbbf24;
+  --level-boll: #fb923c;
+  --level-keltner-s: #22d3ee;
+  --level-keltner-m: #67e8f9;
+  --level-keltner-l: #a5f3fc;
+  --level-atr-stop: #f87171;
+  --level-gap: #f472b6;
+  --level-fib: #a3e635;
+  --level-round: #94a3b8;
 }

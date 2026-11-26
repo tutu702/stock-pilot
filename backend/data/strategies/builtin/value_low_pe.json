@@ -1,0 +1,46 @@
+{
+  "id": "value_low_pe",
+  "name": "低估值",
+  "description": "市盈率与市净率都低于阈值的价值股。",
+  "asset_types": ["stock"],
+  "timeframes": ["1d"],
+  "tags": ["价值", "基本面"],
+  "category": "technical",
+  "params": [
+    { "id": "pe_max", "label": "市盈率上限", "type": "float", "default": 15, "min": 3, "max": 60 },
+    { "id": "pb_max", "label": "市净率上限", "type": "float", "default": 2, "min": 0.2, "max": 10 }
+  ],
+  "basic_filter": {
+    "price_min": 3,
+    "price_max": 300,
+    "market_cap_min": 1000000000,
+    "amount_min": 20000000,
+    "exclude_st": true,
+    "boards": ["main", "gem", "star", "bse"]
+  },
+  "entry": {
+    "kind": "and",
+    "children": [
+      { "kind": "leaf", "factor": "pe_ttm", "op": "gt", "value": 0 },
+      { "kind": "leaf", "factor": "pe_ttm", "op": "lt", "value": "$pe_max" },
+      { "kind": "leaf", "factor": "pb", "op": "gt", "value": 0 },
+      { "kind": "leaf", "factor": "pb", "op": "lt", "value": "$pb_max" }
+    ]
+  },
+  "exit": {
+    "kind": "or",
+    "children": [
+      { "kind": "leaf", "factor": "pe_ttm", "op": "gt", "value": 40 },
+      { "kind": "leaf", "factor": "pb", "op": "gt", "value": 6 }
+    ]
+  },
+  "stop_loss": 0.1,
+  "max_hold_days": 60,
+  "lookback_days": 60,
+  "scoring": {
+    "pe_ttm": 0.5,
+    "pb": 0.3,
+    "market_cap": 0.2
+  },
+  "scoring_directions": { "pe_ttm": "low", "pb": "low" }
+}

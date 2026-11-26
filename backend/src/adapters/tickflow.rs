@@ -21,6 +21,7 @@
 //! * 连续 3 次采样失败,sampler 把 [`AtomicMarketHealth`] 翻成
 //! `Degraded`,市场路由可据此显示"数据滞后"。
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,8 +39,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::market::{
-    Financials, IndexQuote, IntradayPoint, KlineBar, KlineResponse, MarketSession, MarketStats,
-    MarketStatus, Quote, RankItem, RankResponse, CST,
+    Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint, KlineBar,
+    KlineResponse, MarketSession, MarketStats, MarketStatus, Quote, RankItem, RankResponse, CST,
 };
 
 /// Single tickflow HTTP timeout — kept tight (8s) so a hung upstream
@@ -112,6 +113,17 @@ pub trait MarketSource: Send + Sync + 'static {
     async fn stats(&self) -> AppResult<MarketStats>;
     async fn rank(&self, rank_type: &str, limit: u32) -> AppResult<RankResponse>;
 
+    /// The board (板块) classification with the constituents of every
+    /// board — the upstream publishes the 申万 industries as universes.
+    async fn board_constituents(&self) -> AppResult<Vec<Board>> {
+        Ok(Vec::new())
+    }
+
+    /// The change of every stock in the market — `symbol → (name, %)`.
+    async fn market_changes(&self) -> AppResult<HashMap<String, (String, f64)>> {
+        Ok(HashMap::new())
+    }
+
     /// Free-float share count of an instrument.
     ///
     /// The key level analysis turns the daily volume into a turnover rate
@@ -120,6 +132,80 @@ pub trait MarketSource: Send + Sync + 'static {
     /// to a plain volume profile.
     async fn float_shares(&self, _code: &str) -> Option<f64> {
         None
+    }
+
+    /// Every instrument of the market universe with its latest quote.
+    ///
+    /// The strategy engine needs the whole universe in one shot — the
+    /// bounded snapshot is not enough.
+    async fn universe_quotes(&self) -> AppResult<Vec<Quote>> {
+        self.snapshot(u32::MAX).await
+    }
+
+    /// Daily bars of several instruments in one upstream call.
+    ///
+    /// `count` is the number of bars per instrument, most recent last.
+    async fn daily_bars_batch(&self, _symbols: &[String], _count: u32) -> AppResult<Vec<DailyBarRow>> {
+        Ok(Vec::new())
+    }
+
+    /// The static facts of several instruments in one upstream call.
+    async fn instruments_batch(&self, _symbols: &[String]) -> AppResult<Vec<InstrumentInfo>> {
+        Ok(Vec::new())
+    }
+}
+
+/// How many universe ids one batch request carries.
+const UNIVERSE_BATCH_SIZE: usize = 100;
+
+/// The upstream's batch universe request.
+#[derive(Debug, serde::Serialize)]
+struct BatchUniversesRequest {
+    ids: Vec<String>,
+}
+
+/// The upstream answers the batch request with a map keyed by the id.
+#[derive(Debug, serde::Deserialize)]
+struct BatchUniversesResponse {
+    data: HashMap<String, RawUniverse>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RawUniverse {
+    id: String,
+    name: String,
+    #[serde(default)]
+    symbols: Vec<String>,
+}
+
+impl From<RawUniverse> for Board {
+    fn from(raw: RawUniverse) -> Self {
+        // The constituents come in the upstream's format (`002891.SZ`) —
+        // the project format (`SZ002891`) is what the quotes are keyed by.
+        let symbols = raw
+            .symbols
+            .iter()
+            .map(|s| from_sdk_symbol(s))
+            .collect();
+        // The upstream names the boards `SW1基础化工` — the level prefix
+        // is redundant once the level is a field of its own.
+        let level = raw
+            .id
+            .strip_prefix("CN_Equity_")
+            .and_then(|rest| rest.split('_').next())
+            .unwrap_or("")
+            .to_string();
+        let name = raw
+            .name
+            .strip_prefix(&format!("{level}"))
+            .unwrap_or(&raw.name)
+            .to_string();
+        Board {
+            id: raw.id,
+            name,
+            level,
+            symbols,
+        }
     }
 }
 
@@ -199,6 +285,12 @@ fn latest_json<T: serde::Serialize>(
 #[derive(Clone)]
 pub struct TickflowClient {
     inner: Arc<TickFlow>,
+    /// A second client without the proxy — the fallback for when the
+    /// proxy turns out to be broken (it accepts the connection but cannot
+    /// reach the upstream).
+    direct: Option<Arc<TickFlow>>,
+    /// Set once the proxied client failed — later calls skip the proxy.
+    proxy_broken: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl TickflowClient {
@@ -245,7 +337,7 @@ impl TickflowClient {
         );
         let inner = build_with_proxy(proxy, || {
             let mut builder = TickFlow::builder()
-                .api_key(api_key)
+                .api_key(&api_key)
                 .timeout(REQUEST_TIMEOUT);
             builder = builder.base_url(&base_url);
             builder.build()
@@ -258,8 +350,32 @@ impl TickflowClient {
             );
             sdk_err(e)
         })?;
+        // The direct client — used when the proxy turns out to be broken.
+        // It is built with the proxy environment cleared, so it really
+        // talks to the upstream directly.
+        let direct = match proxy {
+            Some(p) if !p.trim().is_empty() => {
+                let direct = build_without_proxy(|| {
+                    let mut builder = TickFlow::builder()
+                        .api_key(&api_key)
+                        .timeout(REQUEST_TIMEOUT);
+                    builder = builder.base_url(&base_url);
+                    builder.build()
+                })
+                .ok()
+                .map(Arc::new);
+                if direct.is_none() {
+                    tracing::warn!("tickflow: the direct fallback client could not be built");
+                }
+                direct
+            }
+            _ => None,
+        };
+
         Ok(Self {
             inner: Arc::new(inner),
+            direct,
+            proxy_broken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -279,32 +395,101 @@ impl TickflowClient {
             .expect("disabled tickflow client must build");
         Self {
             inner: Arc::new(inner),
+            direct: None,
+            proxy_broken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     // (single TickFlow builder call ends with `.build()` → TickFlow; no other
     // helpers needed at construction time.)
+    /// Run an upstream call — over the proxy, and over a direct
+    /// connection when the proxy turns out to be broken.
+    ///
+    /// The proxy is a local helper process: it can accept the connection
+    /// and still fail to reach the upstream (a dead upstream route shows
+    /// up as `unexpected EOF`). Without the fallback every quote in the
+    /// app would fail while a plain direct request would have worked.
+    ///
+    /// Once the proxy has failed, the direct client is used from then on —
+    /// the broken proxy is not tried again.
+    async fn call<F, Fut, T>(&self, op: &'static str, f: F) -> AppResult<T>
+    where
+        F: Fn(Arc<TickFlow>) -> Fut,
+        Fut: Future<Output = Result<T, SdkError>>,
+    {
+        self.call_sdk(op, f).await.map_err(sdk_err)
+    }
+
+    /// The same call path as [`Self::call`], but the SDK error survives so
+    /// the caller can report *why* the upstream refused.
+    async fn call_sdk<F, Fut, T>(&self, op: &'static str, f: F) -> Result<T, SdkError>
+    where
+        F: Fn(Arc<TickFlow>) -> Fut,
+        Fut: Future<Output = Result<T, SdkError>>,
+    {
+        use std::sync::atomic::Ordering;
+
+        let direct = self.direct.clone();
+        let client = if self.proxy_broken.load(Ordering::Relaxed) {
+            direct.clone().unwrap_or_else(|| self.inner.clone())
+        } else {
+            self.inner.clone()
+        };
+
+        match with_retry(op, || f(client.clone())).await {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let Some(direct) = direct else { return Err(e) };
+                if !is_transient(&e) {
+                    return Err(e);
+                }
+                tracing::warn!(
+                    op,
+                    err = %e,
+                    cause = %match &e {
+                        SdkError::Network(re) => error_chain(re),
+                        _ => String::new(),
+                    },
+                    "tickflow: the proxied upstream failed — retrying over a direct connection"
+                );
+                self.proxy_broken.store(true, Ordering::Relaxed);
+                // A single attempt over the direct route — it is the last
+                // resort, so it must not double the latency.
+                f(direct).await
+            }
+        }
+    }
 }
 
-/// Build the SDK client with `proxy` applied to the SDK's internal HTTP
-/// client, restoring the process environment afterwards.
-///
-/// `reqwest` reads `HTTP_PROXY` / `HTTPS_PROXY` when the client is built
-/// and keeps the result, so the variables only need to be set while the
-/// client is being constructed. Scoping them that way keeps the proxy from
-/// leaking into unrelated HTTP clients in this process (the LLM adapter
-/// talks to different endpoints that may not want a proxy).
-///
-/// We set both the lowercase and uppercase spellings so we win regardless
-/// of what the surrounding shell already exported.
 fn build_with_proxy(
     proxy: Option<&str>,
     build: impl FnOnce() -> Result<TickFlow, SdkError>,
 ) -> Result<TickFlow, SdkError> {
-    const KEYS: [&str; 4] = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"];
+    const KEYS: [&str; 6] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
     let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
-        return build();
+        // No proxy configured — build the client *without* the proxy
+        // variables. The upstream client follows `TICKFLOW_PROXY` only; it
+        // never inherits the shell's `HTTP_PROXY` / `HTTPS_PROXY`, which
+        // may point at a local proxy that is down (or routed elsewhere).
+        return build_without_proxy(build);
     };
+    // A proxy that is not listening would fail *every* upstream call with
+    // a connect error — the whole app would look like the market data is
+    // broken. The direct route is slower but works, so fall back to it.
+    if !proxy_reachable(proxy) {
+        tracing::warn!(
+            proxy = %proxy,
+            "tickflow: the proxy is not reachable — using a direct connection instead"
+        );
+        return build();
+    }
     let saved: Vec<(&str, Option<String>)> =
         KEYS.iter().map(|k| (*k, std::env::var(k).ok())).collect();
     for key in KEYS {
@@ -319,6 +504,65 @@ fn build_with_proxy(
         }
     }
     out
+}
+
+/// Build a client that never goes through a proxy.
+///
+/// The process environment usually carries `HTTP_PROXY` / `HTTPS_PROXY`
+/// (the shell exports them), and reqwest picks them up when the client is
+/// built — so the fallback client has to have them cleared, otherwise it
+/// would take the very same broken route.
+fn build_without_proxy(
+    build: impl FnOnce() -> Result<TickFlow, SdkError>,
+) -> Result<TickFlow, SdkError> {
+    const KEYS: [&str; 6] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    let saved: Vec<(&str, Option<String>)> =
+        KEYS.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+    for key in KEYS {
+        std::env::remove_var(key);
+    }
+    let out = build();
+    for (key, value) in saved {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+    out
+}
+
+/// Whether the proxy accepts connections.
+///
+/// The check is a plain TCP connect — the HTTP handshake is the upstream's
+/// business, we only need to know that something is listening. A proxy
+/// that listens but cannot reach the upstream is caught later by the
+/// runtime failover in [`TickflowClient::call`].
+fn proxy_reachable(proxy: &str) -> bool {
+    use std::net::ToSocketAddrs;
+
+    let rest = proxy
+        .strip_prefix("http://")
+        .or_else(|| proxy.strip_prefix("https://"))
+        .unwrap_or(proxy);
+    let rest = rest.split('/').next().unwrap_or(rest);
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(8080)),
+        None => (rest, 8080),
+    };
+    let Ok(mut addrs) = format!("{host}:{port}").to_socket_addrs() else {
+        return false;
+    };
+    match addrs.next() {
+        Some(addr) => std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok(),
+        None => false,
+    }
 }
 
 /// Flatten an error's `source` chain into a single line.
@@ -375,6 +619,28 @@ where
     }
 }
 
+/// A short, human-readable reason for an SDK failure.
+///
+/// The operator sees one log line per failure — it has to say whether the
+/// upstream timed out, refused the request or answered with garbage.
+fn sdk_cause(e: &SdkError) -> String {
+    match e {
+        SdkError::Network(re) => {
+            if re.is_timeout() {
+                format!("请求超时（{}）", error_chain(re))
+            } else if re.is_connect() {
+                format!("连接失败（{}）", error_chain(re))
+            } else {
+                format!("网络错误（{}）", error_chain(re))
+            }
+        }
+        SdkError::Api(body) => format!("上游返回错误：{body}"),
+        SdkError::Parse(detail) => format!("响应解析失败：{detail}"),
+        SdkError::DataFrame(detail) => format!("数据帧转换失败：{detail}"),
+        SdkError::Config(detail) => format!("客户端配置错误：{detail}"),
+    }
+}
+
 /// Bridge a `tickflow::error::Error` into our [`AppError::UpstreamTickflow`].
 ///
 /// Logs the full SDK error (including HTTP status / body excerpt for `Api`
@@ -416,15 +682,24 @@ impl MarketSource for TickflowClient {
         let wall_clock_open = within_a_share_window(hh, mm);
         let probe = to_sdk_symbol("SH600519");
         tracing::debug!(probe = %probe, "tickflow status: probing single quote");
-        let resp =
-            match with_retry("status.probe", || self.inner.quotes().symbol(&probe).send()).await {
-                Ok(r) => r,
-                Err(e) => {
-                    // Real upstream failure — bubble up so the sampler counts it.
-                    tracing::warn!(err = %e, "tickflow status: probe failed");
-                    return Err(sdk_err(e));
-                }
-            };
+        let probe_ref = probe.as_str();
+        let resp = match self
+            .call_sdk("status.probe", |c| async move {
+                c.quotes().symbol(probe_ref).send().await
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // Real upstream failure — bubble up so the sampler counts it.
+                tracing::warn!(
+                    err = %e,
+                    cause = %sdk_cause(&e),
+                    "tickflow status: probe failed"
+                );
+                return Err(sdk_err(e));
+            }
+        };
         let (session, last_update, probe_ok) = match resp {
             tickflow::model::QuoteResponse::Raw(map) => {
                 if let Some(q) = map.get(&probe) {
@@ -490,11 +765,11 @@ impl MarketSource for TickflowClient {
     }
 
     async fn snapshot(&self, top_n: u32) -> AppResult<Vec<Quote>> {
-        let resp = with_retry("snapshot", || {
-            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let resp = self
+            .call("snapshot", |c| async move {
+                c.quotes().universe(CN_EQUITY_A_UNIVERSE).send().await
+            })
+            .await?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -514,9 +789,10 @@ impl MarketSource for TickflowClient {
 
     async fn quote(&self, code: &str) -> AppResult<Quote> {
         let sym = to_sdk_symbol(code);
-        let resp = with_retry("quote", || self.inner.quotes().symbol(&sym).send())
-            .await
-            .map_err(sdk_err)?;
+        let sym_ref = sym.as_str();
+        let resp = self
+            .call("quote", |c| async move { c.quotes().symbol(sym_ref).send().await })
+            .await?;
         let mut map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -530,14 +806,15 @@ impl MarketSource for TickflowClient {
             return Ok(Vec::new());
         }
         let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
-        let resp = with_retry("quotes_batch", || {
-            self.inner
-                .quotes()
-                .batch_symbols(sdk_symbols.iter().map(|s| s.as_str()))
-                .send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let sdk_symbols_ref = &sdk_symbols;
+        let resp = self
+            .call("quotes_batch", |c| async move {
+                c.quotes()
+                    .batch_symbols(sdk_symbols_ref.iter().map(|s| s.as_str()))
+                    .send()
+                    .await
+            })
+            .await?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -553,17 +830,18 @@ impl MarketSource for TickflowClient {
         _to: Option<&str>,
     ) -> AppResult<KlineResponse> {
         let sym = to_sdk_symbol(code);
+        let sym_ref = sym.as_str();
         let period = period_from_str(period).ok_or(AppError::ValidationRequired)?;
-        let resp = with_retry("kline", || {
-            self.inner
-                .klines()
-                .get(&sym)
-                .period(period)
-                .count(500)
-                .send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let resp = self
+            .call("kline", |c| async move {
+                c.klines()
+                    .get(sym_ref)
+                    .period(period)
+                    .count(500)
+                    .send()
+                    .await
+            })
+            .await?;
         let data = match resp {
             tickflow::model::kline::KlineResponse::Raw(d) => d,
             tickflow::model::kline::KlineResponse::DataFrame(_) => {
@@ -582,16 +860,17 @@ impl MarketSource for TickflowClient {
 
     async fn intraday(&self, code: &str) -> AppResult<Vec<IntradayPoint>> {
         let sym = to_sdk_symbol(code);
-        let resp = with_retry("intraday", || {
-            self.inner
-                .klines()
-                .intraday(&sym)
-                .period(Period::M1)
-                .count(240)
-                .send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let sym_ref = sym.as_str();
+        let resp = self
+            .call("intraday", |c| async move {
+                c.klines()
+                    .intraday(sym_ref)
+                    .period(Period::M1)
+                    .count(240)
+                    .send()
+                    .await
+            })
+            .await?;
         let data = match resp {
             tickflow::model::kline::IntradayResponse::Raw(d) => d,
             tickflow::model::kline::IntradayResponse::DataFrame(_) => {
@@ -698,14 +977,15 @@ impl MarketSource for TickflowClient {
 
     async fn indices(&self) -> AppResult<Vec<IndexQuote>> {
         let symbols: Vec<String> = INDEX_SYMBOLS.iter().map(|s| s.to_string()).collect();
-        let resp = with_retry("indices", || {
-            self.inner
-                .quotes()
-                .batch_symbols(symbols.iter().map(|s| s.as_str()))
-                .send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let symbols_ref = &symbols;
+        let resp = self
+            .call("indices", |c| async move {
+                c.quotes()
+                    .batch_symbols(symbols_ref.iter().map(|s| s.as_str()))
+                    .send()
+                    .await
+            })
+            .await?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -736,11 +1016,11 @@ impl MarketSource for TickflowClient {
     }
 
     async fn stats(&self) -> AppResult<MarketStats> {
-        let resp = with_retry("stats", || {
-            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let resp = self
+            .call("stats", |c| async move {
+                c.quotes().universe(CN_EQUITY_A_UNIVERSE).send().await
+            })
+            .await?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -751,6 +1031,7 @@ impl MarketSource for TickflowClient {
         let mut limit_up = 0u32;
         let mut limit_down = 0u32;
         let mut flat = 0u32;
+        let mut total_amount = 0.0f64;
         for q in map.values() {
             let change = q.last_price - q.prev_close;
             let change_pct = if q.prev_close != 0.0 {
@@ -758,34 +1039,45 @@ impl MarketSource for TickflowClient {
             } else {
                 0.0
             };
-            if change_pct >= 9.9 {
+            // The price limit depends on the board: 10% on the main board,
+            // 20% on 创业板 / 科创板, 30% on 北交所.
+            let limit = crate::models::codes::limit_pct(&q.symbol);
+            if change_pct >= limit - 0.3 {
                 limit_up += 1;
-            } else if change_pct <= -9.9 {
+            } else if change_pct <= -limit + 0.3 {
                 limit_down += 1;
-            } else if change_pct > 0.05 {
+            }
+            // The advance / decline / flat split covers the whole market —
+            // a limit-up stock is counted as "up" as well, so the three
+            // numbers add up to the size of the market.
+            if change_pct > 0.05 {
                 advance += 1;
             } else if change_pct < -0.05 {
                 decline += 1;
             } else {
                 flat += 1;
             }
+            total_amount += q.amount;
         }
+        let count = (advance + decline + flat) as f64;
         Ok(MarketStats {
             advance,
             decline,
             limit_up,
             limit_down,
             flat,
+            total_amount,
+            avg_amount: if count > 0.0 { total_amount / count } else { 0.0 },
             timestamp: now,
         })
     }
 
     async fn rank(&self, rank_type: &str, limit: u32) -> AppResult<RankResponse> {
-        let resp = with_retry("rank", || {
-            self.inner.quotes().universe(CN_EQUITY_A_UNIVERSE).send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let resp = self
+            .call("rank", |c| async move {
+                c.quotes().universe(CN_EQUITY_A_UNIVERSE).send().await
+            })
+            .await?;
         let map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
@@ -803,6 +1095,11 @@ impl MarketSource for TickflowClient {
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
             "volume" => quotes.sort_by(|a, b| b.volume.cmp(&a.volume)),
+            "turnover" => quotes.sort_by(|a, b| {
+                b.turnover_pct
+                    .partial_cmp(&a.turnover_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
             other => {
                 warn!(rank_type = %other, "tickflow rank: unknown type, defaulting to gainers");
                 quotes.sort_by(|a, b| {
@@ -824,11 +1121,12 @@ impl MarketSource for TickflowClient {
                 price: q.price,
                 change_pct: q.change_pct,
                 amount: q.amount,
+                turnover_pct: q.turnover_pct,
                 sparkline: Vec::new(),
             })
             .collect();
         let rank_type = match rank_type {
-            "gainers" | "losers" | "volume" => rank_type.to_string(),
+            "gainers" | "losers" | "volume" | "turnover" => rank_type.to_string(),
             _ => "gainers".to_string(),
         };
         Ok(RankResponse {
@@ -840,26 +1138,80 @@ impl MarketSource for TickflowClient {
 
     async fn intraday_on(&self, code: &str, date: &str) -> AppResult<Vec<IntradayPoint>> {
         let sym = to_sdk_symbol(code);
+        let sym_ref = sym.as_str();
         let Some((start, end)) = cst_day_range(date) else {
             return Err(AppError::ValidationRequired);
         };
-        let resp = with_retry("intraday_on", || {
-            self.inner
-                .klines()
-                .get(&sym)
-                .period(Period::M1)
-                .start_time(start)
-                .end_time(end)
-                .count(240)
-                .send()
-        })
-        .await
-        .map_err(sdk_err)?;
+        let resp = self
+            .call("intraday_on", |c| async move {
+                c.klines()
+                    .get(sym_ref)
+                    .period(Period::M1)
+                    .start_time(start)
+                    .end_time(end)
+                    .count(240)
+                    .send()
+                    .await
+            })
+            .await?;
         let data = match resp {
             tickflow::model::kline::KlineResponse::Raw(d) => d,
             tickflow::model::kline::KlineResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
         };
         Ok(minute_bars_to_intraday(&data))
+    }
+
+    async fn board_constituents(&self) -> AppResult<Vec<Board>> {
+        // 1. The universe list — the ids of the 申万 boards.
+        let list = self
+            .call("universes", |c| async move { c.universes().list().await })
+            .await?;
+        let ids: Vec<String> = list
+            .data
+            .iter()
+            .filter(|u| u.id.starts_with("CN_Equity_SW"))
+            .map(|u| u.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 2. The constituents. The SDK's batch parser expects a sequence
+        //    while the upstream answers with a map keyed by the id, so the
+        //    request goes through the SDK's HTTP client directly.
+        let mut boards = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(UNIVERSE_BATCH_SIZE) {
+            let req = BatchUniversesRequest {
+                ids: chunk.to_vec(),
+            };
+            let req_ref = &req;
+            let resp: BatchUniversesResponse = self
+                .call("universes_batch", |c| async move {
+                    c.http().post("/v1/universes/batch", req_ref).await
+                })
+                .await?;
+            boards.extend(resp.data.into_values().map(Board::from));
+        }
+        Ok(boards)
+    }
+
+    async fn market_changes(&self) -> AppResult<HashMap<String, (String, f64)>> {
+        let resp = self
+            .call("market_changes", |c| async move {
+                c.quotes().universe(CN_EQUITY_A_UNIVERSE).send().await
+            })
+            .await?;
+        let map = match resp {
+            tickflow::model::QuoteResponse::Raw(m) => m,
+            tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+        };
+        Ok(map
+            .into_values()
+            .map(|q| {
+                let quote = quote_from_sdk(q);
+                (quote.code, (quote.name, quote.change_pct))
+            })
+            .collect())
     }
 
     async fn float_shares(&self, code: &str) -> Option<f64> {
@@ -869,6 +1221,115 @@ impl MarketSource for TickflowClient {
             tickflow::model::instrument::InstrumentExt::Cn(c) => c.float_shares,
             _ => None,
         }
+    }
+
+    async fn universe_quotes(&self) -> AppResult<Vec<Quote>> {
+        let resp = self
+            .call("universe_quotes", |c| async move {
+                c.quotes().universe(CN_EQUITY_A_UNIVERSE).send().await
+            })
+            .await?;
+        let map = match resp {
+            tickflow::model::QuoteResponse::Raw(m) => m,
+            tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+        };
+        Ok(map.into_values().map(quote_from_sdk).collect())
+    }
+
+    async fn daily_bars_batch(&self, symbols: &[String], count: u32) -> AppResult<Vec<DailyBarRow>> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
+        let sdk_refs = &sdk_symbols;
+        let resp = self
+            .call("daily_bars_batch", |c| async move {
+                c.klines()
+                    .batch(sdk_refs.iter().map(|s| s.as_str()))
+                    .period(Period::D1)
+                    .count(count)
+                    .send()
+                    .await
+            })
+            .await?;
+        let map = match resp {
+            tickflow::model::kline::BatchKlineResponse::Raw(m) => m,
+            tickflow::model::kline::BatchKlineResponse::DataFrame(_) => {
+                return Err(AppError::UpstreamTickflow)
+            }
+        };
+
+        let mut out = Vec::new();
+        for (symbol, data) in map {
+            let code = bare_ticker(&symbol);
+            for bar in kline_data_to_bars(&data) {
+                out.push(DailyBarRow {
+                    code: code.clone(),
+                    trade_date: bar.ts,
+                    open: bar.open,
+                    high: bar.high,
+                    low: bar.low,
+                    close: bar.close,
+                    volume: bar.volume,
+                    amount: bar.amount,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn instruments_batch(&self, symbols: &[String]) -> AppResult<Vec<InstrumentInfo>> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
+        let sdk_refs = &sdk_symbols;
+        let resp = self
+            .call("instruments_batch", |c| async move {
+                c.instruments()
+                    .batch(sdk_refs.iter().map(|s| s.as_str()))
+                    .send()
+                    .await
+            })
+            .await?;
+        let list = resp;
+
+        Ok(list
+            .into_iter()
+            .map(|inst| {
+                let (total_shares, float_shares, listing_date) = match &inst.ext {
+                    tickflow::model::instrument::InstrumentExt::Cn(c) => {
+                        (c.total_shares, c.float_shares, c.listing_date.clone())
+                    }
+                    tickflow::model::instrument::InstrumentExt::Us(c) => {
+                        (c.total_shares, c.float_shares, None)
+                    }
+                    tickflow::model::instrument::InstrumentExt::Hk(c) => {
+                        (c.total_shares, c.float_shares, None)
+                    }
+                };
+                InstrumentInfo {
+                    code: bare_ticker(&inst.symbol),
+                    name: inst.name.unwrap_or_default(),
+                    asset_type: inst.r#type.unwrap_or_else(|| "stock".to_string()),
+                    total_shares,
+                    float_shares,
+                    listing_date,
+                }
+            })
+            .collect())
+    }
+}
+
+/// The bare ticker of any symbol spelling — `600519.SH` and `SH600519`
+/// both become `600519`.
+fn bare_ticker(symbol: &str) -> String {
+    // The SDK answers with the dotted spelling (`600519.SH`); the
+    // project uses the bare ticker (`600519`).
+    let without_suffix = symbol.split('.').next().unwrap_or(symbol);
+    match crate::models::codes::normalize(without_suffix) {
+        Some(code) => code.bare,
+        None => without_suffix.to_string(),
     }
 }
 
@@ -1175,6 +1636,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_api_error_carries_the_upstream_body() {
+        let cause = sdk_cause(&SdkError::Api("429 rate limited".into()));
+        assert!(cause.contains("429"), "cause was {cause}");
+    }
+
+    #[test]
+    fn a_parse_error_is_reported_as_such() {
+        let cause = sdk_cause(&SdkError::Parse("bad json".into()));
+        assert!(cause.contains("bad json"), "cause was {cause}");
+    }
+
+    /// The tests below manipulate the process environment (the proxy
+    /// variables) — they must not run concurrently.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
     fn symbol_round_trip() {
         assert_eq!(to_sdk_symbol("SH600519"), "600519.SH");
         assert_eq!(to_sdk_symbol("SZ000001"), "000001.SZ");
@@ -1345,14 +1822,18 @@ mod tests {
     /// HTTP clients this process also owns (the LLM adapter).
     #[test]
     fn build_with_proxy_applies_the_proxy_and_restores_the_env() {
-        const PROXY: &str = "http://127.0.0.1:59999";
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A listening socket — the proxy has to be reachable for it to be used.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let proxy = format!("http://127.0.0.1:{port}");
         for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
             std::env::remove_var(key);
         }
-        let built = build_with_proxy(Some(PROXY), || {
+        let built = build_with_proxy(Some(&proxy), || {
             assert_eq!(
                 std::env::var("HTTPS_PROXY").ok().as_deref(),
-                Some(PROXY),
+                Some(proxy.as_str()),
                 "the proxy must be visible while the SDK client is built"
             );
             TickFlow::builder().build()
@@ -1364,5 +1845,104 @@ mod tests {
                 "{key} must be restored after the client is built"
             );
         }
+    }
+
+    #[test]
+    fn an_unreachable_proxy_falls_back_to_a_direct_connection() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Nothing listens on this port — using the proxy would fail every
+        // upstream call, so the client is built without it.
+        const PROXY: &str = "http://127.0.0.1:59998";
+        for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            std::env::remove_var(key);
+        }
+        let built = build_with_proxy(Some(PROXY), || {
+            assert!(
+                std::env::var("HTTPS_PROXY").is_err(),
+                "an unreachable proxy must not be applied"
+            );
+            TickFlow::builder().build()
+        });
+        assert!(built.is_ok());
+    }
+
+    #[test]
+    fn without_a_configured_proxy_the_environment_is_cleared() {
+        // The shell usually exports HTTP_PROXY — the upstream client must
+        // not inherit it, otherwise it would take whatever route the
+        // shell is configured for.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            std::env::set_var(key, "http://127.0.0.1:57777");
+        }
+        let built = build_with_proxy(None, || {
+            for key in ["HTTP_PROXY", "https_proxy"] {
+                assert!(
+                    std::env::var(key).is_err(),
+                    "{key} must be cleared when no proxy is configured"
+                );
+            }
+            TickFlow::builder().build()
+        });
+        assert!(built.is_ok());
+        // The environment is restored afterwards.
+        assert_eq!(
+            std::env::var("HTTP_PROXY").ok().as_deref(),
+            Some("http://127.0.0.1:57777")
+        );
+        for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn the_fallback_client_is_built_without_the_proxy_environment() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The shell usually exports HTTP_PROXY — the fallback client must
+        // not inherit it, otherwise it would take the same broken route.
+        for key in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            std::env::set_var(key, "http://127.0.0.1:57777");
+        }
+        let built = build_without_proxy(|| {
+            for key in ["HTTP_PROXY", "https_proxy", "ALL_PROXY"] {
+                assert!(
+                    std::env::var(key).is_err(),
+                    "{key} must be cleared while the fallback client is built"
+                );
+            }
+            TickFlow::builder().build()
+        });
+        assert!(built.is_ok());
+        // The environment is restored afterwards.
+        assert_eq!(
+            std::env::var("HTTP_PROXY").ok().as_deref(),
+            Some("http://127.0.0.1:57777")
+        );
+        for key in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn proxy_reachability_follows_the_listening_socket() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(proxy_reachable(&format!("http://127.0.0.1:{port}")));
+        assert!(!proxy_reachable("http://127.0.0.1:59997"));
     }
 }

@@ -50,10 +50,20 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // 5. Router.
+    // 5. Keep the local market data fresh. The strategy engine scans the
+    //    stored daily bars, so the store has to be filled before the
+    //    first selection can run. The job runs in the background — the
+    //    server serves requests while it fills.
+    {
+        let db = state.db.clone();
+        let market = state.market.clone();
+        stock_pilot::jobs::daily_sync::spawn(db, market);
+    }
+
+    // 6. Router.
     let app = build_router(state);
 
-    // 6. Bind + serve. auto-restart on TLS cert rotation is the responsibility
+    // 7. Bind + serve. auto-restart on TLS cert rotation is the responsibility
     //    of the upstream reverse proxy (nginx) in production.
     let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
         .parse()

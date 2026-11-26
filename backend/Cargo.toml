@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "Stock Pilot (股小二) — A-share intelligent quantitative workbench"
 license = "MIT"
+# `src/bin/ingest_news.rs` is auto-discovered as a second binary, so
+# `cargo run` would refuse to guess. The server is the default target.
+default-run = "stock-pilot"
 
 [lib]
 name = "stock_pilot"
@@ -20,7 +23,13 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 tower = "0.5"
-tower-http = { version = "0.5", features = ["cors", "trace", "request-id", "util", "set-header"] }
+tower-http = { version = "0.5", features = [
+  "cors",
+  "trace",
+  "request-id",
+  "util",
+  "set-header",
+] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -42,7 +51,11 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "1"
 anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+tracing-subscriber = { version = "0.3", features = [
+  "env-filter",
+  "json",
+  "fmt",
+] }
 regex = "1"
 
 # Config
@@ -58,21 +71,25 @@ bcrypt = "0.16"
 rand = "0.8"
 base64 = "0.22"
 
-# Encryption (AES-256-GCM for API keys, SPEC §7.3 + tech-design §8.2)
+
 aes-gcm = "0.10"
 hex = "0.4"
 
-# HTTP client — used by Issue #5 /settings/ai/test for the 1-token LLM ping
-# and the Issue #6 TickFlow adapter. The full LLM adapter lives in Issue #11.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "rustls-tls",
+  "stream",
+] }
 
 # Bytes type — re-exported by reqwest for stream chunks.
 bytes = "1"
 
 # Cache / Rate limit
-redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
+redis = { version = "0.27", default-features = false, features = [
+  "tokio-comp",
+  "connection-manager",
+] }
 
-# Concurrent map for the in-memory quote cache (Issue #6, SPEC §5.7).
 dashmap = "6"
 
 # Parallel iterators for the watchlist enriched join (Issue #29).

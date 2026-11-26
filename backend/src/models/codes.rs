@@ -47,6 +47,29 @@ pub fn normalize(code: &str) -> Option<Code> {
     None
 }
 
+/// The daily price limit of a board, in percent.
+///
+/// | board | limit |
+/// |---|---|
+/// | 创业板 (300/301) · 科创板 (688) | 20% |
+/// | 北交所 (8xxxxx / 4xxxxx / 92xxxx) | 30% |
+/// | 主板 (600/601/603/605/000/001/002) | 10% |
+///
+/// ST stocks have a 5% limit, but the upstream does not flag them — the
+/// main-board limit is used for them.
+pub fn limit_pct(code: &str) -> f64 {
+    let bare = code.get(..6).unwrap_or(code);
+    match bare.as_bytes() {
+        // 创业板 / 科创板
+        [b'3', b'0', b'0' | b'1', ..] | [b'3', b'0', b'2', ..] => 20.0,
+        [b'6', b'8', b'8', ..] => 20.0,
+        // 北交所
+        [b'8', ..] | [b'4', ..] => 30.0,
+        [b'9', b'2', ..] => 30.0,
+        _ => 10.0,
+    }
+}
+
 /// Exchange suffix of a bare A-share ticker.
 ///
 /// The mapping mirrors the symbols the upstream publishes.

@@ -5,6 +5,7 @@
 //! backtest engine limits, rate-limit windows.
 
 use std::env;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -40,6 +41,10 @@ pub struct AppConfig {
 
     pub feature_ai: bool,
     pub feature_backtest: bool,
+
+    /// Directory the strategy documents live in. Each source
+    /// (`builtin` / `custom` / `ai` / `composite`) is a subdirectory.
+    pub strategy_dir: PathBuf,
 
     pub env: String,
 }
@@ -109,6 +114,9 @@ impl AppConfig {
         let tickflow_proxy = s_opt("TICKFLOW_PROXY")?;
         let feature_ai = b("FEATURE_AI", true)?;
         let feature_backtest = b("FEATURE_BACKTEST", true)?;
+        let strategy_dir = PathBuf::from(
+            s("STRATEGY_DIR").unwrap_or_else(|_| "data/strategies".to_string()),
+        );
         let env = s("APP_ENV").unwrap_or_else(|_| "development".into());
 
         Ok(Self {
@@ -127,6 +135,7 @@ impl AppConfig {
             tickflow_proxy,
             feature_ai,
             feature_backtest,
+            strategy_dir,
             env,
         })
     }

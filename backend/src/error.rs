@@ -40,6 +40,15 @@ pub enum AppError {
     #[error("数值越界")]
     ValidationOutOfRange,
 
+    #[error("策略配置不合法：{0}")]
+    ValidationStrategyConfig(String),
+
+    #[error("策略加载失败：{0}")]
+    StrategyLoadFailed(String),
+
+    #[error("本地暂无行情数据，请先同步行情")]
+    StrategyNoMarketData,
+
     // --- auth.* (400 / 401 / 409 / 423) -------------------------------------
     #[error("邮箱或密码错误")]
     AuthInvalidCredentials,
@@ -140,6 +149,9 @@ impl AppError {
             Self::ValidationWeakPassword => "validation.weak_password",
             Self::ValidationRequired => "validation.required",
             Self::ValidationOutOfRange => "validation.out_of_range",
+            Self::ValidationStrategyConfig(_) => "validation.strategy_config",
+            Self::StrategyLoadFailed(_) => "strategy.load_failed",
+            Self::StrategyNoMarketData => "strategy.no_market_data",
 
             Self::AuthInvalidCredentials => "auth.invalid_credentials",
             Self::AuthEmailNotRegistered => "auth.email_not_registered",
@@ -186,6 +198,9 @@ impl AppError {
             | Self::ValidationWeakPassword
             | Self::ValidationRequired
             | Self::ValidationOutOfRange
+            | Self::ValidationStrategyConfig(_)
+            | Self::StrategyLoadFailed(_)
+            | Self::StrategyNoMarketData
             | Self::AuthCodeExpired
             | Self::AuthCodeMismatch
             | Self::ForbiddenAiKeyMissing => StatusCode::BAD_REQUEST,
@@ -307,6 +322,21 @@ mod tests {
                 400,
             ),
             (
+                AppError::ValidationStrategyConfig("bad".into()),
+                "validation.strategy_config",
+                400,
+            ),
+            (
+                AppError::StrategyLoadFailed("bad".into()),
+                "strategy.load_failed",
+                400,
+            ),
+            (
+                AppError::StrategyNoMarketData,
+                "strategy.no_market_data",
+                400,
+            ),
+            (
                 AppError::AuthInvalidCredentials,
                 "auth.invalid_credentials",
                 401,
@@ -363,8 +393,8 @@ mod tests {
                 err
             );
         }
-        // 26 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
-        assert_eq!(cases.len(), 26);
+        // 29 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
+        assert_eq!(cases.len(), 29);
     }
 
     #[test]

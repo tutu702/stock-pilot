@@ -44,7 +44,6 @@ ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS finished_at timestamptz;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error text;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS progress int NOT NULL DEFAULT 0;
 ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS tags varchar(32)[] NOT NULL DEFAULT '{}';
-ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS star_count int NOT NULL DEFAULT 0;
 
 -- watchlist full refactor — idempotent ALTER columns + trigger
 ALTER TABLE watchlist_group  ADD COLUMN IF NOT EXISTS color varchar(16);
@@ -70,6 +69,71 @@ CREATE TABLE IF NOT EXISTS watchlist_import_log (
     created_at timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);
+
+-- strategy pool columns (idempotent — the pool grew tags, a slug and
+-- a wider set of categories)
+ALTER TABLE strategy DROP CONSTRAINT IF EXISTS strategy_type_check;
+ALTER TABLE strategy ADD CONSTRAINT strategy_type_check
+    CHECK (type IN ('visual', 'python', 'technical', 'pattern', 'custom'));
+ALTER TABLE strategy ALTER COLUMN type SET DEFAULT 'custom';
+ALTER TABLE strategy ALTER COLUMN params_schema SET DEFAULT '[]'::jsonb;
+ALTER TABLE strategy ADD COLUMN IF NOT EXISTS slug varchar(64);
+ALTER TABLE strategy DROP COLUMN IF EXISTS star_count;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_strategy_slug ON strategy (slug) WHERE slug IS NOT NULL;
+ALTER TABLE strategy_star DROP CONSTRAINT IF EXISTS strategy_star_strategy_id_fkey;
+ALTER TABLE strategy_star ALTER COLUMN strategy_id TYPE varchar(64) USING strategy_id::text;
+
+ALTER TABLE instrument_profile ADD COLUMN IF NOT EXISTS pe_ttm numeric(10,4);
+ALTER TABLE instrument_profile ADD COLUMN IF NOT EXISTS pb numeric(10,4);
+
+-- strategy engine tables (idempotent — picked up by existing dev DBs)
+CREATE TABLE IF NOT EXISTS daily_bars (
+    code        varchar(8)      NOT NULL,
+    trade_date  date            NOT NULL,
+    open        numeric(12,4),
+    high        numeric(12,4),
+    low         numeric(12,4),
+    close       numeric(12,4),
+    volume      bigint,
+    amount      numeric(20,4),
+    PRIMARY KEY (code, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_bars_date ON daily_bars (trade_date, code);
+
+CREATE TABLE IF NOT EXISTS instrument_profile (
+    code          varchar(8)      PRIMARY KEY,
+    name          varchar(64)     NOT NULL DEFAULT '',
+    asset_type    varchar(16)     NOT NULL DEFAULT 'stock',
+    board         varchar(16),
+    total_shares  numeric(20,4),
+    float_shares  numeric(20,4),
+    listing_date  date,
+    is_st         boolean         NOT NULL DEFAULT false,
+    pe_ttm        numeric(10,4),
+    pb            numeric(10,4),
+    updated_at    timestamptz     NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_profile_asset ON instrument_profile (asset_type);
+
+CREATE TABLE IF NOT EXISTS strategy_overrides (
+    user_id      uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    strategy_id  varchar(64)  NOT NULL,
+    payload      jsonb        NOT NULL,
+    updated_at   timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, strategy_id)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_cache (
+    user_id      uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    strategy_id  varchar(64)  NOT NULL,
+    trade_date   date         NOT NULL,
+    as_of        timestamptz  NOT NULL DEFAULT now(),
+    total        int          NOT NULL DEFAULT 0,
+    rows         jsonb        NOT NULL DEFAULT '[]'::jsonb,
+    elapsed_ms   int          NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, strategy_id, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_cache_user_date ON strategy_cache (user_id, trade_date DESC);
 
 -- touch_updated_at helper is built in block 002, but if the upgrade path
 -- skips init_db.sql (production only runs `make migrate`), create it here
@@ -216,6 +280,11 @@ pub struct AppStateInner {
     pub kline_metrics: Arc<CacheMetrics>,
     /// LLM provider behind a trait. Selected from `LLM_PROVIDER` env var at boot.
     pub llm: Arc<dyn LlmProvider>,
+    /// The strategy registry — rebuilt from the strategy directory at boot
+    /// and on demand through the reload endpoint.
+    pub strategies: Arc<tokio::sync::RwLock<crate::services::strategy::registry::Registry>>,
+    /// Directory the strategy documents are loaded from.
+    pub strategy_dir: std::path::PathBuf,
     /// Active AI streams keyed by `(user_id, conversation_id)`. The
     /// `/stream/stop` route looks up the entry and fires the
     /// cancellation token; the streaming task reacts by aborting the
@@ -316,6 +385,12 @@ impl AppState {
             ),
         );
 
+        // Strategy documents live on disk — load them once at boot.
+        let strategy_dir = config.strategy_dir.clone();
+        let strategies = Arc::new(tokio::sync::RwLock::new(
+            crate::services::strategy::registry::Registry::load(&strategy_dir),
+        ));
+
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
@@ -331,6 +406,8 @@ impl AppState {
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),
                 llm: crate::adapters::llm::provider_from_env(),
+                strategies,
+                strategy_dir,
                 ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         })
@@ -378,6 +455,10 @@ impl AppState {
                 ws_active: Arc::new(crate::routes::ws::ActiveConnections::new()),
                 kline_metrics: Arc::new(CacheMetrics::default()),
                 llm: Arc::new(OpenAiCompatProvider::new()),
+                strategies: Arc::new(tokio::sync::RwLock::new(
+                    crate::services::strategy::registry::Registry::default(),
+                )),
+                strategy_dir: std::path::PathBuf::from("data/strategies"),
                 ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         }
@@ -422,6 +503,7 @@ impl AppConfig {
             tickflow_proxy: None,
             feature_ai: true,
             feature_backtest: true,
+            strategy_dir: std::path::PathBuf::from("data/strategies"),
             env: "test".into(),
         }
     }

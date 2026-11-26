@@ -25,12 +25,24 @@ use crate::models::watchlist::{
 /// snapshot) stays valid in Redis.
 const ONDEMAND_QUOTE_TTL: u64 = 15;
 
+/// How long the last known quote of a symbol is kept for the fallback.
+///
+/// When the upstream is unreachable the rows show the price of the last
+/// successful fetch instead of a dash — the data is stale, but it is
+/// better than nothing (and the response is flagged as degraded).
+const LAST_KNOWN_QUOTE_TTL: u64 = 600;
+
 /// Upper bound for the on-demand upstream call.
 ///
 /// The enriched endpoint is a hot path (the table polls it), so a slow or
 /// unreachable upstream must degrade to "no price" quickly instead of
 /// holding the request open for the SDK's full 8s timeout.
 const ONDEMAND_QUOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The last known quote of a symbol — the fallback when the upstream fails.
+fn last_known_quote_key(symbol: &str) -> String {
+    format!("market:quote:last:{symbol}")
+}
 
 /// Redis key of an on-demand quote. Distinct from the sampler's
 /// `market:snapshot:{code}` key so the two never overwrite each other.
@@ -115,6 +127,7 @@ impl<'a> WatchlistService<'a> {
                 as_of,
                 elapsed_ms: 0,
                 tab_stats: HashMap::new(),
+                data_source: "tickflow".into(),
             });
         }
 
@@ -124,7 +137,7 @@ impl<'a> WatchlistService<'a> {
         //    so an ordinary watchlist stock would have no quote at all
         //    (every price column null). Symbols the sampler missed are
         //    fetched from the upstream in one batched call.
-        let quote_map = self.resolve_quotes(&items).await;
+        let (quote_map, degraded) = self.resolve_quotes(&items).await;
         let rows: Vec<EnrichedRow> = items
             .par_iter()
             .map(|item| {
@@ -150,6 +163,7 @@ impl<'a> WatchlistService<'a> {
             as_of,
             elapsed_ms: started.elapsed().as_millis() as u64,
             tab_stats,
+            data_source: if degraded { "degraded".into() } else { "tickflow".into() },
         };
 
         // 6) Write cache
@@ -192,7 +206,7 @@ impl<'a> WatchlistService<'a> {
 
         let symbols: Vec<String> = rows.iter().map(|(s, _)| s.clone()).collect();
 
-        let quote_map = self.resolve_quotes_for(&symbols).await;
+        let (quote_map, _degraded) = self.resolve_quotes_for(&symbols).await;
 
         let mut buckets: HashMap<String, (usize, Vec<f64>)> = HashMap::new();
         let mut push = |key: &str, pct: Option<f64>| {
@@ -252,6 +266,31 @@ impl<'a> WatchlistService<'a> {
         Ok(stats)
     }
 
+    /// The last known quotes of the given symbols — the fallback when the
+    /// upstream could not be reached.
+    ///
+    /// The prices are stale, but an empty column is worse than a slightly
+    /// old one; the response is flagged as `degraded` so the UI can say so.
+    async fn last_known_quotes(
+        &self,
+        symbols: &[String],
+        redis: Option<&mut redis::aio::ConnectionManager>,
+    ) -> HashMap<String, Quote> {
+        let mut out = HashMap::new();
+        let Some(conn) = redis else { return out };
+        let keys: Vec<String> = symbols.iter().map(|s| last_known_quote_key(s)).collect();
+        if let Ok(values) = conn.mget::<_, Vec<Option<String>>>(&keys).await {
+            for (symbol, raw) in symbols.iter().zip(values.into_iter()) {
+                if let Some(json) = raw {
+                    if let Ok(q) = serde_json::from_str::<Quote>(&json) {
+                        out.insert(symbol.clone(), q);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Resolve the quote of every watchlist row.
     ///
     /// Three layers, cheapest first:
@@ -265,7 +304,7 @@ impl<'a> WatchlistService<'a> {
     /// Symbols the upstream does not know (delisted, wrong prefix) are
     /// simply absent from the map — the row then renders with `—` instead
     /// of failing the whole request.
-    async fn resolve_quotes(&self, items: &[WatchlistItem]) -> HashMap<String, Quote> {
+    async fn resolve_quotes(&self, items: &[WatchlistItem]) -> (HashMap<String, Quote>, bool) {
         let symbols: Vec<String> = items.iter().map(|i| i.symbol.clone()).collect();
         self.resolve_quotes_for(&symbols).await
     }
@@ -275,7 +314,7 @@ impl<'a> WatchlistService<'a> {
     /// Same three-layer lookup as [`Self::resolve_quotes`], but keyed by
     /// symbol alone so callers that do not need full rows (the group
     /// statistics) can reuse it.
-    async fn resolve_quotes_for(&self, symbols: &[String]) -> HashMap<String, Quote> {
+    async fn resolve_quotes_for(&self, symbols: &[String]) -> (HashMap<String, Quote>, bool) {
         let mut out: HashMap<String, Quote> = HashMap::with_capacity(symbols.len());
         let mut missing: Vec<String> = Vec::new();
 
@@ -288,7 +327,7 @@ impl<'a> WatchlistService<'a> {
             }
         }
         if missing.is_empty() {
-            return out;
+            return (out, false);
         }
 
         // 2) Redis — the on-demand quotes of the last few seconds.
@@ -313,10 +352,10 @@ impl<'a> WatchlistService<'a> {
             .cloned()
             .collect();
         if still_missing.is_empty() {
-            return out;
+            return (out, false);
         }
 
-        match tokio::time::timeout(
+        let degraded = match tokio::time::timeout(
             ONDEMAND_QUOTE_TIMEOUT,
             self.market.quotes_batch(&still_missing),
         )
@@ -327,17 +366,27 @@ impl<'a> WatchlistService<'a> {
                     if let Some(conn) = redis.as_mut() {
                         if let Ok(json) = serde_json::to_string(&q) {
                             let _: redis::RedisResult<()> = conn
-                                .set_ex(quote_cache_key(&q.code), json, ONDEMAND_QUOTE_TTL)
+                                .set_ex(quote_cache_key(&q.code), json.clone(), ONDEMAND_QUOTE_TTL)
+                                .await;
+                            // The last known quote outlives the fresh one —
+                            // it is the fallback when the upstream is down.
+                            let _: redis::RedisResult<()> = conn
+                                .set_ex(last_known_quote_key(&q.code), json, LAST_KNOWN_QUOTE_TTL)
                                 .await;
                         }
                     }
                     out.insert(q.code.clone(), q);
                 }
+                false
             }
             Ok(Err(e)) => {
                 // A failed upstream must not break the endpoint — the rows
-                // simply carry no price data.
+                // fall back to the last known price (flagged as degraded).
                 tracing::warn!(err = %e, count = still_missing.len(), "watchlist: on-demand quote fetch failed");
+                let stale = self.last_known_quotes(&still_missing, redis.as_mut()).await;
+                let degraded = !stale.is_empty();
+                out.extend(stale);
+                degraded
             }
             Err(_) => {
                 tracing::warn!(
@@ -345,10 +394,13 @@ impl<'a> WatchlistService<'a> {
                     timeout_secs = ONDEMAND_QUOTE_TIMEOUT.as_secs(),
                     "watchlist: on-demand quote fetch timed out"
                 );
+                let stale = self.last_known_quotes(&still_missing, redis.as_mut()).await;
+                let degraded = !stale.is_empty();
+                out.extend(stale);
+                degraded
             }
-        }
-
-        out
+        };
+        (out, degraded)
     }
 
     pub async fn add(

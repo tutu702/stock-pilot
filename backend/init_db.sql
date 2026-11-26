@@ -129,19 +129,23 @@ CREATE TRIGGER watchlist_touch
 CREATE TABLE strategy (
     id              uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
     owner_id        uuid            REFERENCES users (id) ON DELETE CASCADE,
+    -- The slug is the id the strategy engine and the API use.
+    slug            varchar(64),
     name            varchar(100)    NOT NULL,
     description     text,
-    type            varchar(16)     NOT NULL CHECK (type IN ('visual', 'python')),
+    type            varchar(16)     NOT NULL DEFAULT 'custom'
+                        CHECK (type IN ('visual', 'python', 'technical', 'pattern', 'custom')),
     is_public       boolean         NOT NULL DEFAULT false,
+    -- The engine part of the strategy document (conditions, scoring, ...).
     definition      jsonb           NOT NULL,
-    params_schema   jsonb           NOT NULL DEFAULT '{}'::jsonb,
+    params_schema   jsonb           NOT NULL DEFAULT '[]'::jsonb,
     version         varchar(16)     NOT NULL DEFAULT '0.1.0',
     tags            text[]          NOT NULL DEFAULT '{}',
-    star_count      int             NOT NULL DEFAULT 0,
     created_at      timestamptz     NOT NULL DEFAULT now(),
     updated_at      timestamptz     NOT NULL DEFAULT now()
 );
 
+CREATE UNIQUE INDEX idx_strategy_slug     ON strategy (slug) WHERE slug IS NOT NULL;
 CREATE INDEX idx_strategy_owner     ON strategy (owner_id);
 CREATE INDEX idx_strategy_public    ON strategy (is_public, updated_at DESC);
 CREATE INDEX idx_strategy_tags      ON strategy USING GIN (tags);
@@ -153,9 +157,11 @@ CREATE TRIGGER strategy_touch
 
 -- ---------- strategy_star --------------------------------------------------
 
+-- The starred strategy may live in the file registry, so the id is a
+-- slug instead of a row reference.
 CREATE TABLE strategy_star (
-    user_id     uuid    NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    strategy_id uuid    NOT NULL REFERENCES strategy (id) ON DELETE CASCADE,
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    strategy_id varchar(64) NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, strategy_id)
 );
@@ -443,3 +449,68 @@ CREATE TABLE watchlist_import_log (
 );
 
 CREATE INDEX idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);
+
+-- ============================================================================
+-- 008: 策略引擎 (strategy engine)
+-- 策略定义是磁盘上的 JSON 文档；这里只存行情宽表、基础资料、用户覆盖与
+-- 结果缓存。
+-- ============================================================================
+
+-- ---------- daily_bars — 日线宽表 (策略选股 / 回测的数据源) -------------
+
+CREATE TABLE daily_bars (
+    code        varchar(8)      NOT NULL,
+    trade_date  date            NOT NULL,
+    open        numeric(12,4),
+    high        numeric(12,4),
+    low         numeric(12,4),
+    close       numeric(12,4),
+    volume      bigint,                     -- 手 (100 股)
+    amount      numeric(20,4),              -- 元
+    PRIMARY KEY (code, trade_date)
+);
+
+CREATE INDEX idx_daily_bars_date ON daily_bars (trade_date, code);
+
+-- ---------- instrument_profile — 基础资料 (名称 / 股本 / ST 标记) ----------
+
+CREATE TABLE instrument_profile (
+    code          varchar(8)      PRIMARY KEY,
+    name          varchar(64)     NOT NULL DEFAULT '',
+    asset_type    varchar(16)     NOT NULL DEFAULT 'stock',
+    board         varchar(16),
+    total_shares  numeric(20,4),
+    float_shares  numeric(20,4),
+    listing_date  date,
+    is_st         boolean         NOT NULL DEFAULT false,
+    pe_ttm        numeric(10,4),
+    pb            numeric(10,4),
+    updated_at    timestamptz     NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_instrument_profile_asset ON instrument_profile (asset_type);
+
+-- ---------- strategy_overrides — 每个用户的策略参数覆盖 --------------------
+
+CREATE TABLE strategy_overrides (
+    user_id      uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    strategy_id  varchar(64)  NOT NULL,
+    payload      jsonb        NOT NULL,
+    updated_at   timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, strategy_id)
+);
+
+-- ---------- strategy_cache — 选股结果缓存 --------------------------------
+
+CREATE TABLE strategy_cache (
+    user_id      uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    strategy_id  varchar(64)  NOT NULL,
+    trade_date   date         NOT NULL,
+    as_of        timestamptz  NOT NULL DEFAULT now(),
+    total        int          NOT NULL DEFAULT 0,
+    rows         jsonb        NOT NULL DEFAULT '[]'::jsonb,
+    elapsed_ms   int          NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, strategy_id, trade_date)
+);
+
+CREATE INDEX idx_strategy_cache_user_date ON strategy_cache (user_id, trade_date DESC);

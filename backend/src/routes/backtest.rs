@@ -28,6 +28,7 @@ use crate::state::AppState;
 pub fn router(state: AppState) -> axum::Router<AppState> {
     Router::new()
         .route("/backtest", post(create_handler).get(list_handler))
+        .route("/backtest/strategies", get(strategies_handler))
         .route("/backtest/:id", get(get_handler).delete(delete_handler))
         .route("/backtest/:id/report", get(report_handler))
         .route("/backtest/:id/export.pdf", get(export_pdf_handler))
@@ -53,6 +54,44 @@ struct ListQuery {
     page: Option<u32>,
     #[serde(default)]
     page_size: Option<u32>,
+}
+
+/// The strategies the backtest form can pick from.
+///
+/// The backtest engine still reads its condition trees from the legacy
+/// `strategy` table — the file-based strategy engine is wired into the
+/// backtest in a later stage.
+async fn strategies_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+) -> AppResult<Json<serde_json::Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let rows: Vec<(Uuid, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, name, type, params_schema FROM strategy
+         WHERE owner_id IS NULL OR owner_id = $1 OR is_public = TRUE
+         ORDER BY name",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::Internal(format!("strategy list: {e}")))?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(id, name, r#type, params_schema)| {
+            // The file-based engine writes a different document shape —
+            // the backtest engine only understands the legacy one.
+            let format = if params_schema.is_object() { "legacy" } else { "engine" };
+            serde_json::json!({
+                "id": id,
+                "name": name,
+                "type": r#type,
+                "params_schema": params_schema,
+                "format": format,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "items": items })))
 }
 
 async fn list_handler(

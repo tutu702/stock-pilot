@@ -178,7 +178,56 @@ pub struct MarketStats {
     pub limit_up: u32,
     pub limit_down: u32,
     pub flat: u32,
+    /// The traded value of the whole market (yuan).
+    pub total_amount: f64,
+    /// The average traded value per stock (yuan).
+    pub avg_amount: f64,
     pub timestamp: DateTime<FixedOffset>,
+}
+
+/// A board (板块) and its constituents — the upstream publishes the 申万
+/// industry classification as universes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Board {
+    /// The upstream's universe id — `CN_Equity_SW1_220203`.
+    pub id: String,
+    /// The board name without the level prefix — `基础化工`.
+    pub name: String,
+    /// The classification level — `SW1` | `SW2` | `SW3`.
+    pub level: String,
+    /// The constituent symbols — `000001.SZ`.
+    pub symbols: Vec<String>,
+}
+
+/// One board (板块) in the sector ranking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectorItem {
+    pub rank: u32,
+    /// The board name — `基础化工`.
+    pub name: String,
+    /// How many stocks the board holds.
+    pub count: u32,
+    /// Equal-weighted average change of the constituents (percent).
+    pub change_pct: f64,
+    /// The strongest constituent of the board.
+    pub leader: Option<SectorLeader>,
+}
+
+/// The stock leading a board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectorLeader {
+    pub code: String,
+    pub name: String,
+    pub change_pct: f64,
+}
+
+/// The sector ranking of `GET /market/sectors`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectorResponse {
+    /// Which boards were ranked — `all` | `industry` | `concept`.
+    pub kind: String,
+    pub items: Vec<SectorItem>,
+    pub as_of: DateTime<FixedOffset>,
 }
 
 /// One row in a rankings list (gainers / losers / volume).
@@ -192,6 +241,9 @@ pub struct RankItem {
     pub change_pct: f64,
     #[serde(default)]
     pub amount: f64,
+    /// The turnover rate in percent — `None` when the upstream omits it.
+    #[serde(default)]
+    pub turnover_pct: Option<f64>,
     #[serde(default)]
     pub sparkline: Vec<f64>,
 }
@@ -310,5 +362,36 @@ pub struct Financials {
     pub capex: Option<f64>,
     pub total_shares: Option<f64>,
     pub float_shares: Option<f64>,
+    pub listing_date: Option<String>,
+}
+
+/// One daily bar of one instrument — the batch endpoint's row format.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DailyBarRow {
+    /// Bare ticker — `600519`.
+    pub code: String,
+    /// Trading day — `YYYY-MM-DD`.
+    pub trade_date: String,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    /// Volume in lots (100 shares).
+    pub volume: i64,
+    /// Amount in yuan.
+    pub amount: f64,
+}
+
+/// The static facts of one instrument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentInfo {
+    /// Bare ticker — `600519`.
+    pub code: String,
+    pub name: String,
+    /// `stock` / `etf` / `index` / …
+    pub asset_type: String,
+    pub total_shares: Option<f64>,
+    pub float_shares: Option<f64>,
+    /// Listing date — `YYYY-MM-DD`.
     pub listing_date: Option<String>,
 }

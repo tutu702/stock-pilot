@@ -1,0 +1,93 @@
+{
+  "id": "boll_breakout",
+  "name": "布林带突破",
+  "description": "收盘价站上布林上轨且带宽扩张，捕捉波动放大后的趋势行情。",
+  "tags": [
+    "突破",
+    "布林"
+  ],
+  "category": "pattern",
+  "asset_types": [
+    "stock"
+  ],
+  "timeframes": [
+    "1d"
+  ],
+  "params": [
+    {
+      "id": "boll_period",
+      "label": "布林周期",
+      "type": "int",
+      "default": 20,
+      "min": 10,
+      "max": 120
+    }
+  ],
+  "basic_filter": {
+    "price_min": 3,
+    "price_max": 300,
+    "market_cap_min": 1000000000,
+    "amount_min": 20000000,
+    "exclude_st": true,
+    "boards": [
+      "main",
+      "gem",
+      "star",
+      "bse"
+    ]
+  },
+  "entry": {
+    "kind": "and",
+    "children": [
+      {
+        "kind": "leaf",
+        "factor": "boll_pos",
+        "op": "gt",
+        "value": 1,
+        "params": {
+          "period": "$boll_period"
+        }
+      },
+      {
+        "kind": "leaf",
+        "factor": "boll_width",
+        "op": "gt",
+        "value": 0.06,
+        "params": {
+          "period": "$boll_period"
+        }
+      }
+    ]
+  },
+  "exit": {
+    "kind": "or",
+    "children": [
+      {
+        "kind": "leaf",
+        "factor": "boll_pos",
+        "op": "lt",
+        "value": 0.5,
+        "params": {
+          "period": "$boll_period"
+        }
+      },
+      {
+        "kind": "leaf",
+        "factor": "rsi14",
+        "op": "gt",
+        "value": 80
+      }
+    ]
+  },
+  "stop_loss": 0.07,
+  "max_hold_days": 12,
+  "lookback_days": 60,
+  "scoring": {
+    "boll_width": 0.4,
+    "momentum20": 0.4,
+    "rsi14": 0.2
+  },
+  "scoring_directions": {
+    "rsi14": "low"
+  }
+}

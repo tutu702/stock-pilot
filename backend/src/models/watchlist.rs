@@ -160,6 +160,10 @@ pub struct EnrichedResponse {
     /// Keys: `all`, `ungrouped`, and one entry per group id.
     #[serde(default)]
     pub tab_stats: HashMap<String, TabStat>,
+    /// `"degraded"` when the prices are the last known ones — the upstream
+    /// was unreachable and the rows carry a stale quote.
+    #[serde(default)]
+    pub data_source: String,
 }
 
 /// Member count + equal-weight average change of one group tab.

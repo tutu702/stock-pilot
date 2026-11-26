@@ -122,6 +122,9 @@ export interface EnrichedResponse {
   elapsed_ms: number;
   /** Keyed by 'all' | 'ungrouped' | group id. */
   tab_stats: Record<string, TabStat>;
+  /** `degraded` when the prices are the last known ones — the upstream
+   *  was unreachable when the response was built. */
+  data_source?: 'tickflow' | 'degraded';
 }
 
 export interface ImportCandidate {

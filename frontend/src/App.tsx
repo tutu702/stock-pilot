@@ -114,7 +114,6 @@ export default function App() {
             <Route path="/watchlist" element={<WatchlistPage />} />
             <Route path="/stocks/:code" element={<StockPage />} />
             <Route path="/strategies" element={<StrategiesPage />} />
-            <Route path="/strategies/new" element={<StrategyDetailPage />} />
             <Route path="/strategies/:id" element={<StrategyDetailPage />} />
             <Route path="/backtest" element={<BacktestPage />} />
             <Route path="/news" element={<NewsPage />} />

@@ -1,172 +1,411 @@
 /**
- * Strategies API — typed wrappers (Issue #23 frontend, SPEC §4.7).
+ * Strategy API — the strategy pool and the selection engine.
  *
- *   GET    /strategies?owner=me|public&tag=&type=&page= → { items, page, page_size, total }
- *   GET    /strategies/:id                                 → StrategyDetail
- *   POST   /strategies { name, type, ... }                 → Strategy
- *   PUT    /strategies/:id { ... }                         → Strategy
- *   DELETE /strategies/:id                                 → 204
- *   POST   /strategies/:id/star   /                       → { star_count }
- *   POST   /strategies/:id/unstar /                       → { star_count }
- *   POST   /strategies/:id/run?date= { params }           → StrategyRunResult
- *
- * Backend dependency (Issue #14) is not yet implemented. The page
- * renders a graceful warning on 404 — same pattern as Issue #22's AI
- * page. The contract here is locked to SPEC §4.7 so the FE wires up
- * the moment Issue #14 ships.
+ *   GET    /strategies?asset_type=&timeframe=   → { items, load_errors }
+ *   POST   /strategies                          → create a strategy
+ *   GET    /strategies/:id                      → strategy detail
+ *   PUT    /strategies/:id                      → update a strategy
+ *   DELETE /strategies/:id                      → delete a strategy
+ *   POST   /strategies/:id/star | /unstar       → star a strategy
+ *   POST   /strategies/:id/duplicate            → copy a strategy
+ *   POST   /strategies/run                      → run one strategy
+ *   POST   /strategies/run_all                  → run every applicable strategy
+ *   GET    /strategies/cached                   → cached results of the latest day
+ *   GET    /strategies/cached-summary           → the same without the rows
+ *   GET    /strategies/cached-result/:id        → cached rows of one strategy
+ *   POST   /strategies/config                   → save the user's overrides
+ *   PATCH  /strategies/config                   → update part of the overrides
+ *   DELETE /strategies/config/:id               → drop the overrides
+ *   POST   /strategies/reload                   → rebuild the file registry
+ *   POST   /strategies/data/sync                → refresh the local market data
  */
 
 import { api } from './client';
 
-/** Per SPEC §5.5 + Issue #23. */
-export type StrategyType = 'visual' | 'python' | 'indicator' | 'pattern' | 'custom';
+/** The asset classes a strategy can be applied to. */
+export type AssetType = 'stock' | 'etf';
 
-/** Author label — `系统` for built-ins, user email otherwise. */
-export type Author = string;
+/** The bar size a strategy runs on. */
+export type Timeframe = '1d' | '1m';
 
-/** Dynamic parameter spec (Issue #23 §AC12). */
-export interface ParamSchema {
-  type: 'int' | 'float' | 'select';
-  default: number | string;
+/** How a scoring factor is read. */
+export type ScoreDirection = 'high' | 'low';
+
+/** The kind of a strategy — the pool groups by it. */
+export type StrategyCategory = 'technical' | 'pattern' | 'custom';
+
+/** A declared strategy parameter. */
+export interface ParamSpec {
+  id: string;
+  label: string;
+  type: 'int' | 'float' | 'select' | 'bool';
+  default: number | string | boolean | null;
   min?: number;
   max?: number;
   options?: Array<{ label: string; value: string | number }>;
   description?: string;
 }
 
-export type Params = Record<string, number | string>;
-
-/** Condition-tree node used by the visual editor (SPEC §7.3). */
-export interface ConditionNode {
-  op?: 'AND' | 'OR';
-  field?: string;
-  comparator?: '>' | '>=' | '<' | '<=' | '==' | '!=' | 'crosses_above' | 'crosses_below';
-  value?: number | string;
-  children?: ConditionNode[];
+/** The baseline filters every strategy inherits. */
+export interface BasicFilter {
+  price_min?: number | null;
+  price_max?: number | null;
+  market_cap_min?: number | null;
+  market_cap_max?: number | null;
+  float_cap_min?: number | null;
+  amount_min?: number | null;
+  amount_max?: number | null;
+  turnover_pct_min?: number | null;
+  turnover_pct_max?: number | null;
+  exclude_st?: boolean | null;
+  boards?: string[] | null;
 }
 
-export type StrategyDefinition = ConditionNode | object;
-
-export interface Strategy {
+/** A strategy as the pool lists it. */
+export interface PoolStrategy {
   id: string;
   name: string;
   description: string;
-  type: StrategyType;
-  definition: StrategyDefinition;
-  params_schema: Record<string, ParamSchema>;
-  version: string;
+  category: StrategyCategory;
+  /** The Chinese label of the category. */
+  category_label: string;
   tags: string[];
+  /** `系统` for the built-ins, the owner's nickname otherwise. */
+  author: string;
+  /** `builtin` / `custom` / `ai` / `composite`. */
+  source: string;
   is_public: boolean;
+  /** The caller may edit and delete this strategy. */
+  can_edit: boolean;
   star_count: number;
-  author: Author;
-  /** ISO timestamp — used by the pool page for sort + "上次运行". */
+  /** The caller starred this strategy. */
+  starred: boolean;
+  /** When the caller last ran it. */
+  last_run_at: string | null;
   updated_at: string;
+  asset_types: string[];
+  timeframes: string[];
+  research_only: boolean;
+  params: ParamSpec[];
+  scoring: Record<string, number>;
+  scoring_directions: Record<string, ScoreDirection>;
 }
 
-export interface StrategyDetail extends Strategy {
-  /** True iff the caller owns this strategy (controls edit/delete). */
-  is_owner: boolean;
-  /** True iff this is a built-in (SPEC §4.7 — built-ins are read-only
-   *  except for `star` and `copy`). */
-  is_builtin: boolean;
+/** One child of a composite strategy. */
+export interface CompositeChild {
+  id: string;
+  name: string;
+  source: string;
+  weight: number;
 }
 
-export interface StrategyRunResult {
-  date: string;
-  matched_count: number;
-  matched_codes: string[];
-  details: Array<{
-    code: string;
-    name: string;
-    price: number;
-    change_pct: number;
-    reasons: string[];
-  }>;
+/** A strategy with its effective configuration. */
+export interface StrategyDetail extends PoolStrategy {
+  /** The declared defaults merged with the user's overrides. */
+  params_defaults: Record<string, unknown>;
+  basic_filter: BasicFilter;
+  stop_loss: number | null;
+  max_hold_days: number | null;
+  display_limit: number | null;
+  entry: unknown;
+  exit: unknown;
+  /** The strategy document — what the JSON editor shows. */
+  document: Record<string, unknown>;
+  composite_children: CompositeChild[] | null;
 }
 
-export const STRATEGY_TYPE_LABELS: Record<StrategyType, string> = {
-  visual: '可视化',
-  python: 'Python',
-  indicator: '技术',
-  pattern: '形态',
-  custom: '自定义',
-};
+/** One matched instrument. */
+export interface StrategyRow {
+  code: string;
+  name: string;
+  price: number | null;
+  change_pct: number | null;
+  amount: number | null;
+  turnover_pct: number | null;
+  market_cap: number | null;
+  score: number;
+  reasons: string[];
+}
+
+/** The result of one strategy run. */
+export interface RunResult {
+  strategy_id: string;
+  as_of: string;
+  rows: StrategyRow[];
+  /** Number of matches before the result was truncated. */
+  total: number;
+  /** Effective weights of the scoring factors. */
+  weights: Record<string, number>;
+  elapsed_ms: number;
+}
+
+/** A file that failed to load. */
+export interface LoadError {
+  file: string;
+  error: string;
+}
+
+/** The strategy list response. */
+export interface StrategyListResponse {
+  items: PoolStrategy[];
+  load_errors: LoadError[];
+}
+
+/** One strategy inside the cached results. */
+export interface CachedEntry {
+  total: number;
+  elapsed_ms: number;
+  rows?: StrategyRow[] | null;
+}
+
+/** The cached results of the latest trading day. */
+export interface CachedResponse {
+  as_of: string | null;
+  results: Record<string, CachedEntry>;
+  updated_at: string | null;
+}
+
+/** The cached rows of one strategy. */
+export interface CachedResultResponse {
+  strategy_id: string;
+  as_of: string | null;
+  total: number;
+  rows: StrategyRow[];
+  updated_at: string | null;
+}
+
+/** The user's adjustments of a strategy. */
+export interface StrategyConfigPayload {
+  params?: Record<string, unknown>;
+  basic_filter?: BasicFilter;
+  scoring?: Record<string, number>;
+  scoring_directions?: Record<string, ScoreDirection>;
+  scoring_replace?: boolean;
+  stop_loss?: number | null;
+  max_hold_days?: number | null;
+  display_limit?: number | null;
+}
+
+/** The body of the pool write endpoints. */
+export interface PoolStrategyInput {
+  name: string;
+  description?: string;
+  category?: StrategyCategory;
+  tags?: string[];
+  is_public?: boolean;
+  /** The engine part of the strategy document. */
+  document: Record<string, unknown>;
+}
+
+/** The body of a run request. */
+export interface RunRequest {
+  strategy_id: string;
+  params?: Record<string, unknown>;
+  as_of?: string;
+  limit?: number;
+  order_by?: string;
+  descending?: boolean;
+}
+
+/** The body of a batch run request. */
+export interface RunAllRequest {
+  asset_type?: string;
+  timeframe?: string;
+  as_of?: string;
+}
+
+/** The outcome of a batch run. */
+export interface RunAllResponse {
+  as_of: string | null;
+  results: Record<string, { total: number; elapsed_ms: number }>;
+  errors: Array<{ strategy_id: string; error: string }>;
+}
+
+/** The response of the star endpoints. */
+export interface StarResponse {
+  strategy_id: string;
+  starred: boolean;
+  star_count: number;
+}
+
+/** The boards a strategy may trade. */
+export const BOARD_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'main', label: '主板' },
+  { value: 'gem', label: '创业板' },
+  { value: 'star', label: '科创板' },
+  { value: 'bse', label: '北交所' },
+];
+
+/** The pool categories. */
+export const CATEGORY_OPTIONS: Array<{ value: StrategyCategory; label: string }> = [
+  { value: 'technical', label: '技术' },
+  { value: 'pattern', label: '形态' },
+  { value: 'custom', label: '自定义' },
+];
+
+/** The document a new strategy starts from — the engine part only. */
+export function emptyDocument(): Record<string, unknown> {
+  return {
+    asset_types: ['stock'],
+    timeframes: ['1d'],
+    params: [],
+    basic_filter: {},
+    entry: {
+      kind: 'and',
+      children: [{ kind: 'leaf', factor: 'rsi14', op: 'lt', value: 30 }],
+    },
+    exit: null,
+    stop_loss: 0.08,
+    max_hold_days: 10,
+    lookback_days: 60,
+    scoring: { rsi14: 1 },
+    scoring_directions: { rsi14: 'low' },
+  };
+}
 
 export const strategyApi = {
-  list: (params?: { owner?: 'me' | 'public'; tag?: string; type?: StrategyType; page?: number }) =>
-    api.get<{ items: Strategy[]; page: number; page_size: number; total: number }>(
-      '/strategies',
-      { query: params },
-    ),
+  list: (params?: {
+    asset_type?: string;
+    timeframe?: string;
+    include_research?: boolean;
+  }) =>
+    api.get<StrategyListResponse>('/strategies', {
+      query: params as Record<string, string | number | boolean> | undefined,
+    }),
 
   detail: (id: string) =>
     api.get<StrategyDetail>(`/strategies/${encodeURIComponent(id)}`),
 
-  create: (body: {
-    name: string;
-    description?: string;
-    type: StrategyType;
-    definition: StrategyDefinition;
-    params_schema: Record<string, ParamSchema>;
-    tags?: string[];
-  }) => api.post<Strategy>('/strategies', body),
+  create: (body: PoolStrategyInput) =>
+    api.post<PoolStrategy>('/strategies', body),
 
-  update: (
-    id: string,
-    body: Partial<{
-      name: string;
-      description: string;
-      type: StrategyType;
-      definition: StrategyDefinition;
-      params_schema: Record<string, ParamSchema>;
-      tags: string[];
-    }>,
-  ) => api.put<Strategy>(`/strategies/${encodeURIComponent(id)}`, body),
+  update: (id: string, body: PoolStrategyInput) =>
+    api.put<PoolStrategy>(`/strategies/${encodeURIComponent(id)}`, body),
 
-  remove: (id: string) => api.delete<void>(`/strategies/${encodeURIComponent(id)}`),
+  remove: (id: string) =>
+    api.delete<{ deleted: string; warnings: string[] }>(
+      `/strategies/${encodeURIComponent(id)}`,
+    ),
 
   star: (id: string) =>
-    api.post<{ star_count: number }>(`/strategies/${encodeURIComponent(id)}/star`),
+    api.post<StarResponse>(`/strategies/${encodeURIComponent(id)}/star`, {}),
 
   unstar: (id: string) =>
-    api.post<{ star_count: number }>(`/strategies/${encodeURIComponent(id)}/unstar`),
+    api.post<StarResponse>(`/strategies/${encodeURIComponent(id)}/unstar`, {}),
 
-  /** Run the strategy against the live market for a given date. */
-  run: (id: string, body: { params: Params; date?: string }) =>
-    api.post<StrategyRunResult>(`/strategies/${encodeURIComponent(id)}/run`, body),
+  duplicate: (id: string) =>
+    api.post<PoolStrategy>(`/strategies/${encodeURIComponent(id)}/duplicate`, {}),
+
+  run: (body: RunRequest) => api.post<RunResult>('/strategies/run', body),
+
+  runAll: (body: RunAllRequest) =>
+    api.post<RunAllResponse>('/strategies/run_all', body),
+
+  cached: () => api.get<CachedResponse>('/strategies/cached'),
+
+  cachedSummary: () => api.get<CachedResponse>('/strategies/cached-summary'),
+
+  cachedResult: (id: string) =>
+    api.get<CachedResultResponse>(`/strategies/cached-result/${encodeURIComponent(id)}`),
+
+  saveConfig: (body: StrategyConfigPayload & { strategy_id: string }) =>
+    api.post<{ strategy_id: string; payload: StrategyConfigPayload }>(
+      '/strategies/config',
+      body,
+    ),
+
+  patchConfig: (body: StrategyConfigPayload & { strategy_id: string }) =>
+    api.patch<{ strategy_id: string; payload: StrategyConfigPayload }>(
+      '/strategies/config',
+      body,
+    ),
+
+  resetConfig: (id: string) =>
+    api.delete<void>(`/strategies/config/${encodeURIComponent(id)}`),
+
+  reload: () => api.post<{ total: number }>('/strategies/reload', {}),
+
+  syncData: () =>
+    api.post<{ instruments: number; profiles: number; bars: number }>(
+      '/strategies/data/sync',
+      {},
+    ),
 };
 
-/** Validate a `Params` payload against a `params_schema` (Issue #23 AC §5).
- *  Returns `{ ok: true }` when every field is in-bounds, otherwise the
- *  first failing field. Used by the edit page to surface validation
- *  errors before round-tripping to the API. */
+/**
+ * Validate a parameter payload against the declared parameter specs.
+ * Returns the first failing field so the form can point at it.
+ */
 export function validateParams(
-  schema: Record<string, ParamSchema>,
-  values: Params,
+  specs: ParamSpec[],
+  values: Record<string, unknown>,
 ): { ok: true } | { ok: false; field: string; reason: string } {
-  for (const [name, spec] of Object.entries(schema)) {
-    const v = values[name];
-    if (v === undefined || v === null || v === '') {
-      return { ok: false, field: name, reason: 'required' };
+  for (const spec of specs) {
+    const raw = values[spec.id];
+    if (raw === undefined || raw === null || raw === '') {
+      return { ok: false, field: spec.id, reason: 'required' };
     }
     if (spec.type === 'int' || spec.type === 'float') {
-      const n = typeof v === 'number' ? v : Number(v);
+      const n = typeof raw === 'number' ? raw : Number(raw);
       if (!Number.isFinite(n)) {
-        return { ok: false, field: name, reason: 'not a number' };
+        return { ok: false, field: spec.id, reason: 'not a number' };
       }
       if (typeof spec.min === 'number' && n < spec.min) {
-        return { ok: false, field: name, reason: `must be ≥ ${spec.min}` };
+        return { ok: false, field: spec.id, reason: `must be ≥ ${spec.min}` };
       }
       if (typeof spec.max === 'number' && n > spec.max) {
-        return { ok: false, field: name, reason: `must be ≤ ${spec.max}` };
+        return { ok: false, field: spec.id, reason: `must be ≤ ${spec.max}` };
       }
     }
     if (spec.type === 'select') {
       const allowed = (spec.options ?? []).map((o) => String(o.value));
-      if (!allowed.includes(String(v))) {
-        return { ok: false, field: name, reason: 'not a valid option' };
+      if (!allowed.includes(String(raw))) {
+        return { ok: false, field: spec.id, reason: 'not a valid option' };
       }
     }
   }
   return { ok: true };
+}
+
+/** Validate the scoring weights — every weight must be a finite, non-negative number. */
+export function validateScoring(
+  scoring: Record<string, number>,
+): { ok: true } | { ok: false; field: string; reason: string } {
+  for (const [factor, weight] of Object.entries(scoring)) {
+    if (!Number.isFinite(weight)) {
+      return { ok: false, field: factor, reason: 'not a number' };
+    }
+    if (weight < 0) {
+      return { ok: false, field: factor, reason: 'must be ≥ 0' };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Check that a strategy document is well-formed before it is sent.
+ *
+ * The backend validates the document as well — this only catches the
+ * obvious mistakes (broken JSON, missing sections) in the editor.
+ */
+export function validateDocument(
+  text: string,
+): { ok: true; document: Record<string, unknown> } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    return { ok: false, error: `JSON 解析失败：${(e as Error).message}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: '策略文档必须是一个 JSON 对象' };
+  }
+  const document = parsed as Record<string, unknown>;
+  if (!Array.isArray(document.asset_types) || document.asset_types.length === 0) {
+    return { ok: false, error: 'asset_types 必须是非空数组' };
+  }
+  if (!Array.isArray(document.timeframes) || document.timeframes.length === 0) {
+    return { ok: false, error: 'timeframes 必须是非空数组' };
+  }
+  return { ok: true, document };
 }

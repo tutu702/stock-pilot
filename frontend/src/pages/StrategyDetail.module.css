@@ -1,0 +1,239 @@
+/**
+ * Strategy detail / edit page styles.
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.back {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.back:hover {
+  color: var(--color-primary-600);
+}
+
+.title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: var(--font-weight-bold);
+  color: var(--body-text);
+}
+
+.category {
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-50);
+  color: var(--color-primary-700);
+  font-size: 11px;
+}
+
+.primary,
+.secondary,
+.danger {
+  appearance: none;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 13px;
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.primary {
+  border-color: var(--color-primary-500);
+  background: var(--color-primary-500);
+  color: #fff;
+}
+
+.primary:disabled,
+.secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.danger {
+  border-color: var(--border-color);
+  color: var(--color-danger);
+}
+
+.danger:hover {
+  border-color: var(--color-danger);
+}
+
+.error {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.description {
+  margin: 0;
+  font-size: 13px;
+  color: var(--body-text-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-3);
+}
+
+.field,
+.fieldWide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.fieldWide {
+  grid-column: 1 / -1;
+}
+
+.field input,
+.field select {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font: inherit;
+  font-size: 13px;
+  padding: var(--space-2);
+  width: 100%;
+}
+
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--body-text-muted);
+  align-self: end;
+  padding-bottom: var(--space-2);
+}
+
+.editor {
+  width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: var(--space-3);
+  resize: vertical;
+}
+
+.editor:focus {
+  outline: 2px solid var(--color-primary-300);
+  outline-offset: -1px;
+}
+
+.code {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--color-n-50);
+  color: var(--body-text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-x: auto;
+  max-height: 420px;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.param {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-n-100);
+  color: var(--body-text);
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--body-text-muted);
+  font-size: 12px;
+}
+
+.empty {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--body-text-muted);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+}

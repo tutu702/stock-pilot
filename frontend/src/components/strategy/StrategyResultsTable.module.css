@@ -1,0 +1,105 @@
+/**
+ * Strategy results table styles.
+ */
+
+.wrap {
+  overflow-x: auto;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th {
+  text-align: left;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text-muted);
+  font-size: 12px;
+  padding: var(--space-3) var(--space-3);
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+  background: var(--color-n-50);
+}
+
+.table td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border-color);
+  color: var(--body-text);
+  white-space: nowrap;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr:hover td {
+  background: var(--color-n-50);
+}
+
+.code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--body-text-muted);
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.up {
+  color: var(--up);
+}
+
+.down {
+  color: var(--down);
+}
+
+.score {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-primary-600);
+}
+
+.sources {
+  color: var(--body-text-muted);
+  font-size: 12px;
+}
+
+.action {
+  text-align: right;
+}
+
+.addButton {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--color-primary-600);
+  font-size: 12px;
+  padding: 2px var(--space-2);
+  cursor: pointer;
+}
+
+.addButton:hover:not(:disabled) {
+  border-color: var(--color-primary-500);
+  background: var(--color-primary-50);
+}
+
+.addButton:disabled {
+  color: var(--body-text-muted);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.empty {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--body-text-muted);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+}

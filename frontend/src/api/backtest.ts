@@ -106,7 +106,41 @@ export interface BacktestListResponse {
   total: number;
 }
 
+/**
+ * The parameter schema of a legacy (database-backed) strategy.
+ *
+ * The backtest engine still reads its condition trees from the legacy
+ * `strategy` table — the file-based strategy engine is wired into the
+ * backtest in a later stage.
+ */
+export interface BacktestParamSchema {
+  type: 'int' | 'float' | 'select';
+  default: number | string;
+  min?: number;
+  max?: number;
+  options?: Array<{ label: string; value: string | number }>;
+  description?: string;
+}
+
+/** A strategy the backtest form can pick from. */
+export interface BacktestStrategy {
+  id: string;
+  name: string;
+  type: string;
+  params_schema: Record<string, BacktestParamSchema>;
+  /**
+   * `legacy` — the backtest engine understands the strategy.
+   * `engine` — the strategy comes from the file-based engine; the
+   * backtest cannot run it yet.
+   */
+  format: string;
+}
+
 export const backtestApi = {
+  /** The strategies the backtest form offers. */
+  strategies: () =>
+    api.get<{ items: BacktestStrategy[] }>('/backtest/strategies'),
+
   create: (body: BacktestRequest) =>
     api.post<{ task_id: string; status: BacktestStatus }>('/backtest', body),
 

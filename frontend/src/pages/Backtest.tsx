@@ -31,14 +31,15 @@ import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/error';
 import {
   BACKTEST_DEFAULTS,
+  BacktestParamSchema,
   BacktestRequest,
+  BacktestStrategy,
   BacktestReport,
   BacktestStatus,
   backtestApi,
   exportBacktestPdf,
   validateBacktest,
 } from '../api/backtest';
-import { ParamSchema, strategyApi } from '../api/strategies';
 import styles from './Backtest.module.css';
 
 const POLL_INTERVAL_MS = 1000;
@@ -77,8 +78,8 @@ export default function BacktestPage() {
   // Strategy list — drives the strategy dropdown + the dynamic
   // params form (Issue #23 strategyApi reuses this).
   const strategies = useQuery({
-    queryKey: ['strategies', 'all'],
-    queryFn: () => strategyApi.list(),
+    queryKey: ['backtest', 'strategies'],
+    queryFn: () => backtestApi.strategies(),
     retry: false,
   });
   const backendMissing = useMemo(() => {
@@ -233,10 +234,10 @@ function ConfigPanel({
   isRunning,
   onRun,
 }: {
-  strategies: { id: string; name: string; params_schema: Record<string, ParamSchema> }[];
+  strategies: BacktestStrategy[];
   strategyId: string;
   onPickStrategy: (id: string) => void;
-  schema: Record<string, ParamSchema>;
+  schema: Record<string, BacktestParamSchema>;
   params: Record<string, number | string>;
   onParamChange: (name: string, value: number | string) => void;
   form: BacktestRequest;
@@ -245,6 +246,11 @@ function ConfigPanel({
   isRunning: boolean;
   onRun: (e?: FormEvent) => void;
 }) {
+  // The strategies of the file-based engine cannot be backtested yet —
+  // the backtest engine still reads the legacy condition trees.
+  const current = strategies.find((s) => s.id === strategyId);
+  const runnable = !current || current.format !== 'engine';
+
   return (
     <form
       className={styles.config}
@@ -252,6 +258,13 @@ function ConfigPanel({
       data-testid="backtest-config"
     >
       <h2 style={{ margin: 0 }}>回测配置</h2>
+
+      {!runnable && (
+        <p className={styles.notice} data-testid="backtest-engine-notice">
+          「{current?.name}」来自新的策略引擎，回测暂时还不支持它 ——
+          回测接入新引擎后即可运行。
+        </p>
+      )}
 
       <div className={styles.section}>
         <span className={styles.sectionTitle}>策略</span>
@@ -448,7 +461,7 @@ function ConfigPanel({
       <button
         type="submit"
         className={styles.runBtn}
-        disabled={isRunning || !strategyId}
+        disabled={isRunning || !strategyId || !runnable}
         data-testid="run-btn"
       >
         {isRunning ? '运行中…' : '运行回测'}
@@ -464,7 +477,7 @@ function ParamField({
   onChange,
 }: {
   name: string;
-  spec: ParamSchema;
+  spec: BacktestParamSchema;
   value: number | string | undefined;
   onChange: (v: number | string) => void;
 }) {

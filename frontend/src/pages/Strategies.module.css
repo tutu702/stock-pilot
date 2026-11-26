@@ -1,240 +1,92 @@
 /**
- * Strategies (P08 pool / P09 detail) — Issue #23 (SPEC §4.7, Pen P08+P09).
- *
- * Tokens used: --color-primary-*, --surface-bg, --border-color,
- * --space-*, --radius-*. Author colours follow the same A-share
- * colour rule (red up / green down) ONLY for the strategy's last-run
- * change; rows themselves use the neutral surface palette.
+ * Strategy page styles.
  */
 
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  padding: var(--space-5);
 }
 
-/* ── Toolbar (P08) ────────────────────────────────────────────────── */
-
-.toolbar {
+.header {
   display: flex;
-  gap: var(--space-2);
   align-items: center;
-  flex-wrap: wrap;
-  background: var(--surface-bg);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md, 8px);
-  padding: var(--space-3) var(--space-4);
+  justify-content: space-between;
+  gap: var(--space-4);
 }
 
-.search {
-  flex: 1 1 240px;
-  min-width: 200px;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-}
-
-.select {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-  background: var(--surface-bg);
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: var(--font-weight-bold);
   color: var(--body-text);
 }
 
-.btnPrimary {
+.headerActions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.primary {
   appearance: none;
   border: 1px solid var(--color-primary-500);
   background: var(--color-primary-500);
   color: #fff;
-  padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-sm);
-  font-size: 14px;
+  font: inherit;
+  font-size: 13px;
+  padding: var(--space-2) var(--space-3);
   cursor: pointer;
 }
 
-.btnPrimary:hover {
-  background: var(--color-primary-600);
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
-.btnGhost {
+.secondary {
   appearance: none;
   border: 1px solid var(--border-color);
   background: var(--surface-bg);
   color: var(--body-text);
-  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-sm);
+  font: inherit;
   font-size: 13px;
+  padding: var(--space-2) var(--space-3);
   cursor: pointer;
 }
 
-.btnGhost:hover {
+.secondary:hover:not(:disabled) {
   border-color: var(--color-primary-500);
-  color: var(--color-primary-500);
-}
-
-.btnDanger {
-  appearance: none;
-  border: 1px solid var(--color-danger);
-  background: var(--surface-bg);
-  color: var(--color-danger);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.btnDanger:hover {
-  background: var(--color-danger);
-  color: #fff;
-}
-
-/* ── Notice banner ───────────────────────────────────────────────── */
-
-.notice {
-  padding: var(--space-3) var(--space-4);
-  background: var(--color-warning-bg);
-  border: 1px solid var(--color-warning);
-  border-radius: var(--radius-sm);
-  color: var(--body-text);
-  font-size: 13px;
-}
-
-/* ── Pool grid (P08) ─────────────────────────────────────────────── */
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: var(--space-3);
-}
-
-.card {
-  background: var(--surface-bg);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md, 8px);
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.cardHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--space-2);
-}
-
-.cardTitle {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--body-text);
-  margin: 0;
-  text-decoration: none;
-}
-
-.cardTitleLink {
-  text-decoration: none;
-  color: inherit;
-}
-
-.cardTitleLink:hover .cardTitle {
   color: var(--color-primary-600);
 }
 
-.cardMeta {
-  font-size: 12px;
-  color: var(--body-text-muted);
+.secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
-.tagList {
+.filters {
   display: flex;
-  gap: var(--space-1);
   flex-wrap: wrap;
-}
-
-.tag {
-  font-size: 11px;
-  background: var(--color-primary-50);
-  color: var(--color-primary-700);
-  padding: 2px var(--space-2);
-  border-radius: 999px;
-  border: 1px solid var(--color-primary-100);
-}
-
-.cardActions {
-  display: flex;
-  gap: var(--space-2);
-  margin-top: auto;
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-color);
-}
-
-.cardAction {
-  appearance: none;
-  border: 1px solid var(--border-color);
-  background: var(--surface-bg);
-  color: var(--body-text);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.cardAction:hover {
-  border-color: var(--color-primary-500);
-  color: var(--color-primary-600);
-}
-
-.cardActionStarred {
-  background: var(--color-warning-bg);
-  border-color: var(--color-warning);
-  color: var(--color-warning);
-}
-
-/* ── Detail page (P09) ───────────────────────────────────────────── */
-
-.detailHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--space-4);
-}
-
-.detailTitle {
-  font-size: 24px;
-  font-weight: 700;
-  margin: 0;
-  color: var(--body-text);
-}
-
-.detailMeta {
-  display: flex;
   gap: var(--space-3);
-  font-size: 13px;
-  color: var(--body-text-muted);
-  margin-top: var(--space-1);
 }
 
 .tabs {
   display: flex;
   gap: var(--space-1);
   border-bottom: 1px solid var(--border-color);
-  margin-bottom: var(--space-4);
 }
 
 .tab {
   appearance: none;
   border: none;
   background: transparent;
-  padding: var(--space-2) var(--space-4);
-  font-size: 14px;
   color: var(--body-text-muted);
+  font: inherit;
+  font-size: 14px;
+  padding: var(--space-2) var(--space-4);
   cursor: pointer;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
@@ -247,132 +99,167 @@
 .tabActive {
   color: var(--color-primary-600);
   border-bottom-color: var(--color-primary-500);
-  font-weight: 500;
+  font-weight: var(--font-weight-semibold);
 }
 
-.panel {
-  background: var(--surface-bg);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md, 8px);
-  padding: var(--space-4);
-}
-
-/* ── Visual condition tree editor (P09) ──────────────────────────── */
-
-.treeEditor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.treeNode {
-  border: 1px dashed var(--border-color);
-  border-radius: var(--radius-sm);
-  padding: var(--space-2);
-  background: var(--body-bg);
-}
-
-.treeLeaf {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-}
-
-.treeSelect {
-  padding: var(--space-1) var(--space-2);
+.search {
+  appearance: none;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  font-size: 13px;
   background: var(--surface-bg);
   color: var(--body-text);
+  font: inherit;
+  font-size: 13px;
+  padding: var(--space-2) var(--space-3);
+  min-width: 220px;
 }
 
-.treeInput {
-  flex: 1;
-  padding: var(--space-1) var(--space-2);
+.select {
+  appearance: none;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font: inherit;
   font-size: 13px;
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
 }
 
-.treeOpRow {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-  margin-bottom: var(--space-2);
+.segment {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-bg);
 }
 
-.treeRemove {
+.segmentButton {
   appearance: none;
   border: none;
   background: transparent;
   color: var(--body-text-muted);
+  font: inherit;
+  font-size: 13px;
+  padding: var(--space-2) var(--space-4);
   cursor: pointer;
-  font-size: 14px;
 }
 
-.treeRemove:hover {
-  color: var(--color-danger);
+.segmentButton:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
-.treeAdd {
-  appearance: none;
-  border: 1px dashed var(--border-color);
-  background: transparent;
-  color: var(--body-text-muted);
-  padding: var(--space-1) var(--space-2);
+.segmentActive {
+  background: var(--color-primary-500);
+  color: #fff;
+}
+
+.notice,
+.warning {
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: 12px;
-  cursor: pointer;
+  background: var(--color-info-bg);
+  color: var(--color-primary-700);
 }
 
-.treeAdd:hover {
-  border-color: var(--color-primary-500);
-  color: var(--color-primary-600);
+.warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
-/* ── Dynamic params form (P09) ──────────────────────────────────── */
-
-.paramGrid {
+.grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--space-3);
 }
 
-.paramRow {
+.allCard {
+  appearance: none;
+  border: 1px dashed var(--border-color);
+  background: transparent;
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  text-align: left;
+  font: inherit;
 }
 
-.paramLabel {
+.allCard:hover {
+  border-color: var(--color-primary-500);
+}
+
+.allCardActive {
+  border-style: solid;
+  border-color: var(--color-primary-500);
+  background: var(--color-primary-50);
+}
+
+.allCardTitle {
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.allCardDesc {
   font-size: 12px;
   color: var(--body-text-muted);
 }
 
-.paramHint {
-  font-size: 11px;
-  color: var(--body-text-muted);
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
-.paramError {
-  color: var(--color-danger);
+.resultsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.resultsTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.resultsControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   font-size: 12px;
-  margin-top: var(--space-1);
+  color: var(--body-text-muted);
 }
 
-/* ── Python placeholder tab ──────────────────────────────────────── */
+.control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 
-.pythonPlaceholder {
-  text-align: center;
-  padding: var(--space-12);
-  color: var(--body-text-muted);
-  background: var(--body-bg);
+.control select {
+  appearance: none;
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  font: inherit;
+  font-size: 12px;
+  padding: var(--space-1) var(--space-2);
 }
 
 .empty {
-  padding: var(--space-12);
+  padding: var(--space-8);
   text-align: center;
   color: var(--body-text-muted);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
 }

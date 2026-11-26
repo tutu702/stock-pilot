@@ -199,6 +199,11 @@ export default function WatchlistPage() {
           <div className={styles.heroLeft}>
             <h1 className={styles.heroTitle}>我的自选股</h1>
             <span className={styles.heroCount}>共 {total} 只</span>
+            {enriched.data?.data_source === 'degraded' && (
+              <span className={styles.staleBadge} data-testid="watchlist-stale-badge">
+                数据滞后
+              </span>
+            )}
           </div>
           <div className={styles.heroActions}>
             <div className={styles.heroSearch}>

@@ -255,3 +255,12 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The upstream was unreachable — the prices are the last known ones. */
+.staleBadge {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--font-size-xs);
+}

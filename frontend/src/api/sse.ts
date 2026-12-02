@@ -3,8 +3,8 @@
  *
  * Reusable for any future `text/event-stream` endpoint (AI, news live
  * tickers, …). EventSource is intentionally NOT used here because:
- *   1. The AI stream endpoint is `POST /conversations/:id/stream` — the
- *      body carries the user's prompt + attachments.
+ *   1. The AI stream endpoints are POSTs (`/recap/stream`,
+ *      `/analysis/stock/stream`) — the body carries the prompt.
  *   2. `fetch` + `AbortController` lets the page call `POST /stream/stop`
  *      and abort the in-flight read in lockstep.
  *
@@ -24,11 +24,59 @@
 export type SSEEvent =
   | { event: 'message.start'; data: { messageId: string } }
   | { event: 'message.delta'; data: { content: string } }
-  | { event: 'message.tool'; data: { ref: unknown } }
   | { event: 'message.done'; data: { messageId: string; totalTokens: number } }
   | { event: 'error'; data: { code: string; message: string } }
   | { event: 'done'; data: Record<string, never> }
   | { event: string; data: unknown };
+
+/** Open a `text/event-stream` POST and return the raw response.
+ *
+ * `EventSource` cannot be used because every streaming endpoint in this
+ * app takes a JSON body and needs the bearer token. The caller owns the
+ * returned body and must consume it with {@link consumeSSE}.
+ *
+ * A non-2xx response is turned into an {@link ApiError} so the caller can
+ * show the backend's stable error code.
+ */
+export async function openSSE(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  // Imported lazily to keep this module free of a hard dependency on the
+  // session store (the parser is unit-tested in isolation).
+  const { useSessionStore } = await import('../auth/store');
+  const { API_PREFIX } = await import('./client');
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  };
+  const token = useSessionStore.getState().accessToken;
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const response = await fetch(`${API_PREFIX}${path}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body ?? {}),
+    credentials: 'include',
+    signal,
+  });
+
+  if (!response.ok || !response.body) {
+    const { parseApiError } = await import('./error');
+    const text = await response.text().catch(() => '');
+    let payload: unknown = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+    throw parseApiError(response.status, payload);
+  }
+
+  return response;
+}
 
 export interface ParsedSSEFrame {
   event: string;

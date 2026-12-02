@@ -18,7 +18,7 @@ export default function AboutPage() {
 
       <article className={styles.body}>
         <p>
-          股小二面向 A 股个人投资者，把行情、资讯、回测与 AI 对话放在一个工作台里。
+          股小二面向 A 股个人投资者，把行情、资讯、回测与 AI 复盘放在一个工作台里。
           后端使用 AKQuant 引擎做回测，前端按"输入即得"的方式呈现答案，所有数据可追溯到原始接口。
         </p>
         <p>

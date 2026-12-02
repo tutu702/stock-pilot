@@ -13,7 +13,7 @@
  * already used by `useTheme`).
  */
 
-import { useState } from 'react';
+import { ReactNode, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useSessionStore } from '../auth/store';
@@ -30,8 +30,9 @@ function readResolvedTheme(): ResolvedTheme {
 }
 
 interface HeaderBarProps {
-  /** Page title shown on the left, e.g. "首页" / "市场看板". */
-  title: string;
+  /** Page title shown on the left, e.g. "首页" / "市场看板".
+   *  A node is allowed too — the home page puts its scene switcher here. */
+  title: ReactNode;
 }
 
 export default function HeaderBar({ title }: HeaderBarProps) {
@@ -49,7 +50,11 @@ export default function HeaderBar({ title }: HeaderBarProps) {
 
   return (
     <header className={styles.headerBar} data-testid="header-bar">
-      <h2 className={styles.headerTitle}>{title}</h2>
+      {typeof title === 'string' ? (
+        <h2 className={styles.headerTitle}>{title}</h2>
+      ) : (
+        title
+      )}
 
       <div className={styles.headerActions}>
         {email && <span className={styles.headerEmail}>{email}</span>}

@@ -86,6 +86,9 @@
   --body-text-muted: var(--color-n-500);
   --border-color: var(--color-n-300);
   --surface-bg: var(--color-n-0);
+  /* Modal scrim — a translucent layer, never `opacity` on the overlay
+     element (that would fade the dialog panel sitting inside it). */
+  --scrim-bg: rgba(15, 23, 42, 0.45);
 
   /* ── Spacing (4-pt scale) ────────────────────────────────────────── */
   --space-0: 0;
@@ -146,6 +149,21 @@
   --min-supported-width: 1280px;
   --min-supported-height: 800px;
 
+  /* ── Text on a filled badge ───────────────────────────────────────── */
+  /* The heat badge (情绪分) fills with --up / --down — the glyph stays
+     light in both themes, so the fill must not change with the theme. */
+  --on-heat: #ffffff;
+
+  /* ── Control sizes ───────────────────────────────────────────────── */
+  --size-spinner: 28px;
+  --size-spinner-ring: 3px;
+  --size-search-field: 320px;
+  --size-hero-icon: 76px;
+  /* Every header / dialog action wears this height, so a ghost button and
+     the primary button beside it line up. */
+  --size-action-button: 32px;
+  --size-prompt-editor-height: 420px;
+
   /* ── Z-index scale ───────────────────────────────────────────────── */
   --z-base: 1;
   --z-dropdown: 100;
@@ -180,6 +198,7 @@
   --body-text-muted: #94a3b8;
   --border-color: #334155;
   --surface-bg: #1e293b;
+  --scrim-bg: rgba(2, 6, 23, 0.6);
 
   --color-up-bg: rgba(229, 69, 82, 0.18);
   --color-down-bg: rgba(31, 166, 84, 0.18);

@@ -1,0 +1,88 @@
+/**
+ * Markdown renderer styles.
+ *
+ * Token usage: only `--*` variables — no hard-coded colours or sizes.
+ */
+
+.root {
+  color: var(--body-text);
+  font-size: var(--font-size-base);
+  line-height: 1.75;
+  word-break: break-word;
+}
+
+.heading {
+  margin: var(--space-6) 0 var(--space-3);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+  line-height: 1.4;
+}
+
+.root > .heading:first-child {
+  margin-top: 0;
+}
+
+.paragraph {
+  margin: 0 0 var(--space-3);
+  white-space: pre-wrap;
+}
+
+.bold {
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.code {
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-n-100);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+}
+
+.list {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-6);
+}
+
+.list li {
+  margin-bottom: var(--space-1);
+}
+
+.tableWrap {
+  margin: 0 0 var(--space-4);
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.table th,
+.table td {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table th {
+  background: var(--color-n-50);
+  font-weight: var(--font-weight-semibold);
+}
+
+.quote {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-left: 3px solid var(--color-n-300);
+  background: var(--color-n-50);
+  color: var(--body-text-muted);
+}
+
+.rule {
+  margin: var(--space-5) 0;
+  border: 0;
+  border-top: 1px solid var(--border-color);
+}

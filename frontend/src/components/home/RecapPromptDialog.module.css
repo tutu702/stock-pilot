@@ -1,0 +1,208 @@
+/**
+ * 自定义复盘提示词弹窗样式。
+ *
+ * Token usage: only `--*` variables — 面板底色、分隔线、编辑器等宽字体、
+ * 次要文字与主色按钮都走 tokens.css，不写死色值与像素。
+ */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  background: var(--scrim-bg);
+}
+
+.panel {
+  width: min(760px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+}
+
+/* ── 页头 ───────────────────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.headerIcon {
+  display: grid;
+  place-items: center;
+  color: var(--color-primary-500);
+}
+
+/* 标题吃掉剩余宽度，状态徽章与关闭按钮靠右。 */
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  color: var(--body-text);
+}
+
+.tagDefault,
+.tagCustom {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+.tagDefault {
+  background: var(--color-n-100);
+  color: var(--body-text-muted);
+}
+
+.tagCustom {
+  background: var(--color-primary-50);
+  color: var(--color-primary-600);
+}
+
+.close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.close:hover {
+  background: var(--color-n-100);
+  color: var(--body-text);
+}
+
+/* ── 正文 ───────────────────────────────────────────────────────────── */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.editor,
+.editorOver {
+  width: 100%;
+  min-height: var(--size-prompt-editor-height);
+  resize: vertical;
+  padding: var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--color-n-0);
+  color: var(--body-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-base);
+}
+
+.editor:focus {
+  outline: none;
+  border-color: var(--color-primary-500);
+  box-shadow: 0 0 0 2px var(--color-primary-50);
+}
+
+.editorOver {
+  border-color: var(--color-danger);
+}
+
+.editorOver:focus {
+  outline: none;
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 2px var(--color-danger-bg);
+}
+
+.error {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-danger);
+}
+
+.notice {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-primary-600);
+}
+
+/* ── 页脚 ───────────────────────────────────────────────────────────── */
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border-color);
+}
+
+.counter,
+.counterOver {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.counterOver {
+  color: var(--color-danger);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ghostButton,
+.primaryButton {
+  display: inline-flex;
+  align-items: center;
+  height: var(--size-action-button);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ghostButton {
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.primaryButton {
+  border: 1px solid var(--color-primary-500);
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+}
+
+.ghostButton:disabled,
+.primaryButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

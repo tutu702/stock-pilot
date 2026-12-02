@@ -35,6 +35,7 @@ import RegisterPage from './pages/Register';
 import RiskAckPage from './pages/Risk';
 import SettingsPage from './pages/Settings';
 import StockPage from './pages/Stock';
+import StockAnalysisPage from './pages/StockAnalysis';
 import StrategiesPage from './pages/Strategies';
 import StrategyDetailPage from './pages/StrategyDetail';
 import WatchlistPage from './pages/Watchlist';
@@ -113,6 +114,7 @@ export default function App() {
             <Route path="/market" element={<MarketPage />} />
             <Route path="/watchlist" element={<WatchlistPage />} />
             <Route path="/stocks/:code" element={<StockPage />} />
+            <Route path="/stocks/:code/analysis" element={<StockAnalysisPage />} />
             <Route path="/strategies" element={<StrategiesPage />} />
             <Route path="/strategies/:id" element={<StrategyDetailPage />} />
             <Route path="/backtest" element={<BacktestPage />} />

@@ -1,0 +1,13 @@
+/**
+ * AI 个股分析页外壳样式。
+ *
+ * 视图自身的样式在 `components/home/HomeTools.module.css`。
+ * Token usage: only `--*` variables.
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--body-bg);
+}

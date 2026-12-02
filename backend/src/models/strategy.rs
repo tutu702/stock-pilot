@@ -13,7 +13,7 @@ use crate::services::strategy::engine::{RunAllEntry, RunAllError, StrategyRow};
 use crate::services::strategy::overrides::OverridePayload;
 use crate::services::strategy::registry::LoadError;
 use crate::services::strategy::types::{
-    BasicFilter, Params, ParamSpec, ScoreDirection, StrategyCondition,
+    BasicFilter, ParamSpec, Params, ScoreDirection, StrategyCondition,
 };
 
 /// A strategy as the pool lists it.

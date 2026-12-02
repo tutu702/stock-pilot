@@ -337,7 +337,11 @@ pub fn make_slug(name: &str, taken: &HashSet<String>) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let base = if base.is_empty() { "custom".to_string() } else { base };
+    let base = if base.is_empty() {
+        "custom".to_string()
+    } else {
+        base
+    };
 
     for attempt in 0..100u32 {
         let suffix = short_hash(&format!("{name}:{attempt}"));
@@ -417,12 +421,7 @@ pub async fn create(
 }
 
 /// Update a strategy the user owns.
-pub async fn update(
-    db: &PgPool,
-    user_id: Uuid,
-    id: &str,
-    input: &PoolInput,
-) -> AppResult<PoolRow> {
+pub async fn update(db: &PgPool, user_id: Uuid, id: &str, input: &PoolInput) -> AppResult<PoolRow> {
     let definition = validate_document(input)?;
     let category = input
         .category
@@ -468,15 +467,14 @@ pub async fn update(
 
 /// Delete a strategy the user owns.
 pub async fn delete(db: &PgPool, user_id: Uuid, id: &str) -> AppResult<bool> {
-    let affected = sqlx::query(
-        "DELETE FROM strategy WHERE (slug = $1 OR id::text = $1) AND owner_id = $2",
-    )
-    .bind(id)
-    .bind(user_id)
-    .execute(db)
-    .await
-    .map_err(|e| AppError::Internal(format!("delete strategy: {e}")))?
-    .rows_affected();
+    let affected =
+        sqlx::query("DELETE FROM strategy WHERE (slug = $1 OR id::text = $1) AND owner_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .execute(db)
+            .await
+            .map_err(|e| AppError::Internal(format!("delete strategy: {e}")))?
+            .rows_affected();
     Ok(affected > 0)
 }
 
@@ -487,15 +485,16 @@ pub async fn duplicate(
     id: &str,
     taken: &HashSet<String>,
 ) -> AppResult<String> {
-    let source: Option<(String, Option<String>, String, Value, Vec<String>, bool)> = sqlx::query_as(
-        "SELECT name, description, type, definition, tags, is_public
+    let source: Option<(String, Option<String>, String, Value, Vec<String>, bool)> =
+        sqlx::query_as(
+            "SELECT name, description, type, definition, tags, is_public
          FROM strategy WHERE (slug = $1 OR id::text = $1) AND (owner_id = $2 OR is_public = TRUE)",
-    )
-    .bind(id)
-    .bind(user_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| AppError::Internal(format!("duplicate strategy: {e}")))?;
+        )
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("duplicate strategy: {e}")))?;
 
     let Some((name, description, category, definition, tags, is_public)) = source else {
         return Err(AppError::NotFoundStrategy);
@@ -514,12 +513,7 @@ pub async fn duplicate(
 }
 
 /// Star or unstar a strategy.
-pub async fn set_star(
-    db: &PgPool,
-    user_id: Uuid,
-    id: &str,
-    starred: bool,
-) -> AppResult<()> {
+pub async fn set_star(db: &PgPool, user_id: Uuid, id: &str, starred: bool) -> AppResult<()> {
     if starred {
         sqlx::query(
             "INSERT INTO strategy_star (user_id, strategy_id) VALUES ($1, $2)
@@ -593,7 +587,10 @@ mod tests {
 
     #[test]
     fn categories_parse_into_the_pool_labels() {
-        assert_eq!(StrategyCategory::parse("pattern"), StrategyCategory::Pattern);
+        assert_eq!(
+            StrategyCategory::parse("pattern"),
+            StrategyCategory::Pattern
+        );
         assert_eq!(StrategyCategory::parse("custom"), StrategyCategory::Custom);
         assert_eq!(StrategyCategory::parse("技术"), StrategyCategory::Technical);
         assert_eq!(StrategyCategory::parse("技术").label(), "技术");

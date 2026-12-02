@@ -28,6 +28,8 @@ pub struct SyncSummary {
     pub profiles: usize,
     /// Daily bars written.
     pub bars: usize,
+    /// Instrument board classifications written.
+    pub boards: usize,
 }
 
 /// Refresh the local market data store.
@@ -37,7 +39,7 @@ pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<Sync
     // The valuation ratios travel with the quote — they are static.
     let mut ratios: HashMap<String, (Option<f64>, Option<f64>)> = HashMap::new();
     for quote in &quotes {
-        let bare = bare_ticker(&quote.code);
+        let bare = bare_ticker(&quote.code).unwrap_or_default();
         names.insert(bare.clone(), quote.name.clone());
         ratios.insert(bare, (quote.pe_ttm, quote.pb));
     }
@@ -68,41 +70,101 @@ pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<Sync
     }
     let profile_count = data::upsert_profiles(db, &profiles).await?;
 
-    // Daily bars.
-    let mut bars: Vec<DailyBar> = Vec::new();
+    // The 申万 industry board of every instrument. Without it the recap
+    // has no 板块主线 — the board is the only place the classification
+    // lives, so it is written next to the profiles.
+    let board_count = write_boards(db, market).await;
+
+    // Daily bars. The batches are persisted one by one: one failed
+    // upstream call must not throw away the batches that already
+    // succeeded, or the store would freeze on its last good day.
+    let mut bar_count = 0u64;
     for chunk in codes.chunks(BATCH_SIZE) {
-        let rows = market.daily_bars_batch(chunk, BAR_COUNT).await?;
-        for row in rows {
-            let Ok(trade_date) = NaiveDate::parse_from_str(&row.trade_date, "%Y-%m-%d") else {
+        let rows = match market.daily_bars_batch(chunk, BAR_COUNT).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(err = %e, "daily bars batch failed — the rest of the sync continues");
                 continue;
-            };
-            bars.push(DailyBar {
-                code: row.code,
-                trade_date,
-                open: row.open,
-                high: row.high,
-                low: row.low,
-                close: row.close,
-                volume: row.volume,
-                amount: row.amount,
-            });
+            }
+        };
+        let bars: Vec<DailyBar> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let trade_date = NaiveDate::parse_from_str(&row.trade_date, "%Y-%m-%d").ok()?;
+                Some(DailyBar {
+                    code: row.code,
+                    trade_date,
+                    open: row.open,
+                    high: row.high,
+                    low: row.low,
+                    close: row.close,
+                    volume: row.volume,
+                    amount: row.amount,
+                })
+            })
+            .collect();
+        match data::upsert_daily_bars(db, &bars).await {
+            Ok(n) => bar_count += n,
+            Err(e) => tracing::warn!(err = %e, "daily bars upsert failed"),
         }
     }
-    let bar_count = data::upsert_daily_bars(db, &bars).await?;
 
     Ok(SyncSummary {
         instruments: codes.len(),
         profiles: profile_count as usize,
         bars: bar_count as usize,
+        boards: board_count as usize,
     })
 }
 
-/// The bare ticker of any symbol spelling.
-fn bare_ticker(symbol: &str) -> String {
-    match crate::models::codes::normalize(symbol) {
-        Some(code) => code.bare,
-        None => symbol.to_string(),
+/// Write the 申万 industry board of every instrument.
+///
+/// The first level (SW1) is the 板块 granularity the recap reports on.
+async fn write_boards(db: &sqlx::PgPool, market: &dyn MarketSource) -> u64 {
+    let boards = match market.board_constituents().await {
+        Ok(boards) => boards,
+        Err(e) => {
+            tracing::warn!(err = %e, "board constituents fetch failed");
+            return 0;
+        }
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for board in boards.iter().filter(|b| b.level == "SW1") {
+        for symbol in &board.symbols {
+            let Some(bare) = bare_ticker(symbol) else {
+                continue;
+            };
+            pairs.push((bare, board.name.clone()));
+        }
     }
+    if pairs.is_empty() {
+        return 0;
+    }
+    match data::upsert_boards(db, &pairs).await {
+        Ok(n) => {
+            tracing::info!(rows = n, "instrument boards written");
+            n
+        }
+        Err(e) => {
+            tracing::warn!(err = %e, "writing the instrument boards failed");
+            0
+        }
+    }
+}
+
+/// The bare ticker of any symbol spelling.
+///
+/// Both the project format (@@SZ002891@@) and the upstream format
+/// (@@002891.SZ@@) are accepted.
+fn bare_ticker(symbol: &str) -> Option<String> {
+    if let Some(code) = crate::models::codes::normalize(symbol) {
+        return Some(code.bare);
+    }
+    let head = symbol.split('.').next().unwrap_or(symbol);
+    if head.len() == 6 && head.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(head.to_string());
+    }
+    None
 }
 
 /// Whether the local store still needs a full backfill.
@@ -150,6 +212,12 @@ pub fn spawn(db: PgPool, market: std::sync::Arc<dyn MarketSource>) {
                 ),
                 Err(e) => tracing::warn!(err = %e, "market data sync failed"),
             }
+            // The metric wide table is derived from the daily bars — it is
+            // rebuilt right after them so the recap always sees fresh data.
+            match crate::jobs::daily_metrics::rebuild_daily_metrics(&db).await {
+                Ok(rows) => tracing::info!(rows, "daily metrics rebuilt"),
+                Err(e) => tracing::warn!(err = %e, "daily metrics rebuild failed"),
+            }
             tokio::time::sleep(SYNC_INTERVAL).await;
         }
     });
@@ -175,7 +243,12 @@ mod tests {
 
     #[test]
     fn bare_ticker_strips_the_exchange_prefix() {
-        assert_eq!(bare_ticker("SZ300433"), "300433");
-        assert_eq!(bare_ticker("300433"), "300433");
+        // The project format and the upstream format are both accepted.
+        assert_eq!(bare_ticker("SZ300433").as_deref(), Some("300433"));
+        assert_eq!(bare_ticker("300433").as_deref(), Some("300433"));
+        assert_eq!(bare_ticker("300433.SZ").as_deref(), Some("300433"));
+        assert_eq!(bare_ticker("SH600519").as_deref(), Some("600519"));
+        assert_eq!(bare_ticker("600519.SH").as_deref(), Some("600519"));
+        assert_eq!(bare_ticker("nonsense"), None);
     }
 }

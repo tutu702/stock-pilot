@@ -212,7 +212,9 @@ pub fn resolve(id: &str) -> Option<ResolvedFactor> {
         if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let Ok(value) = rest.parse::<i64>() else { continue };
+        let Ok(value) = rest.parse::<i64>() else {
+            continue;
+        };
         let mut params = Params::new();
         params.insert(def.param_order[0].to_string(), Value::from(value));
         return Some(ResolvedFactor { def, params });
@@ -432,8 +434,8 @@ fn compute_vol_ratio(ctx: &FactorCtx, p: &Params) -> Option<Vec<Option<f64>>> {
             continue;
         }
         let recent: f64 = ctx.volumes[i + 1 - short..=i].iter().sum::<f64>() / short as f64;
-        let baseline: f64 = ctx.volumes[i + 1 - long..i + 1 - short].iter().sum::<f64>()
-            / (long - short) as f64;
+        let baseline: f64 =
+            ctx.volumes[i + 1 - long..i + 1 - short].iter().sum::<f64>() / (long - short) as f64;
         out.push(if baseline.abs() > f64::EPSILON {
             Some(recent / baseline)
         } else {
@@ -452,7 +454,10 @@ fn compute_high_break(ctx: &FactorCtx, p: &Params) -> Option<Vec<Option<f64>>> {
             out.push(None);
             continue;
         }
-        let prev_high = ctx.highs[i - n..i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let prev_high = ctx.highs[i - n..i]
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         out.push(Some(ctx.closes[i] - prev_high));
     }
     Some(out)
@@ -467,7 +472,10 @@ fn compute_low_break(ctx: &FactorCtx, p: &Params) -> Option<Vec<Option<f64>>> {
             out.push(None);
             continue;
         }
-        let prev_low = ctx.lows[i - n..i].iter().copied().fold(f64::INFINITY, f64::min);
+        let prev_low = ctx.lows[i - n..i]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
         out.push(Some(prev_low - ctx.closes[i]));
     }
     Some(out)

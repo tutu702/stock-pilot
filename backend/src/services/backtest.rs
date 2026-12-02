@@ -114,11 +114,7 @@ pub async fn create_task(
 }
 
 /// `GET /backtest/:id` — task + report (when ready).
-pub async fn get_task(
-    db: &PgPool,
-    user_id: Uuid,
-    task_id: Uuid,
-) -> AppResult<BacktestEnvelope> {
+pub async fn get_task(db: &PgPool, user_id: Uuid, task_id: Uuid) -> AppResult<BacktestEnvelope> {
     let row = fetch_row(db, task_id).await?;
     if row.user_id != user_id {
         return Err(AppError::ForbiddenNotOwner);
@@ -134,11 +130,7 @@ pub async fn get_task(
 
 /// `GET /backtest/:id/report` — report only. SPEC §4.8 says 409 when
 /// the task is not yet successful.
-pub async fn get_report(
-    db: &PgPool,
-    user_id: Uuid,
-    task_id: Uuid,
-) -> AppResult<BacktestReportDto> {
+pub async fn get_report(db: &PgPool, user_id: Uuid, task_id: Uuid) -> AppResult<BacktestReportDto> {
     let row = fetch_row(db, task_id).await?;
     if row.user_id != user_id {
         return Err(AppError::ForbiddenNotOwner);
@@ -180,11 +172,12 @@ pub async fn list_tasks(
     .fetch_all(db)
     .await
     .map_err(|e| AppError::Internal(format!("backtest list: {e}")))?;
-    let total: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM backtest_tasks WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| AppError::Internal(format!("backtest count: {e}")))?;
+    let total: (i64,) =
+        sqlx::query_as("SELECT COUNT(*)::bigint FROM backtest_tasks WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| AppError::Internal(format!("backtest count: {e}")))?;
     Ok(BacktestListResponse {
         items: rows.into_iter().map(Into::into).collect(),
         page,
@@ -208,11 +201,7 @@ pub async fn delete_task(db: &PgPool, user_id: Uuid, task_id: Uuid) -> AppResult
 }
 
 /// `GET /backtest/:id/export.pdf` — server-side rendered PDF.
-pub async fn export_pdf(
-    db: &PgPool,
-    user_id: Uuid,
-    task_id: Uuid,
-) -> AppResult<Vec<u8>> {
+pub async fn export_pdf(db: &PgPool, user_id: Uuid, task_id: Uuid) -> AppResult<Vec<u8>> {
     let row = fetch_row(db, task_id).await?;
     if row.user_id != user_id {
         return Err(AppError::ForbiddenNotOwner);
@@ -273,7 +262,8 @@ async fn run_worker(
             stamp_tax: req.cost.stamp_tax.parse().unwrap_or(0.001),
             slippage: req.cost.slippage.parse().unwrap_or(0.001),
         },
-        rebalance: RebalanceFrequency::from_str(&req.rebalance).unwrap_or(RebalanceFrequency::Daily),
+        rebalance: RebalanceFrequency::from_str(&req.rebalance)
+            .unwrap_or(RebalanceFrequency::Daily),
         weight_method: WeightMethod::from_str(&req.weight_method).unwrap_or(WeightMethod::Equal),
         max_position_pct: req.max_position_pct.parse().unwrap_or(0.10),
         stop_loss_pct: req.stop_loss_pct.parse().unwrap_or(0.08),
@@ -353,13 +343,13 @@ async fn run_worker(
         Ok(report) => {
             // Persist the report row.
             let dto = BacktestReportDto::from_akquant(&report);
-            let metrics = serde_json::to_value(&dto.metrics)
-                .unwrap_or_else(|_| serde_json::json!({}));
-            let equity_curve = serde_json::to_value(&dto.equity_curve)
-                .unwrap_or_else(|_| serde_json::json!([]));
+            let metrics =
+                serde_json::to_value(&dto.metrics).unwrap_or_else(|_| serde_json::json!({}));
+            let equity_curve =
+                serde_json::to_value(&dto.equity_curve).unwrap_or_else(|_| serde_json::json!([]));
             let holdings = dto.holdings_summary.clone();
-            let trades = serde_json::to_value(&dto.trades)
-                .unwrap_or_else(|_| serde_json::json!([]));
+            let trades =
+                serde_json::to_value(&dto.trades).unwrap_or_else(|_| serde_json::json!([]));
             let heatmap = dto.heatmap.clone();
             let insert = sqlx::query(
                 "INSERT INTO backtest_reports
@@ -399,9 +389,11 @@ async fn run_worker(
                 user_id,
                 MessageCategory::BacktestDone,
                 &format!("回测已完成：策略 {}", req.strategy_id),
-                Some(&format!("总收益 {:.2}% · 最大回撤 {:.2}%",
+                Some(&format!(
+                    "总收益 {:.2}% · 最大回撤 {:.2}%",
                     report.metrics.total_return * 100.0,
-                    report.metrics.max_drawdown * 100.0)),
+                    report.metrics.max_drawdown * 100.0
+                )),
                 Some(&format!("/backtest/{task_id}")),
             )
             .await;
@@ -474,16 +466,13 @@ async fn load_report(db: &PgPool, task_id: Uuid) -> AppResult<Option<BacktestRep
         return Ok(None);
     };
     Ok(Some(BacktestReportDto {
-        metrics: serde_json::from_value(metrics).map_err(|e| {
-            AppError::Internal(format!("metrics decode: {e}"))
-        })?,
-        equity_curve: serde_json::from_value(equity_curve).map_err(|e| {
-            AppError::Internal(format!("equity decode: {e}"))
-        })?,
+        metrics: serde_json::from_value(metrics)
+            .map_err(|e| AppError::Internal(format!("metrics decode: {e}")))?,
+        equity_curve: serde_json::from_value(equity_curve)
+            .map_err(|e| AppError::Internal(format!("equity decode: {e}")))?,
         holdings_summary: holdings,
-        trades: serde_json::from_value(trades).map_err(|e| {
-            AppError::Internal(format!("trades decode: {e}"))
-        })?,
+        trades: serde_json::from_value(trades)
+            .map_err(|e| AppError::Internal(format!("trades decode: {e}")))?,
         heatmap,
     }))
 }
@@ -523,9 +512,7 @@ pub fn render_pdf(task: &BacktestTaskDto, report: &BacktestReportDto) -> Vec<u8>
 
     // ── Object 3: Page 1 ────────────────────────────────────────────
     let obj3 = out.len();
-    out.extend_from_slice(
-        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n",
-    );
+    out.extend_from_slice(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n");
     out.extend_from_slice(
         b"          /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R >> endobj\n",
     );
@@ -561,9 +548,7 @@ pub fn render_pdf(task: &BacktestTaskDto, report: &BacktestReportDto) -> Vec<u8>
 
     // ── Object 7: Page 2 (detailed trades) ─────────────────────────
     let obj7 = out.len();
-    out.extend_from_slice(
-        b"7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n",
-    );
+    out.extend_from_slice(b"7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n");
     out.extend_from_slice(
         b"          /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >> endobj\n",
     );
@@ -603,15 +588,21 @@ fn build_trade_log_page(report: &BacktestReportDto) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(4096);
     writeln!(s, "BT /F1 14 Tf 50 750 Td (Detailed Trade Log) Tj ET").ok();
-    writeln!(s, "BT /F1 9 Tf 50 735 Td (Trade count: {}) Tj ET",
-        report.trades.len()).ok();
+    writeln!(
+        s,
+        "BT /F1 9 Tf 50 735 Td (Trade count: {}) Tj ET",
+        report.trades.len()
+    )
+    .ok();
 
     let mut y = 715.0_f64;
     writeln!(s, "BT /F1 9 Tf 50 {} Td (date       code           side   qty    price          pnl          commission) Tj ET",
         y as i64).ok();
     y -= 14.0;
     for t in report.trades.iter().take(60) {
-        writeln!(s, "BT /F1 9 Tf 50 {} Td ({}  {}  {}  {:>4}  {}  {}  {}) Tj ET",
+        writeln!(
+            s,
+            "BT /F1 9 Tf 50 {} Td ({}  {}  {}  {:>4}  {}  {}  {}) Tj ET",
             y as i64,
             t.ts,
             escape(&t.code),
@@ -619,7 +610,9 @@ fn build_trade_log_page(report: &BacktestReportDto) -> String {
             t.qty,
             escape(&t.price),
             escape(&t.pnl),
-            escape(&t.commission)).ok();
+            escape(&t.commission)
+        )
+        .ok();
         y -= 11.0;
         if y < 30.0 {
             break;
@@ -635,31 +628,66 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
     let mut s = String::with_capacity(16 * 1024);
 
     // Header line.
-    writeln!(s, "BT /F1 14 Tf 50 750 Td (Backtest Report — Stock Pilot) Tj ET").ok();
-    writeln!(s, "BT /F1 10 Tf 50 735 Td (Strategy: {}  Status: {:?}  Progress: {}%) Tj ET",
+    writeln!(
+        s,
+        "BT /F1 14 Tf 50 750 Td (Backtest Report — Stock Pilot) Tj ET"
+    )
+    .ok();
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 735 Td (Strategy: {}  Status: {:?}  Progress: {}%) Tj ET",
         escape(&format!("{:?}", task.strategy_id)),
         task.status,
-        task.progress).ok();
+        task.progress
+    )
+    .ok();
 
     // Dates + benchmark.
-    writeln!(s, "BT /F1 10 Tf 50 720 Td (Period: {} → {}  Benchmark: {}  Initial cash: {}) Tj ET",
-        task.start_date, task.end_date,
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 720 Td (Period: {} → {}  Benchmark: {}  Initial cash: {}) Tj ET",
+        task.start_date,
+        task.end_date,
         escape(&task.benchmark),
-        escape(&task.initial_cash)).ok();
-    writeln!(s, "BT /F1 10 Tf 50 705 Td (Cost: commission={} stamp_tax={} slippage={}) Tj ET",
+        escape(&task.initial_cash)
+    )
+    .ok();
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 705 Td (Cost: commission={} stamp_tax={} slippage={}) Tj ET",
         escape(&format!("{}", task.rebalance).as_str()),
         escape(&task.max_position_pct.as_str()),
-        escape(&task.stop_loss_pct.as_str())).ok();
+        escape(&task.stop_loss_pct.as_str())
+    )
+    .ok();
 
     // ── Metrics block (rich) ──
     let m = &report.metrics;
     writeln!(s, "BT /F1 12 Tf 50 680 Td (Key Metrics) Tj ET").ok();
-    writeln!(s, "BT /F1 10 Tf 50 665 Td (Total return: {}    Annualized: {}    Max drawdown: {}) Tj ET",
-        escape(&m.total_return), escape(&m.annualized), escape(&m.max_drawdown)).ok();
-    writeln!(s, "BT /F1 10 Tf 50 650 Td (Sharpe: {}    Win rate: {}    Trade count: {}    Alpha: {}) Tj ET",
-        escape(&m.sharpe), escape(&m.win_rate), m.trade_count, escape(&m.alpha)).ok();
-    writeln!(s, "BT /F1 10 Tf 50 635 Td (Benchmark total: {}    Avg holding days: {}) Tj ET",
-        escape(&m.benchmark_total_return), escape(&m.avg_holding_days)).ok();
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 665 Td (Total return: {}    Annualized: {}    Max drawdown: {}) Tj ET",
+        escape(&m.total_return),
+        escape(&m.annualized),
+        escape(&m.max_drawdown)
+    )
+    .ok();
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 650 Td (Sharpe: {}    Win rate: {}    Trade count: {}    Alpha: {}) Tj ET",
+        escape(&m.sharpe),
+        escape(&m.win_rate),
+        m.trade_count,
+        escape(&m.alpha)
+    )
+    .ok();
+    writeln!(
+        s,
+        "BT /F1 10 Tf 50 635 Td (Benchmark total: {}    Avg holding days: {}) Tj ET",
+        escape(&m.benchmark_total_return),
+        escape(&m.avg_holding_days)
+    )
+    .ok();
 
     // ── Equity curve chart ──
     writeln!(s, "BT /F1 12 Tf 50 615 Td (Equity Curve) Tj ET").ok();
@@ -686,8 +714,12 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
 
         // Bounding box + axes.
         writeln!(s, "0.3 w 0.7 0.7 0.7 RG").ok();
-        write!(s, "{} {} m {} {} l {} {} m {} {} l S ",
-            left, bottom, right, bottom, left, bottom, left, top).ok();
+        write!(
+            s,
+            "{} {} m {} {} l {} {} m {} {} l S ",
+            left, bottom, right, bottom, left, bottom, left, top
+        )
+        .ok();
 
         // Equity polyline.
         writeln!(s, "0.8 w 0.1 0.2 0.6 RG").ok();
@@ -713,11 +745,21 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
     }
 
     // ── Monthly heatmap ──
-    writeln!(s, "BT /F1 12 Tf 50 460 Td (Monthly Returns (year x month)) Tj ET").ok();
+    writeln!(
+        s,
+        "BT /F1 12 Tf 50 460 Td (Monthly Returns (year x month)) Tj ET"
+    )
+    .ok();
     if let Some(obj) = report.heatmap.as_object() {
         let mut y = 445.0_f64;
         for (year, months) in obj.iter().take(5) {
-            writeln!(s, "BT /F1 10 Tf 50 {} Td (Year {}: ) Tj ET", y as i64, escape(year)).ok();
+            writeln!(
+                s,
+                "BT /F1 10 Tf 50 {} Td (Year {}: ) Tj ET",
+                y as i64,
+                escape(year)
+            )
+            .ok();
             if let Some(m) = months.as_object() {
                 let mut parts: Vec<String> = Vec::new();
                 let mut keys: Vec<&String> = m.keys().collect();
@@ -727,9 +769,14 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
                         parts.push(format!("M{}={:.4}", k, v));
                     }
                 }
-                writeln!(s, "BT /F1 9 Tf {} {} Td ({}) Tj ET",
-                    50 + 80, y as i64,
-                    escape(&parts.join(", "))).ok();
+                writeln!(
+                    s,
+                    "BT /F1 9 Tf {} {} Td ({}) Tj ET",
+                    50 + 80,
+                    y as i64,
+                    escape(&parts.join(", "))
+                )
+                .ok();
             }
             y -= 14.0;
         }
@@ -741,7 +788,9 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
     writeln!(s, "BT /F1 9 Tf 50 {} Td (date       code           side   qty    price          pnl          commission) Tj ET", y as i64).ok();
     y -= 12.0;
     for t in report.trades.iter().take(50) {
-        writeln!(s, "BT /F1 9 Tf 50 {} Td ({}  {}  {}  {:>4}  {}  {}  {}) Tj ET",
+        writeln!(
+            s,
+            "BT /F1 9 Tf 50 {} Td ({}  {}  {}  {:>4}  {}  {}  {}) Tj ET",
             y as i64,
             t.ts,
             escape(&t.code),
@@ -749,7 +798,9 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
             t.qty,
             escape(&t.price),
             escape(&t.pnl),
-            escape(&t.commission)).ok();
+            escape(&t.commission)
+        )
+        .ok();
         y -= 11.0;
         if y < 50.0 {
             break;
@@ -760,10 +811,22 @@ fn build_content_stream(task: &BacktestTaskDto, report: &BacktestReportDto) -> S
     if let Some(obj) = report.holdings_summary.as_object() {
         if let Some(buckets) = obj.get("by_holding_days").and_then(|x| x.as_object()) {
             let mut y = 50.0_f64;
-            writeln!(s, "BT /F1 10 Tf 50 {} Td (Holding-days histogram:) Tj ET", y as i64).ok();
+            writeln!(
+                s,
+                "BT /F1 10 Tf 50 {} Td (Holding-days histogram:) Tj ET",
+                y as i64
+            )
+            .ok();
             y -= 12.0;
             for (k, v) in buckets {
-                writeln!(s, "BT /F1 9 Tf 50 {} Td ({}: {}) Tj ET", y as i64, escape(k), v).ok();
+                writeln!(
+                    s,
+                    "BT /F1 9 Tf 50 {} Td ({}: {}) Tj ET",
+                    y as i64,
+                    escape(k),
+                    v
+                )
+                .ok();
                 y -= 11.0;
             }
         }
@@ -828,7 +891,10 @@ mod tests {
             take_profit_pct: "0.30".into(),
             max_holdings: 20,
         };
-        assert!(matches!(req.validate(), Err(AppError::ValidationOutOfRange)));
+        assert!(matches!(
+            req.validate(),
+            Err(AppError::ValidationOutOfRange)
+        ));
     }
 
     #[test]
@@ -848,7 +914,10 @@ mod tests {
             take_profit_pct: "0.30".into(),
             max_holdings: 20,
         };
-        assert!(matches!(req.validate(), Err(AppError::ValidationOutOfRange)));
+        assert!(matches!(
+            req.validate(),
+            Err(AppError::ValidationOutOfRange)
+        ));
     }
 
     #[test]
@@ -868,7 +937,10 @@ mod tests {
             take_profit_pct: "0.30".into(),
             max_holdings: 20,
         };
-        assert!(matches!(req.validate(), Err(AppError::ValidationOutOfRange)));
+        assert!(matches!(
+            req.validate(),
+            Err(AppError::ValidationOutOfRange)
+        ));
     }
 
     #[test]
@@ -908,7 +980,10 @@ mod tests {
             take_profit_pct: "0.30".into(),
             max_holdings: 200, // > 100
         };
-        assert!(matches!(req.validate(), Err(AppError::ValidationOutOfRange)));
+        assert!(matches!(
+            req.validate(),
+            Err(AppError::ValidationOutOfRange)
+        ));
     }
 
     #[test]

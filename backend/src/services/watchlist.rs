@@ -7,18 +7,17 @@ use std::time::Instant;
 
 use chrono::{NaiveDate, Utc};
 use rayon::prelude::*;
-use std::collections::HashMap;
 use redis::AsyncCommands;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::jobs::market_sampler::QuoteCache;
 use crate::models::market::Quote;
 use crate::models::watchlist::{
-    AssetType, BatchCreateWatchlistInput,
-    CreateGroupInput, CreateWatchlistInput, EnrichedResponse, EnrichedRow, PatchGroupInput,
-    PatchWatchlistInput, ReorderGroupsInput, SymbolMetrics, TabStat, WatchlistGroup, WatchlistItem,
-    WatchlistListResponse,
+    AssetType, BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput, EnrichedResponse,
+    EnrichedRow, PatchGroupInput, PatchWatchlistInput, ReorderGroupsInput, SymbolMetrics, TabStat,
+    WatchlistGroup, WatchlistItem, WatchlistListResponse,
 };
 
 /// How long a quote fetched on demand (outside the sampler's top-N
@@ -163,7 +162,11 @@ impl<'a> WatchlistService<'a> {
             as_of,
             elapsed_ms: started.elapsed().as_millis() as u64,
             tab_stats,
-            data_source: if degraded { "degraded".into() } else { "tickflow".into() },
+            data_source: if degraded {
+                "degraded".into()
+            } else {
+                "tickflow".into()
+            },
         };
 
         // 6) Write cache
@@ -171,7 +174,11 @@ impl<'a> WatchlistService<'a> {
             let mut conn = redis.clone();
             if let Ok(json) = serde_json::to_string(&resp) {
                 let _: redis::RedisResult<()> = conn
-                    .set_ex(&cache_key, json, crate::models::watchlist::ENRICHED_CACHE_TTL)
+                    .set_ex(
+                        &cache_key,
+                        json,
+                        crate::models::watchlist::ENRICHED_CACHE_TTL,
+                    )
                     .await;
             }
         }
@@ -196,13 +203,12 @@ impl<'a> WatchlistService<'a> {
             }
         }
 
-        let rows: Vec<(String, Vec<Uuid>)> = sqlx::query_as(
-            "SELECT symbol, group_ids FROM watchlist WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_all(self.db)
-        .await
-        .map_err(|e| AppError::Internal(format!("watchlist group_stats select: {e}")))?;
+        let rows: Vec<(String, Vec<Uuid>)> =
+            sqlx::query_as("SELECT symbol, group_ids FROM watchlist WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_all(self.db)
+                .await
+                .map_err(|e| AppError::Internal(format!("watchlist group_stats select: {e}")))?;
 
         let symbols: Vec<String> = rows.iter().map(|(s, _)| s.clone()).collect();
 
@@ -510,21 +516,22 @@ impl<'a> WatchlistService<'a> {
         }
 
         // 2) Batch lookup stock_basic; missing entries fall back to symbol + asset_type inference
-        let mut tx = self.db.begin().await.map_err(|e| {
-            AppError::Internal(format!("watchlist batch_add tx begin: {e}"))
-        })?;
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist batch_add tx begin: {e}")))?;
         for code in &codes {
             let symbol = AssetType::default_symbol(code);
             let asset_type = AssetType::from_symbol(&symbol);
 
             // Look up name (allow None fallback)
-            let name: Option<String> = sqlx::query_scalar(
-                "SELECT name FROM stock_basic WHERE code = $1",
-            )
-            .bind(code)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| AppError::Internal(format!("watchlist batch_add lookup: {e}")))?;
+            let name: Option<String> =
+                sqlx::query_scalar("SELECT name FROM stock_basic WHERE code = $1")
+                    .bind(code)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| AppError::Internal(format!("watchlist batch_add lookup: {e}")))?;
             let name = name.unwrap_or_else(|| code.clone());
 
             sqlx::query(
@@ -547,9 +554,9 @@ impl<'a> WatchlistService<'a> {
             .await
             .map_err(|e| AppError::Internal(format!("watchlist batch_add insert: {e}")))?;
         }
-        tx.commit().await.map_err(|e| {
-            AppError::Internal(format!("watchlist batch_add tx commit: {e}"))
-        })?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist batch_add tx commit: {e}")))?;
 
         self.invalidate_caches(user_id).await;
         self.list_all(user_id).await
@@ -590,11 +597,7 @@ impl<'a> WatchlistService<'a> {
         Ok(row)
     }
 
-    pub async fn remove(
-        &mut self,
-        user_id: Uuid,
-        id: Uuid,
-    ) -> AppResult<WatchlistListResponse> {
+    pub async fn remove(&mut self, user_id: Uuid, id: Uuid) -> AppResult<WatchlistListResponse> {
         let affected = sqlx::query("DELETE FROM watchlist WHERE id = $1 AND user_id = $2")
             .bind(id)
             .bind(user_id)
@@ -635,10 +638,7 @@ impl<'a> WatchlistService<'a> {
         self.list_all(user_id).await
     }
 
-    pub async fn clear_all(
-        &mut self,
-        user_id: Uuid,
-    ) -> AppResult<WatchlistListResponse> {
+    pub async fn clear_all(&mut self, user_id: Uuid) -> AppResult<WatchlistListResponse> {
         sqlx::query("DELETE FROM watchlist WHERE user_id = $1")
             .bind(user_id)
             .execute(self.db)
@@ -720,10 +720,7 @@ impl<'a> WatchlistService<'a> {
     /// Internal helper: returns the current user's full list (items + groups +
     /// total). Used as the return path of every write endpoint so the
     /// frontend can immediately reflect the new state via `setQueryData`.
-    pub async fn list_all(
-        &self,
-        user_id: Uuid,
-    ) -> AppResult<WatchlistListResponse> {
+    pub async fn list_all(&self, user_id: Uuid) -> AppResult<WatchlistListResponse> {
         let items: Vec<WatchlistItem> = sqlx::query_as::<_, WatchlistItem>(
             "SELECT id, user_id, code, symbol, name, asset_type,
                     group_ids, note, starred, added_at, created_at, updated_at
@@ -737,13 +734,14 @@ impl<'a> WatchlistService<'a> {
         .map_err(|e| AppError::Internal(format!("watchlist list_all: {e}")))?;
         let total = items.len() as i64;
         let groups = self.list_groups_with_counts(user_id).await?;
-        Ok(WatchlistListResponse { items, groups, total })
+        Ok(WatchlistListResponse {
+            items,
+            groups,
+            total,
+        })
     }
 
-    pub async fn list_groups(
-        &self,
-        user_id: Uuid,
-    ) -> AppResult<Vec<WatchlistGroup>> {
+    pub async fn list_groups(&self, user_id: Uuid) -> AppResult<Vec<WatchlistGroup>> {
         let rows: Vec<WatchlistGroup> = sqlx::query_as::<_, WatchlistGroup>(
             "SELECT id, user_id, name, color, sort, 0::bigint AS count,
                     created_at, updated_at
@@ -761,10 +759,7 @@ impl<'a> WatchlistService<'a> {
     /// Group list with `count` filled via a single LEFT JOIN unnest(group_ids)
     /// aggregation. With multi-group coexistence, the same symbol is counted
     /// into every group it belongs to.
-    pub async fn list_groups_with_counts(
-        &self,
-        user_id: Uuid,
-    ) -> AppResult<Vec<WatchlistGroup>> {
+    pub async fn list_groups_with_counts(&self, user_id: Uuid) -> AppResult<Vec<WatchlistGroup>> {
         let rows: Vec<WatchlistGroup> = sqlx::query_as::<_, WatchlistGroup>(
             "SELECT g.id, g.user_id, g.name, g.color, g.sort,
                     COALESCE(c.cnt, 0) AS count,
@@ -820,11 +815,13 @@ impl<'a> WatchlistService<'a> {
         .bind(max_sort + 1)
         .fetch_one(self.db)
         .await
-        .map_err(|e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
-            // 23505 = unique_violation on (user_id, name) UNIQUE constraint
-            Some("23505") => AppError::ConflictDuplicate,
-            _ => AppError::Internal(format!("watchlist create_group insert: {e}")),
-        })?;
+        .map_err(
+            |e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
+                // 23505 = unique_violation on (user_id, name) UNIQUE constraint
+                Some("23505") => AppError::ConflictDuplicate,
+                _ => AppError::Internal(format!("watchlist create_group insert: {e}")),
+            },
+        )?;
 
         self.invalidate_caches(user_id).await;
         Ok(row)
@@ -872,9 +869,11 @@ impl<'a> WatchlistService<'a> {
         user_id: Uuid,
         gid: Uuid,
     ) -> AppResult<WatchlistListResponse> {
-        let mut tx = self.db.begin().await.map_err(|e| {
-            AppError::Internal(format!("watchlist delete_group tx: {e}"))
-        })?;
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist delete_group tx: {e}")))?;
         // 1) Remove the gid from every watchlist.group_ids (stocks degrade to ungrouped)
         sqlx::query(
             "UPDATE watchlist SET
@@ -888,22 +887,20 @@ impl<'a> WatchlistService<'a> {
         .await
         .map_err(|e| AppError::Internal(format!("watchlist delete_group array_remove: {e}")))?;
         // 2) Delete the group row
-        let affected = sqlx::query(
-            "DELETE FROM watchlist_group WHERE id = $1 AND user_id = $2",
-        )
-        .bind(gid)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AppError::Internal(format!("watchlist delete_group delete: {e}")))?
-        .rows_affected();
+        let affected = sqlx::query("DELETE FROM watchlist_group WHERE id = $1 AND user_id = $2")
+            .bind(gid)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist delete_group delete: {e}")))?
+            .rows_affected();
         if affected == 0 {
             tx.rollback().await.ok();
             return Err(AppError::NotFoundGroup);
         }
-        tx.commit().await.map_err(|e| {
-            AppError::Internal(format!("watchlist delete_group commit: {e}"))
-        })?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist delete_group commit: {e}")))?;
 
         self.invalidate_caches(user_id).await;
         self.list_all(user_id).await
@@ -941,9 +938,11 @@ impl<'a> WatchlistService<'a> {
         if input.ordered_ids.is_empty() {
             return Err(AppError::ValidationRequired);
         }
-        let mut tx = self.db.begin().await.map_err(|e| {
-            AppError::Internal(format!("watchlist reorder_groups tx: {e}"))
-        })?;
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist reorder_groups tx: {e}")))?;
         for (idx, id) in input.ordered_ids.iter().enumerate() {
             sqlx::query(
                 "UPDATE watchlist_group SET sort = $2, updated_at = now()
@@ -956,9 +955,9 @@ impl<'a> WatchlistService<'a> {
             .await
             .map_err(|e| AppError::Internal(format!("watchlist reorder_groups: {e}")))?;
         }
-        tx.commit().await.map_err(|e| {
-            AppError::Internal(format!("watchlist reorder_groups commit: {e}"))
-        })?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist reorder_groups commit: {e}")))?;
         self.invalidate_caches(user_id).await;
         Ok(())
     }
@@ -1016,15 +1015,19 @@ impl<'a> WatchlistService<'a> {
             loop {
                 let scan: redis::RedisResult<(u64, Vec<String>)> = redis::cmd("SCAN")
                     .arg(cursor)
-                    .arg("MATCH").arg(&pattern)
-                    .arg("COUNT").arg(100)
+                    .arg("MATCH")
+                    .arg(&pattern)
+                    .arg("COUNT")
+                    .arg(100)
                     .query_async(redis)
                     .await;
                 match scan {
                     Ok((next, keys)) => {
                         cursor = next;
                         to_delete.extend(keys);
-                        if cursor == 0 { break; }
+                        if cursor == 0 {
+                            break;
+                        }
                     }
                     Err(_) => break, // fail-open
                 }
@@ -1220,7 +1223,10 @@ pub fn apply_group_filter(rows: Vec<EnrichedRow>, group: Option<&str>) -> Vec<En
             .filter(|r| r.group_ids.is_empty())
             .collect(),
         Some(gid_str) => match Uuid::parse_str(gid_str) {
-            Ok(gid) => rows.into_iter().filter(|r| r.group_ids.contains(&gid)).collect(),
+            Ok(gid) => rows
+                .into_iter()
+                .filter(|r| r.group_ids.contains(&gid))
+                .collect(),
             Err(_) => rows,
         },
     }
@@ -1275,14 +1281,12 @@ mod tests {
 
     #[test]
     fn group_filter_none_returns_all() {
-        let items = vec![
-            build_enriched_row(
-                &make_item("SH600519", "贵州茅台", "600519", vec![]),
-                None,
-                &SymbolMetrics::default(),
-                today_bj(),
-            ),
-        ];
+        let items = vec![build_enriched_row(
+            &make_item("SH600519", "贵州茅台", "600519", vec![]),
+            None,
+            &SymbolMetrics::default(),
+            today_bj(),
+        )];
         assert_eq!(apply_group_filter(items.clone(), None).len(), 1);
         assert_eq!(apply_group_filter(items.clone(), Some("all")).len(), 1);
         assert_eq!(apply_group_filter(items, Some("")).len(), 1);
@@ -1352,9 +1356,15 @@ mod tests {
             today_bj(),
         )];
         // Filter by g1 → matches
-        assert_eq!(apply_group_filter(rows.clone(), Some(&g1.to_string())).len(), 1);
+        assert_eq!(
+            apply_group_filter(rows.clone(), Some(&g1.to_string())).len(),
+            1
+        );
         // Filter by g2 → matches (multi-group coexistence)
-        assert_eq!(apply_group_filter(rows.clone(), Some(&g2.to_string())).len(), 1);
+        assert_eq!(
+            apply_group_filter(rows.clone(), Some(&g2.to_string())).len(),
+            1
+        );
     }
 
     #[test]
@@ -1432,13 +1442,19 @@ mod tests {
         // Cross-day add: no historical price baseline → None
         let added = Utc.with_ymd_and_hms(2026, 9, 1, 8, 0, 0).unwrap();
         let as_of = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
-        assert_eq!(compute_pct_since_added(Some(110.0), Some(100.0), added, as_of), None);
+        assert_eq!(
+            compute_pct_since_added(Some(110.0), Some(100.0), added, as_of),
+            None
+        );
     }
 
     #[test]
     fn pct_since_added_zero_price_returns_none() {
         let now = Utc::now();
-        assert_eq!(compute_pct_since_added(Some(0.0), Some(0.0), now, today_bj()), None);
+        assert_eq!(
+            compute_pct_since_added(Some(0.0), Some(0.0), now, today_bj()),
+            None
+        );
         assert_eq!(compute_pct_since_added(None, None, now, today_bj()), None);
     }
 
@@ -1450,7 +1466,7 @@ mod tests {
         let m = compute_metrics("SH600519", "贵州茅台", Some(&q));
         assert_eq!(m.limit_up_price, Some(1826.0));
         assert_eq!(m.consecutive_limit_ups, 0); // filled by background job
-        assert_eq!(m.change_speed, None);        // filled by 1m rolling window
+        assert_eq!(m.change_speed, None); // filled by 1m rolling window
     }
 
     #[test]
@@ -1471,7 +1487,12 @@ mod tests {
 
     /// Build an enriched row carrying only the fields `compute_tab_stats`
     /// reads: `group_ids` and the change figures.
-    fn stat_row(code: &str, groups: Vec<Uuid>, rt_pct: Option<f64>, change_pct: Option<f64>) -> EnrichedRow {
+    fn stat_row(
+        code: &str,
+        groups: Vec<Uuid>,
+        rt_pct: Option<f64>,
+        change_pct: Option<f64>,
+    ) -> EnrichedRow {
         let mut row = build_enriched_row(
             &make_item(&format!("SH{code}"), "测试", code, groups),
             None,

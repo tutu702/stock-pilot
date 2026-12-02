@@ -59,7 +59,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/data/sync", post(data_sync_handler))
         .route(
             "/:id",
-            get(detail_handler).put(update_handler).delete(delete_handler),
+            get(detail_handler)
+                .put(update_handler)
+                .delete(delete_handler),
         )
         .route("/:id/star", post(star_handler))
         .route("/:id/unstar", post(unstar_handler))
@@ -168,11 +170,10 @@ async fn create_handler(
 /// The ids that are already taken — the file registry plus the stored rows.
 async fn taken_ids(db: &sqlx::PgPool, file_registry: &Registry) -> AppResult<HashSet<String>> {
     let mut taken: HashSet<String> = file_registry.strategies.keys().cloned().collect();
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT slug FROM strategy WHERE slug IS NOT NULL")
-            .fetch_all(db)
-            .await
-            .map_err(|e| AppError::Internal(format!("load slugs: {e}")))?;
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT slug FROM strategy WHERE slug IS NOT NULL")
+        .fetch_all(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("load slugs: {e}")))?;
     for (slug,) in rows {
         taken.insert(slug);
     }
@@ -200,8 +201,14 @@ fn pool_item_of_row(row: &pool::PoolRow, user_id: UuidType) -> pool::PoolItem {
         starred: false,
         last_run_at: None,
         updated_at: row.updated_at,
-        asset_types: def.as_ref().map(|d| d.asset_types.clone()).unwrap_or_default(),
-        timeframes: def.as_ref().map(|d| d.timeframes.clone()).unwrap_or_default(),
+        asset_types: def
+            .as_ref()
+            .map(|d| d.asset_types.clone())
+            .unwrap_or_default(),
+        timeframes: def
+            .as_ref()
+            .map(|d| d.timeframes.clone())
+            .unwrap_or_default(),
         research_only: def.as_ref().map(|d| d.research_only).unwrap_or(false),
         params: def.as_ref().map(|d| d.params.clone()).unwrap_or_default(),
         scoring: def.as_ref().map(|d| d.scoring.clone()).unwrap_or_default(),
@@ -319,7 +326,9 @@ async fn delete_handler(
         *state.strategies.write().await = next;
     }
 
-    Ok(Json(serde_json::json!({ "deleted": id, "warnings": warnings })))
+    Ok(Json(
+        serde_json::json!({ "deleted": id, "warnings": warnings }),
+    ))
 }
 
 // POST /api/v1/strategies/:id/star
@@ -557,7 +566,9 @@ async fn config_handler(
 ) -> AppResult<Json<StrategyConfigResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let registry = merged_registry(&state, user_id).await?;
-    let registered = registry.get(&input.strategy_id).ok_or(AppError::NotFoundStrategy)?;
+    let registered = registry
+        .get(&input.strategy_id)
+        .ok_or(AppError::NotFoundStrategy)?;
     overrides::validate(&input.payload).map_err(AppError::ValidationStrategyConfig)?;
 
     let mut payload = input.payload;
@@ -578,7 +589,9 @@ async fn config_patch_handler(
 ) -> AppResult<Json<StrategyConfigResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let registry = merged_registry(&state, user_id).await?;
-    let registered = registry.get(&input.strategy_id).ok_or(AppError::NotFoundStrategy)?;
+    let registered = registry
+        .get(&input.strategy_id)
+        .ok_or(AppError::NotFoundStrategy)?;
     overrides::validate(&input.payload).map_err(AppError::ValidationStrategyConfig)?;
 
     let merged = overrides::patch(&state.db, user_id, &registered.def.id, &input.payload).await?;
@@ -645,7 +658,10 @@ async fn data_sync_handler(
 
 /// Drop the parts of an override that are identical to the strategy's own
 /// defaults so the stored document only carries real adjustments.
-fn strip_defaults(payload: &mut overrides::OverridePayload, registered: &registry::RegisteredStrategy) {
+fn strip_defaults(
+    payload: &mut overrides::OverridePayload,
+    registered: &registry::RegisteredStrategy,
+) {
     let def = &registered.def;
     let defaults: Params = def.default_params();
     let default_filter = BasicFilter::engine_defaults().merge(&def.basic_filter);

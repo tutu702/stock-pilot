@@ -26,8 +26,20 @@ async fn probe_matchit_semantics() {
         .route("/:code/top", post(|| async { "TOP" }))
         .fallback(any(|| async { "STUB" }));
     println!("Q1 built ok");
-    println!("Q1 POST /600519/top   = {}", probe(a.clone(), "POST", "/600519/top").await);
-    println!("Q1 GET  /600519/top   = {}", probe(a.clone(), "GET", "/600519/top").await);
-    println!("Q1 GET  /some-uuid    = {}", probe(a.clone(), "GET", "/some-uuid").await);
-    println!("Q1 GET  /unknown/path = {}", probe(a.clone(), "GET", "/unknown/path").await);
+    println!(
+        "Q1 POST /600519/top   = {}",
+        probe(a.clone(), "POST", "/600519/top").await
+    );
+    println!(
+        "Q1 GET  /600519/top   = {}",
+        probe(a.clone(), "GET", "/600519/top").await
+    );
+    println!(
+        "Q1 GET  /some-uuid    = {}",
+        probe(a.clone(), "GET", "/some-uuid").await
+    );
+    println!(
+        "Q1 GET  /unknown/path = {}",
+        probe(a.clone(), "GET", "/unknown/path").await
+    );
 }

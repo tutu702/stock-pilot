@@ -138,8 +138,7 @@ impl Registry {
     /// database-backed ones are merged into one lookup space.
     pub fn extend(&mut self, other: impl IntoIterator<Item = RegisteredStrategy>) {
         for strategy in other {
-            self.strategies
-                .insert(strategy.def.id.clone(), strategy);
+            self.strategies.insert(strategy.def.id.clone(), strategy);
         }
     }
 
@@ -390,7 +389,11 @@ mod tests {
     }
 
     fn write(root: &Path, dir: &str, name: &str, body: Value) {
-        fs::write(root.join(dir).join(name), serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        fs::write(
+            root.join(dir).join(name),
+            serde_json::to_string_pretty(&body).unwrap(),
+        )
+        .unwrap();
     }
 
     fn sample(id: &str) -> Value {
@@ -411,7 +414,10 @@ mod tests {
         let def = parse_document(&sample("abc")).expect("parses");
         assert_eq!(def.id, "abc");
         assert_eq!(def.params.len(), 1);
-        assert_eq!(def.scoring_directions.get("rsi14").copied(), Some(ScoreDirection::Low));
+        assert_eq!(
+            def.scoring_directions.get("rsi14").copied(),
+            Some(ScoreDirection::Low)
+        );
     }
 
     #[test]

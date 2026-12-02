@@ -102,7 +102,9 @@ fn name_pinyin_acronyms(name: &str) -> Vec<String> {
     }
 
     for (phrase, initials) in pinyin_alt_phrases() {
-        let Some(pos) = name.find(phrase) else { continue };
+        let Some(pos) = name.find(phrase) else {
+            continue;
+        };
         let (before, after) = name.split_at(pos);
         let after = &after[phrase.len()..];
         let variant = format!(
@@ -144,16 +146,21 @@ impl InstrumentsService {
         for (idx, (code, name, asset_type)) in rows.into_iter().enumerate() {
             // symbol = SH/SZ/BJ + code, decided by 2-char prefix
             let symbol = match code.as_str() {
-                c if c.starts_with("60") || c.starts_with("68") || c.starts_with("90")
-                    || c.starts_with("51") || c.starts_with("56") || c.starts_with("58") =>
+                c if c.starts_with("60")
+                    || c.starts_with("68")
+                    || c.starts_with("90")
+                    || c.starts_with("51")
+                    || c.starts_with("56")
+                    || c.starts_with("58") =>
                 {
                     format!("SH{c}")
                 }
-                c if c.starts_with("00") || c.starts_with("30") || c.starts_with("20") =>
-                {
+                c if c.starts_with("00") || c.starts_with("30") || c.starts_with("20") => {
                     format!("SZ{c}")
                 }
-                c if c.starts_with("43") || c.starts_with("83") || c.starts_with("87")
+                c if c.starts_with("43")
+                    || c.starts_with("83")
+                    || c.starts_with("87")
                     || c.starts_with("92") =>
                 {
                     format!("BJ{c}")
@@ -166,20 +173,38 @@ impl InstrumentsService {
             // reading plus any polyphone variant).
             for acronym in name_pinyin_acronyms(&name) {
                 if !acronym.is_empty() {
-                    pinyin_index.entry(acronym).or_default().push(symbol.clone());
+                    pinyin_index
+                        .entry(acronym)
+                        .or_default()
+                        .push(symbol.clone());
                 }
             }
 
             by_symbol.insert(symbol.clone(), idx);
             by_code.insert(code.clone(), idx);
-            all.push(InstrumentHit { symbol, name, code, asset_type: at });
+            all.push(InstrumentHit {
+                symbol,
+                name,
+                code,
+                asset_type: at,
+            });
         }
 
-        Ok(Self { all, pinyin_index, by_symbol, by_code })
+        Ok(Self {
+            all,
+            pinyin_index,
+            by_symbol,
+            by_code,
+        })
     }
 
     /// Three-layer matching search (pure in-memory).
-    pub fn search(&self, q: &str, limit: usize, asset_types: &[AssetTypeFilter]) -> Vec<InstrumentHit> {
+    pub fn search(
+        &self,
+        q: &str,
+        limit: usize,
+        asset_types: &[AssetTypeFilter],
+    ) -> Vec<InstrumentHit> {
         let kw = q.trim();
         if kw.is_empty() {
             return vec![];
@@ -188,11 +213,16 @@ impl InstrumentsService {
         let allow: Option<HashSet<&str>> = if asset_types.is_empty() {
             None
         } else {
-            Some(asset_types.iter().map(|a| match a {
-                AssetTypeFilter::Stock => "stock",
-                AssetTypeFilter::Etf => "etf",
-                AssetTypeFilter::Index => "index",
-            }).collect())
+            Some(
+                asset_types
+                    .iter()
+                    .map(|a| match a {
+                        AssetTypeFilter::Stock => "stock",
+                        AssetTypeFilter::Etf => "etf",
+                        AssetTypeFilter::Index => "index",
+                    })
+                    .collect(),
+            )
         };
 
         let mut seen: HashSet<String> = HashSet::new();
@@ -201,12 +231,17 @@ impl InstrumentsService {
         // ① Prefix match (code / symbol)
         for (idx, hit) in self.all.iter().enumerate() {
             if hit.code.starts_with(&kw_upper) || hit.symbol.to_uppercase().starts_with(&kw_upper) {
-                if !allow.as_ref().map_or(true, |a| a.contains(hit.asset_type.as_str())) {
+                if !allow
+                    .as_ref()
+                    .map_or(true, |a| a.contains(hit.asset_type.as_str()))
+                {
                     continue;
                 }
                 if seen.insert(hit.symbol.clone()) {
                     out.push(self.all[idx].clone());
-                    if out.len() >= limit { return out; }
+                    if out.len() >= limit {
+                        return out;
+                    }
                 }
             }
         }
@@ -221,28 +256,40 @@ impl InstrumentsService {
                     if seen.insert(sym.clone()) {
                         if let Some(&i) = self.by_symbol.get(sym) {
                             let hit = &self.all[i];
-                            if !allow.as_ref().map_or(true, |a| a.contains(hit.asset_type.as_str())) {
+                            if !allow
+                                .as_ref()
+                                .map_or(true, |a| a.contains(hit.asset_type.as_str()))
+                            {
                                 continue;
                             }
                             out.push(hit.clone());
-                            if out.len() >= limit { return out; }
+                            if out.len() >= limit {
+                                return out;
+                            }
                         }
                     }
                 }
             }
             // Then prefix match across all acronyms
             for (acronym, symbols) in &self.pinyin_index {
-                if acronym == &kw_upper { continue; } // already covered above
+                if acronym == &kw_upper {
+                    continue;
+                } // already covered above
                 if acronym.starts_with(&kw_upper) {
                     for sym in symbols {
                         if seen.insert(sym.clone()) {
                             if let Some(&i) = self.by_symbol.get(sym) {
                                 let hit = &self.all[i];
-                                if !allow.as_ref().map_or(true, |a| a.contains(hit.asset_type.as_str())) {
+                                if !allow
+                                    .as_ref()
+                                    .map_or(true, |a| a.contains(hit.asset_type.as_str()))
+                                {
                                     continue;
                                 }
                                 out.push(hit.clone());
-                                if out.len() >= limit { return out; }
+                                if out.len() >= limit {
+                                    return out;
+                                }
                             }
                         }
                     }
@@ -259,15 +306,21 @@ impl InstrumentsService {
             for (idx, hit) in self.all.iter().enumerate() {
                 if hit.code.contains(&kw_upper)
                     || hit.symbol.to_uppercase().contains(&kw_upper)
-                    || hit.name.contains(&kw)  // Chinese name case-insensitive contains (case is irrelevant)
+                    || hit.name.contains(&kw)
+                // Chinese name case-insensitive contains (case is irrelevant)
                 {
                     if !seen.contains(&hit.symbol) {
-                        if !allow.as_ref().map_or(true, |a| a.contains(hit.asset_type.as_str())) {
+                        if !allow
+                            .as_ref()
+                            .map_or(true, |a| a.contains(hit.asset_type.as_str()))
+                        {
                             continue;
                         }
                         seen.insert(hit.symbol.clone());
                         out.push(self.all[idx].clone());
-                        if out.len() >= limit { break; }
+                        if out.len() >= limit {
+                            break;
+                        }
                     }
                 }
             }
@@ -283,12 +336,8 @@ impl InstrumentsService {
 
 /// Parse `asset_types` string `"stock,etf,index"` → `Vec<AssetTypeFilter>`.
 pub fn parse_asset_types(s: Option<&str>) -> Vec<AssetTypeFilter> {
-    s.map(|s| {
-        s.split(',')
-            .filter_map(AssetTypeFilter::parse)
-            .collect()
-    })
-    .unwrap_or_default()
+    s.map(|s| s.split(',').filter_map(AssetTypeFilter::parse).collect())
+        .unwrap_or_default()
 }
 
 /// Unified search entry on `InstrumentsService` (clamps `limit`).
@@ -318,18 +367,56 @@ mod tests {
             by_code: HashMap::new(),
         };
         let hits = vec![
-            InstrumentHit { symbol: "SH600519".into(), name: "贵州茅台".into(), code: "600519".into(), asset_type: "stock".into() },
-            InstrumentHit { symbol: "SZ000001".into(), name: "平安银行".into(), code: "000001".into(), asset_type: "stock".into() },
-            InstrumentHit { symbol: "SH600036".into(), name: "招商银行".into(), code: "600036".into(), asset_type: "stock".into() },
-            InstrumentHit { symbol: "SH510170".into(), name: "华泰柏瑞红利ETF".into(), code: "510170".into(), asset_type: "etf".into() },
-            InstrumentHit { symbol: "SH000300".into(), name: "沪深300".into(), code: "000300".into(), asset_type: "index".into() },
-            InstrumentHit { symbol: "SZ000625".into(), name: "长安汽车".into(), code: "000625".into(), asset_type: "stock".into() },
-            InstrumentHit { symbol: "SH601318".into(), name: "中国平安".into(), code: "601318".into(), asset_type: "stock".into() },
+            InstrumentHit {
+                symbol: "SH600519".into(),
+                name: "贵州茅台".into(),
+                code: "600519".into(),
+                asset_type: "stock".into(),
+            },
+            InstrumentHit {
+                symbol: "SZ000001".into(),
+                name: "平安银行".into(),
+                code: "000001".into(),
+                asset_type: "stock".into(),
+            },
+            InstrumentHit {
+                symbol: "SH600036".into(),
+                name: "招商银行".into(),
+                code: "600036".into(),
+                asset_type: "stock".into(),
+            },
+            InstrumentHit {
+                symbol: "SH510170".into(),
+                name: "华泰柏瑞红利ETF".into(),
+                code: "510170".into(),
+                asset_type: "etf".into(),
+            },
+            InstrumentHit {
+                symbol: "SH000300".into(),
+                name: "沪深300".into(),
+                code: "000300".into(),
+                asset_type: "index".into(),
+            },
+            InstrumentHit {
+                symbol: "SZ000625".into(),
+                name: "长安汽车".into(),
+                code: "000625".into(),
+                asset_type: "stock".into(),
+            },
+            InstrumentHit {
+                symbol: "SH601318".into(),
+                name: "中国平安".into(),
+                code: "601318".into(),
+                asset_type: "stock".into(),
+            },
         ];
         for (i, hit) in hits.iter().enumerate() {
             for acronym in name_pinyin_acronyms(&hit.name) {
                 if !acronym.is_empty() {
-                    svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+                    svc.pinyin_index
+                        .entry(acronym)
+                        .or_default()
+                        .push(hit.symbol.clone());
                 }
             }
             svc.by_symbol.insert(hit.symbol.clone(), i);
@@ -405,12 +492,18 @@ mod tests {
             by_symbol: HashMap::new(),
             by_code: HashMap::new(),
         };
-        let hits = vec![
-            InstrumentHit { symbol: "SZ000636".into(), name: "风华高科".into(), code: "000636".into(), asset_type: "stock".into() },
-        ];
+        let hits = vec![InstrumentHit {
+            symbol: "SZ000636".into(),
+            name: "风华高科".into(),
+            code: "000636".into(),
+            asset_type: "stock".into(),
+        }];
         for (i, hit) in hits.iter().enumerate() {
             for acronym in name_pinyin_acronyms(&hit.name) {
-                svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+                svc.pinyin_index
+                    .entry(acronym)
+                    .or_default()
+                    .push(hit.symbol.clone());
             }
             svc.by_symbol.insert(hit.symbol.clone(), i);
             svc.by_code.insert(hit.code.clone(), i);
@@ -419,8 +512,10 @@ mod tests {
 
         // Lower-case ASCII input also matches (kw_upper normalization)
         let hits = svc.search("fhgk", 20, &[]);
-        assert!(hits.iter().any(|h| h.code == "000636"),
-                "fhgk must resolve to 风华高科");
+        assert!(
+            hits.iter().any(|h| h.code == "000636"),
+            "fhgk must resolve to 风华高科"
+        );
     }
 
     #[test]
@@ -437,8 +532,10 @@ mod tests {
         // One exact target + 25 unrelated prefix-match fillers.
         let mut rows: Vec<InstrumentHit> = Vec::new();
         rows.push(InstrumentHit {
-            symbol: "SZ000636".into(), name: "风华高科".into(),
-            code: "000636".into(), asset_type: "stock".into(),
+            symbol: "SZ000636".into(),
+            name: "风华高科".into(),
+            code: "000636".into(),
+            asset_type: "stock".into(),
         });
         for i in 0..25 {
             let code = format!("{:06}", 600000 + i);
@@ -448,12 +545,16 @@ mod tests {
                 // 4-char synthetic names whose first 3 pinyin initials also
                 // start with "FHG", so they only prefix-match.
                 name: format!("方海歌{i}"),
-                code, asset_type: "stock".into(),
+                code,
+                asset_type: "stock".into(),
             });
         }
         for (i, hit) in rows.iter().enumerate() {
             for acronym in name_pinyin_acronyms(&hit.name) {
-                svc.pinyin_index.entry(acronym).or_default().push(hit.symbol.clone());
+                svc.pinyin_index
+                    .entry(acronym)
+                    .or_default()
+                    .push(hit.symbol.clone());
             }
             svc.by_symbol.insert(hit.symbol.clone(), i);
             svc.by_code.insert(hit.code.clone(), i);
@@ -462,8 +563,10 @@ mod tests {
 
         let hits = svc.search("FHGK", 20, &[]);
         assert!(!hits.is_empty(), "exact match must appear");
-        assert_eq!(hits[0].code, "000636",
-                   "exact acronym match must rank first");
+        assert_eq!(
+            hits[0].code, "000636",
+            "exact acronym match must rank first"
+        );
     }
 
     #[test]
@@ -502,7 +605,11 @@ mod tests {
         let mut symbols: Vec<&str> = hits.iter().map(|h| h.symbol.as_str()).collect();
         symbols.sort();
         symbols.dedup();
-        assert_eq!(symbols.len(), hits.len(), "result set must not contain duplicate symbols");
+        assert_eq!(
+            symbols.len(),
+            hits.len(),
+            "result set must not contain duplicate symbols"
+        );
     }
 
     #[test]
@@ -548,8 +655,14 @@ mod tests {
 
     #[test]
     fn parse_asset_types_csv() {
-        assert_eq!(parse_asset_types(Some("stock,etf,index")),
-                   vec![AssetTypeFilter::Stock, AssetTypeFilter::Etf, AssetTypeFilter::Index]);
+        assert_eq!(
+            parse_asset_types(Some("stock,etf,index")),
+            vec![
+                AssetTypeFilter::Stock,
+                AssetTypeFilter::Etf,
+                AssetTypeFilter::Index
+            ]
+        );
         assert_eq!(parse_asset_types(Some("etf")), vec![AssetTypeFilter::Etf]);
         assert!(parse_asset_types(Some("bogus")).is_empty());
         assert!(parse_asset_types(None).is_empty());
@@ -570,4 +683,3 @@ mod tests {
 pub type InstrumentsCache = Arc<DashMap<Uuid, InstrumentsService>>;
 
 use std::sync::Arc;
-

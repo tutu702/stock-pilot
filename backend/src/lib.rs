@@ -16,12 +16,7 @@ pub mod services;
 pub mod sql;
 pub mod state;
 
-use axum::{
-    extract::State,
-    middleware::{from_fn, from_fn_with_state},
-    routing::get,
-    Json, Router,
-};
+use axum::{extract::State, middleware::from_fn, Json, Router};
 use serde_json::{json, Value};
 use tower_http::trace::TraceLayer;
 
@@ -92,6 +87,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use axum::routing::any;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -174,15 +170,10 @@ mod tests {
     /// the fallback (501). Neither reaches a handler, so no DB is needed.
     async fn watchlist_route_status(uri: &str) -> StatusCode {
         let app = routes::watchlist::router(AppState::dummy()).with_state(AppState::dummy());
-        app.oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .status()
+        app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
     }
 
     /// Same probe, but with an explicit method.
@@ -216,8 +207,7 @@ mod tests {
         );
         // `/groups/:id/clear`
         assert_eq!(
-            watchlist_route_status("/groups/11111111-2222-3333-4444-555555555555/clear")
-                .await,
+            watchlist_route_status("/groups/11111111-2222-3333-4444-555555555555/clear").await,
             StatusCode::METHOD_NOT_ALLOWED,
         );
     }
@@ -282,7 +272,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                .uri("/preferences/some.key")
+                    .uri("/preferences/some.key")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -291,5 +281,62 @@ mod tests {
         // `PUT`-only route probed with GET → the path matched (405),
         // rather than falling through to a 404.
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// Every AI-research endpoint must resolve to a route.
+    ///
+    /// Each path is probed with a method the route does *not* accept: a
+    /// matched path answers 405, an unmatched one falls through to the
+    /// fallback stub (501). The axum-0.8 `{id}` syntax on axum 0.7 is a
+    /// literal segment, so a wrong parameter syntax silently never
+    /// matches — this probe is the regression guard for that.
+    async fn research_route_status(method: &str, uri: &str) -> StatusCode {
+        // The sub-routers are probed directly — the api_v1 mount carries the
+        // JWT middleware, which would answer 401 before the router ever
+        // decides whether the path matched.
+        let app = Router::new()
+            .nest("/recap", routes::recap::router(AppState::dummy()))
+            .nest(
+                "/analysis/stock",
+                routes::stock_analysis::router(AppState::dummy()),
+            )
+            .fallback(any(|| async { StatusCode::NOT_IMPLEMENTED }))
+            .with_state(AppState::dummy());
+        app.oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    #[tokio::test]
+    async fn every_research_endpoint_resolves_to_a_route() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let cases: &[(&str, &str)] = &[
+            // market recap
+            ("/recap/overview", "POST"),
+            ("/recap/stream", "GET"),
+            ("/recap/prompt", "POST"),
+            ("/recap/reports", "PUT"),
+            (&format!("/recap/reports/{id}"), "GET"),
+            // stock analysis
+            ("/analysis/stock/stream", "GET"),
+            ("/analysis/stock/reports", "PUT"),
+            (&format!("/analysis/stock/reports/{id}"), "GET"),
+        ];
+
+        for (uri, probe_method) in cases {
+            let status = research_route_status(probe_method, uri).await;
+            assert_eq!(
+                status,
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{probe_method} {uri} did not resolve to a route (got {status})"
+            );
+        }
     }
 }

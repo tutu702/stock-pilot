@@ -238,7 +238,11 @@ pub fn boll(
 /// downside in the window → RSI 100.
 fn rsi_value(avg_gain: f64, avg_loss: f64) -> f64 {
     if avg_loss <= f64::EPSILON {
-        return if avg_gain <= f64::EPSILON { 50.0 } else { 100.0 };
+        return if avg_gain <= f64::EPSILON {
+            50.0
+        } else {
+            100.0
+        };
     }
     let rs = avg_gain / avg_loss;
     100.0 - (100.0 / (1.0 + rs))

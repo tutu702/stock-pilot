@@ -154,16 +154,15 @@ pub async fn load_window(
 
     let mut series: HashMap<String, SymbolSeries> = HashMap::new();
     if !dates.is_empty() {
-        let rows: Vec<BarRow> =
-            sqlx::query_as(
-                "SELECT code, trade_date, open::float8, high::float8, low::float8,
+        let rows: Vec<BarRow> = sqlx::query_as(
+            "SELECT code, trade_date, open::float8, high::float8, low::float8,
                          close::float8, volume, amount::float8
                  FROM daily_bars WHERE trade_date = ANY($1) ORDER BY code, trade_date",
-            )
-            .bind(&dates)
-            .fetch_all(db)
-            .await
-            .map_err(|e| AppError::Internal(format!("load daily bars: {e}")))?;
+        )
+        .bind(&dates)
+        .fetch_all(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("load daily bars: {e}")))?;
 
         for (code, _date, open, high, low, close, volume, amount) in rows {
             let Some(close) = close else { continue };
@@ -247,6 +246,31 @@ pub async fn upsert_daily_bars(db: &PgPool, bars: &[DailyBar]) -> AppResult<u64>
         count += affected;
     }
     Ok(count)
+}
+
+/// Write the industry board of the instruments.
+///
+/// Only the rows that already exist are touched — the board is a
+/// classification of a known instrument, not a new one.
+pub async fn upsert_boards(db: &PgPool, boards: &[(String, String)]) -> AppResult<u64> {
+    if boards.is_empty() {
+        return Ok(0);
+    }
+    let codes: Vec<String> = boards.iter().map(|(c, _)| c.clone()).collect();
+    let names: Vec<String> = boards.iter().map(|(_, b)| b.clone()).collect();
+    let affected = sqlx::query(
+        "UPDATE instrument_profile p
+            SET board = u.board
+           FROM UNNEST($1::varchar[], $2::varchar[]) AS u(code, board)
+          WHERE p.code = u.code",
+    )
+    .bind(&codes)
+    .bind(&names)
+    .execute(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("upsert boards: {e}")))?
+    .rows_affected();
+    Ok(affected)
 }
 
 /// Insert or update instrument profiles.

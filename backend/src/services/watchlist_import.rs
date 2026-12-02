@@ -138,11 +138,7 @@ impl WatchlistImportService {
     }
 
     /// Channel 1: OCR image import (up to 10 images).
-    pub async fn import_image(
-        &self,
-        user_id: Uuid,
-        images: Vec<Bytes>,
-    ) -> AppResult<ImportResult> {
+    pub async fn import_image(&self, user_id: Uuid, images: Vec<Bytes>) -> AppResult<ImportResult> {
         if images.len() > 10 {
             return Err(AppError::ImportTooManyImages);
         }
@@ -164,15 +160,12 @@ impl WatchlistImportService {
             return Err(AppError::ImportUnrecognized);
         }
 
-        self.build_result(user_id, "image", provider.name(), codes).await
+        self.build_result(user_id, "image", provider.name(), codes)
+            .await
     }
 
     /// Channel 2: CSV / TXT file import.
-    pub async fn import_csv(
-        &self,
-        user_id: Uuid,
-        bytes: Bytes,
-    ) -> AppResult<ImportResult> {
+    pub async fn import_csv(&self, user_id: Uuid, bytes: Bytes) -> AppResult<ImportResult> {
         let text = String::from_utf8_lossy(&bytes);
         let codes = extract_codes(&text);
         if codes.is_empty() {
@@ -182,11 +175,7 @@ impl WatchlistImportService {
     }
 
     /// Channel 3: pasted-codes import.
-    pub async fn import_codes(
-        &self,
-        user_id: Uuid,
-        text: &str,
-    ) -> AppResult<ImportResult> {
+    pub async fn import_codes(&self, user_id: Uuid, text: &str) -> AppResult<ImportResult> {
         let codes = extract_codes(text);
         if codes.is_empty() {
             return Err(AppError::ImportUnrecognized);
@@ -245,16 +234,15 @@ impl WatchlistImportService {
         }
 
         // 3) Batch lookup codes already in user's watchlist
-        let existing: std::collections::HashSet<String> = sqlx::query_scalar(
-            "SELECT code FROM watchlist WHERE user_id = $1 AND code = ANY($2)",
-        )
-        .bind(user_id)
-        .bind(&unique_codes)
-        .fetch_all(&self.db)
-        .await
-        .map_err(|e| AppError::Internal(format!("watchlist import existing: {e}")))?
-        .into_iter()
-        .collect();
+        let existing: std::collections::HashSet<String> =
+            sqlx::query_scalar("SELECT code FROM watchlist WHERE user_id = $1 AND code = ANY($2)")
+                .bind(user_id)
+                .bind(&unique_codes)
+                .fetch_all(&self.db)
+                .await
+                .map_err(|e| AppError::Internal(format!("watchlist import existing: {e}")))?
+                .into_iter()
+                .collect();
 
         for c in &mut candidates {
             if existing.contains(&c.code) {
@@ -365,8 +353,13 @@ mod tests {
     #[tokio::test]
     async fn stub_ocr_recognize_returns_sample_codes() {
         let provider = StubOcrProvider::new();
-        let result = provider.recognize(Bytes::from_static(b"img1")).await.unwrap();
-        assert!(result.contains("600519") || result.contains("000001") || result.contains("300750"));
+        let result = provider
+            .recognize(Bytes::from_static(b"img1"))
+            .await
+            .unwrap();
+        assert!(
+            result.contains("600519") || result.contains("000001") || result.contains("300750")
+        );
     }
 
     #[tokio::test]
@@ -409,7 +402,12 @@ mod tests {
 
     #[test]
     fn invalid_codes_filtered_out() {
-        let codes: Vec<String> = vec!["600519".into(), "abc123".into(), "12345".into(), "6005191".into()];
+        let codes: Vec<String> = vec![
+            "600519".into(),
+            "abc123".into(),
+            "12345".into(),
+            "6005191".into(),
+        ];
         let unique: Vec<String> = codes
             .into_iter()
             .filter(|c: &String| crate::models::watchlist::is_valid_code(c))

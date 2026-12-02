@@ -10,7 +10,6 @@
 //! - `backtest` — `/backtest/*`
 //! - `news` — `/news/*`
 
-pub mod ai;
 pub mod api_v1;
 pub mod auth;
 pub mod backtest;
@@ -18,8 +17,10 @@ pub mod instruments;
 pub mod market;
 pub mod messages;
 pub mod news;
+pub mod recap;
 pub mod root;
 pub mod settings;
+pub mod stock_analysis;
 pub mod stocks;
 pub mod strategy;
 pub mod watchlist;

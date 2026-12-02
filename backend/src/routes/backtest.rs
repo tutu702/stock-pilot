@@ -81,7 +81,11 @@ async fn strategies_handler(
         .map(|(id, name, r#type, params_schema)| {
             // The file-based engine writes a different document shape —
             // the backtest engine only understands the legacy one.
-            let format = if params_schema.is_object() { "legacy" } else { "engine" };
+            let format = if params_schema.is_object() {
+                "legacy"
+            } else {
+                "engine"
+            };
             serde_json::json!({
                 "id": id,
                 "name": name,

@@ -29,6 +29,6 @@ pub mod scoring;
 pub mod types;
 
 pub use types::{
-    BasicFilter, Comparator, Params, ParamSpec, ScoreDirection, StrategyCondition,
+    BasicFilter, Comparator, ParamSpec, Params, ScoreDirection, StrategyCondition,
     StrategyDefinition, StrategySource,
 };

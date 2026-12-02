@@ -193,8 +193,14 @@ mod tests {
             price_max: Some(300.0),
             ..Default::default()
         };
-        assert!(!passes(&f, &facts("600519", "贵州茅台", 2.0, 1e9, Some(1e11))));
-        assert!(passes(&f, &facts("600519", "贵州茅台", 100.0, 1e9, Some(1e11))));
+        assert!(!passes(
+            &f,
+            &facts("600519", "贵州茅台", 2.0, 1e9, Some(1e11))
+        ));
+        assert!(passes(
+            &f,
+            &facts("600519", "贵州茅台", 100.0, 1e9, Some(1e11))
+        ));
     }
 
     #[test]
@@ -204,7 +210,10 @@ mod tests {
             ..Default::default()
         };
         assert!(!passes(&f, &facts("600519", "贵州茅台", 100.0, 1e9, None)));
-        assert!(passes(&f, &facts("600519", "贵州茅台", 100.0, 1e9, Some(1e10))));
+        assert!(passes(
+            &f,
+            &facts("600519", "贵州茅台", 100.0, 1e9, Some(1e10))
+        ));
     }
 
     #[test]
@@ -213,7 +222,10 @@ mod tests {
             exclude_st: Some(true),
             ..Default::default()
         };
-        assert!(!passes(&f, &facts("600001", "ST某某", 10.0, 1e9, Some(1e10))));
+        assert!(!passes(
+            &f,
+            &facts("600001", "ST某某", 10.0, 1e9, Some(1e10))
+        ));
     }
 
     #[test]
@@ -222,7 +234,10 @@ mod tests {
             boards: Some(vec!["main".to_string()]),
             ..Default::default()
         };
-        assert!(!passes(&f, &facts("300750", "宁德时代", 10.0, 1e9, Some(1e10))));
+        assert!(!passes(
+            &f,
+            &facts("300750", "宁德时代", 10.0, 1e9, Some(1e10))
+        ));
         let mut etf = facts("510300", "沪深300ETF", 4.0, 1e9, Some(1e10));
         etf.asset_type = "etf".to_string();
         assert!(passes(&f, &etf));
@@ -234,6 +249,9 @@ mod tests {
             amount_min: Some(2e7),
             ..Default::default()
         };
-        assert!(!passes(&f, &facts("600519", "贵州茅台", 100.0, 1e6, Some(1e10))));
+        assert!(!passes(
+            &f,
+            &facts("600519", "贵州茅台", 100.0, 1e6, Some(1e10))
+        ));
     }
 }

@@ -6,6 +6,7 @@
 //! - `news_ingest`    — daily news scrape (Issue #17)
 //! - `cleanup`        — expired task / message cleanup
 
+pub mod daily_metrics;
 pub mod daily_sync;
 pub mod market_sampler;
 

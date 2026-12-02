@@ -9,6 +9,7 @@ pub mod levels;
 pub mod market;
 pub mod messages;
 pub mod news;
+pub mod recap;
 pub mod strategy;
 pub mod watchlist;
 

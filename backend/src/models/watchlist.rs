@@ -16,19 +16,14 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 
 /// Instrument type (stock / ETF / index). Stored in SQL as `varchar(16)`, all lowercase.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Default)]
 #[sqlx(type_name = "VARCHAR", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum AssetType {
+    #[default]
     Stock,
     Etf,
     Index,
-}
-
-impl Default for AssetType {
-    fn default() -> Self {
-        AssetType::Stock
-    }
 }
 
 impl AssetType {
@@ -356,30 +351,57 @@ impl SymbolMetrics {
     ///   - Beijing Stock Exchange (43/83/87 prefix): +30%
     ///   - ST stock (name contains ST): +5%
     ///   - ETF / index have no price limit → None
-    pub fn compute_limit_up_price(symbol: &str, name: &str, prev_close: Option<f64>) -> Option<f64> {
+    pub fn compute_limit_up_price(
+        symbol: &str,
+        name: &str,
+        prev_close: Option<f64>,
+    ) -> Option<f64> {
         let pc = prev_close?;
         if pc <= 0.0 {
             return None;
         }
-        let asset_type = AssetType::from_symbol(symbol);
-        // ETF/index have no price limit
-        if asset_type == AssetType::Etf || asset_type == AssetType::Index {
-            return None;
-        }
-        let ratio: f64 = if name.to_uppercase().contains("ST") {
-            0.05
-        } else {
-            let code = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-            match code.chars().take(2).collect::<String>().as_str() {
-                "30" | "68" => 0.20,                              // ChiNext / STAR
-                "43" | "83" | "87" => 0.30,                       // Beijing Stock Exchange
-                _ => 0.10,                                         // Main board / SME
-            }
-        };
+        let ratio = limit_ratio(symbol, name)?;
         // Limit-up price formula: prev_close * (1 + ratio), rounded to the cent
         let raw = pc * (1.0 + ratio);
         Some((raw * 100.0).round() / 100.0)
     }
+
+    /// Compute the limit-DOWN price by board rules — the mirror image of
+    /// [`Self::compute_limit_up_price`].
+    pub fn compute_limit_down_price(
+        symbol: &str,
+        name: &str,
+        prev_close: Option<f64>,
+    ) -> Option<f64> {
+        let pc = prev_close?;
+        if pc <= 0.0 {
+            return None;
+        }
+        let ratio = limit_ratio(symbol, name)?;
+        let raw = pc * (1.0 - ratio);
+        Some((raw * 100.0).round() / 100.0)
+    }
+}
+
+/// The daily price-limit ratio of a board — `None` for ETF / index (no
+/// price limit) and for a non-positive previous close.
+pub fn limit_ratio(symbol: &str, name: &str) -> Option<f64> {
+    let asset_type = AssetType::from_symbol(symbol);
+    // ETF/index have no price limit
+    if asset_type == AssetType::Etf || asset_type == AssetType::Index {
+        return None;
+    }
+    let ratio: f64 = if name.to_uppercase().contains("ST") {
+        0.05
+    } else {
+        let code = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        match code.chars().take(2).collect::<String>().as_str() {
+            "30" | "68" => 0.20,        // ChiNext / STAR
+            "43" | "83" | "87" => 0.30, // Beijing Stock Exchange
+            _ => 0.10,                  // Main board / SME
+        }
+    };
+    Some(ratio)
 }
 
 // ---------------------------------------------------------------------------
@@ -397,8 +419,7 @@ pub fn is_valid_color(color: Option<&str>) -> bool {
         None => true,
         Some(c) => {
             let c = c.trim_start_matches('#');
-            (c.len() == 6 || c.len() == 3)
-                && c.chars().all(|ch| ch.is_ascii_hexdigit())
+            (c.len() == 6 || c.len() == 3) && c.chars().all(|ch| ch.is_ascii_hexdigit())
         }
     }
 }

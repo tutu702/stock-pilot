@@ -38,14 +38,13 @@ pub async fn get(state: &AppState, user_id: Uuid, key: &str) -> AppResult<Option
     }
 
     // 2) DB
-    let row: Option<(Value,)> = sqlx::query_as(
-        "SELECT value FROM user_preference WHERE user_id = $1 AND key = $2",
-    )
-    .bind(user_id)
-    .bind(key)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| AppError::Internal(format!("user_preference get: {e}")))?;
+    let row: Option<(Value,)> =
+        sqlx::query_as("SELECT value FROM user_preference WHERE user_id = $1 AND key = $2")
+            .bind(user_id)
+            .bind(key)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(format!("user_preference get: {e}")))?;
 
     let Some((value,)) = row else {
         return Ok(None);
@@ -55,8 +54,7 @@ pub async fn get(state: &AppState, user_id: Uuid, key: &str) -> AppResult<Option
     if let Some(redis) = state.redis.as_ref() {
         let mut conn = redis.clone();
         if let Ok(json) = serde_json::to_string(&value) {
-            let _: redis::RedisResult<()> =
-                conn.set_ex(&ck, json, PREF_CACHE_TTL).await;
+            let _: redis::RedisResult<()> = conn.set_ex(&ck, json, PREF_CACHE_TTL).await;
         }
     }
 
@@ -90,11 +88,8 @@ pub async fn set(state: &AppState, user_id: Uuid, key: &str, value: Value) -> Ap
     // Invalidate cache
     if let Some(redis) = state.redis.as_ref() {
         let mut conn = redis.clone();
-        let _: redis::RedisResult<()> = redis::AsyncCommands::del::<_, ()>(
-            &mut conn,
-            cache_key(user_id, key),
-        )
-        .await;
+        let _: redis::RedisResult<()> =
+            redis::AsyncCommands::del::<_, ()>(&mut conn, cache_key(user_id, key)).await;
     }
 
     Ok(value)
@@ -111,11 +106,8 @@ pub async fn delete(state: &AppState, user_id: Uuid, key: &str) -> AppResult<()>
 
     if let Some(redis) = state.redis.as_ref() {
         let mut conn = redis.clone();
-        let _: redis::RedisResult<()> = redis::AsyncCommands::del::<_, ()>(
-            &mut conn,
-            cache_key(user_id, key),
-        )
-        .await;
+        let _: redis::RedisResult<()> =
+            redis::AsyncCommands::del::<_, ()>(&mut conn, cache_key(user_id, key)).await;
     }
     Ok(())
 }
@@ -130,6 +122,8 @@ pub fn is_allowed_key(key: &str) -> bool {
             | "watchlist.columns.v2"
             | "watchlist.columns.v3"
             | "watchlist.groups_in_nav"
+            // 复盘提示词自定义（services::recap::PROMPT_PREF_KEY）
+            | "recap.prompt"
     )
 }
 
@@ -146,6 +140,7 @@ mod tests {
         assert!(is_allowed_key("watchlist.columns.v2"));
         assert!(is_allowed_key("watchlist.columns.v3"));
         assert!(is_allowed_key("watchlist.groups_in_nav"));
+        assert!(is_allowed_key("recap.prompt"));
     }
 
     #[test]
@@ -159,7 +154,10 @@ mod tests {
     fn cache_key_per_user_scoped() {
         let u1 = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let u2 = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
-        assert_ne!(cache_key(u1, "watchlist.columns"), cache_key(u2, "watchlist.columns"));
+        assert_ne!(
+            cache_key(u1, "watchlist.columns"),
+            cache_key(u2, "watchlist.columns")
+        );
         assert_eq!(
             cache_key(u1, "watchlist.columns"),
             "user:pref:11111111-1111-1111-1111-111111111111:watchlist.columns"

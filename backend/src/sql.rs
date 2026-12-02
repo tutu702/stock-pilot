@@ -253,7 +253,10 @@ DROP TRIGGER IF EXISTS watchlist_touch ON watchlist;
         assert!(stmts[0].ends_with("$$ LANGUAGE plpgsql"));
         assert!(stmts[0].contains("NEW.updated_at = now();"));
         assert!(stmts[0].contains("RETURN NEW;"));
-        assert_eq!(stmts[1], "DROP TRIGGER IF EXISTS watchlist_touch ON watchlist");
+        assert_eq!(
+            stmts[1],
+            "DROP TRIGGER IF EXISTS watchlist_touch ON watchlist"
+        );
     }
 
     #[test]

@@ -29,7 +29,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/news/subscriptions",
             post(create_subscription_handler).get(list_subscriptions_handler),
         )
-        .route("/news/subscriptions/:id", delete(delete_subscription_handler))
+        .route(
+            "/news/subscriptions/:id",
+            delete(delete_subscription_handler),
+        )
         .with_state(state)
 }
 

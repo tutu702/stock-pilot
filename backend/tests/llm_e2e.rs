@@ -127,6 +127,7 @@ async fn streams_canned_deltas_into_mpsc_receiver() {
         role: ChatRole::User,
         content: "hi".into(),
         tool_call_id: None,
+        tool_calls: None,
     }];
 
     let mut rx = provider
@@ -191,6 +192,7 @@ async fn maps_429_to_upstream_llm_rate_limit() {
         role: ChatRole::User,
         content: "hi".into(),
         tool_call_id: None,
+        tool_calls: None,
     }];
 
     let mut rx = provider.chat_stream(&msgs, &opts, "sk-test").await.unwrap();
@@ -236,6 +238,7 @@ async fn maps_5xx_to_upstream_llm_error() {
         role: ChatRole::User,
         content: "hi".into(),
         tool_call_id: None,
+        tool_calls: None,
     }];
 
     let mut rx = provider.chat_stream(&msgs, &opts, "sk-test").await.unwrap();
@@ -288,6 +291,7 @@ async fn idle_timeout_surfaces_upstream_llm_timeout() {
         role: ChatRole::User,
         content: "hi".into(),
         tool_call_id: None,
+        tool_calls: None,
     }];
 
     let mut rx = provider.chat_stream(&msgs, &opts, "sk-test").await.unwrap();

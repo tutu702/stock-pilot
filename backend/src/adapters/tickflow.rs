@@ -145,7 +145,11 @@ pub trait MarketSource: Send + Sync + 'static {
     /// Daily bars of several instruments in one upstream call.
     ///
     /// `count` is the number of bars per instrument, most recent last.
-    async fn daily_bars_batch(&self, _symbols: &[String], _count: u32) -> AppResult<Vec<DailyBarRow>> {
+    async fn daily_bars_batch(
+        &self,
+        _symbols: &[String],
+        _count: u32,
+    ) -> AppResult<Vec<DailyBarRow>> {
         Ok(Vec::new())
     }
 
@@ -182,11 +186,7 @@ impl From<RawUniverse> for Board {
     fn from(raw: RawUniverse) -> Self {
         // The constituents come in the upstream's format (`002891.SZ`) —
         // the project format (`SZ002891`) is what the quotes are keyed by.
-        let symbols = raw
-            .symbols
-            .iter()
-            .map(|s| from_sdk_symbol(s))
-            .collect();
+        let symbols = raw.symbols.iter().map(|s| from_sdk_symbol(s)).collect();
         // The upstream names the boards `SW1基础化工` — the level prefix
         // is redundant once the level is a field of its own.
         let level = raw
@@ -560,7 +560,9 @@ fn proxy_reachable(proxy: &str) -> bool {
         return false;
     };
     match addrs.next() {
-        Some(addr) => std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok(),
+        Some(addr) => {
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+        }
         None => false,
     }
 }
@@ -791,7 +793,9 @@ impl MarketSource for TickflowClient {
         let sym = to_sdk_symbol(code);
         let sym_ref = sym.as_str();
         let resp = self
-            .call("quote", |c| async move { c.quotes().symbol(sym_ref).send().await })
+            .call("quote", |c| async move {
+                c.quotes().symbol(sym_ref).send().await
+            })
             .await?;
         let mut map = match resp {
             tickflow::model::QuoteResponse::Raw(m) => m,
@@ -892,7 +896,7 @@ impl MarketSource for TickflowClient {
                 .await
                 .ok(),
         )
-            .and_then(|v| serde_json::from_value::<RawMetrics>(v).ok());
+        .and_then(|v| serde_json::from_value::<RawMetrics>(v).ok());
         let income = latest_json(
             self.inner
                 .financials()
@@ -900,7 +904,7 @@ impl MarketSource for TickflowClient {
                 .await
                 .ok(),
         )
-            .and_then(|v| serde_json::from_value::<RawIncome>(v).ok());
+        .and_then(|v| serde_json::from_value::<RawIncome>(v).ok());
         let balance = latest_json(
             self.inner
                 .financials()
@@ -908,7 +912,7 @@ impl MarketSource for TickflowClient {
                 .await
                 .ok(),
         )
-            .and_then(|v| serde_json::from_value::<RawBalance>(v).ok());
+        .and_then(|v| serde_json::from_value::<RawBalance>(v).ok());
         let cash = latest_json(
             self.inner
                 .financials()
@@ -916,7 +920,7 @@ impl MarketSource for TickflowClient {
                 .await
                 .ok(),
         )
-            .and_then(|v| serde_json::from_value::<RawCash>(v).ok());
+        .and_then(|v| serde_json::from_value::<RawCash>(v).ok());
         let shares = latest_json(
             self.inner
                 .financials()
@@ -924,18 +928,17 @@ impl MarketSource for TickflowClient {
                 .await
                 .ok(),
         )
-            .and_then(|v| serde_json::from_value::<RawShares>(v).ok());
+        .and_then(|v| serde_json::from_value::<RawShares>(v).ok());
 
         // The listing date and the share counts live on the instrument.
         let inst = self.inner.instruments().get(&sym).send().await.ok();
-        let (listing_date, inst_float_shares, inst_total_shares) = match inst.as_ref().map(|i| &i.ext) {
-            Some(tickflow::model::instrument::InstrumentExt::Cn(c)) => (
-                c.listing_date.clone(),
-                c.float_shares,
-                c.total_shares,
-            ),
-            _ => (None, None, None),
-        };
+        let (listing_date, inst_float_shares, inst_total_shares) =
+            match inst.as_ref().map(|i| &i.ext) {
+                Some(tickflow::model::instrument::InstrumentExt::Cn(c)) => {
+                    (c.listing_date.clone(), c.float_shares, c.total_shares)
+                }
+                _ => (None, None, None),
+            };
 
         Ok(Financials {
             period_end: metrics
@@ -1067,7 +1070,11 @@ impl MarketSource for TickflowClient {
             limit_down,
             flat,
             total_amount,
-            avg_amount: if count > 0.0 { total_amount / count } else { 0.0 },
+            avg_amount: if count > 0.0 {
+                total_amount / count
+            } else {
+                0.0
+            },
             timestamp: now,
         })
     }
@@ -1156,7 +1163,9 @@ impl MarketSource for TickflowClient {
             .await?;
         let data = match resp {
             tickflow::model::kline::KlineResponse::Raw(d) => d,
-            tickflow::model::kline::KlineResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
+            tickflow::model::kline::KlineResponse::DataFrame(_) => {
+                return Err(AppError::UpstreamTickflow)
+            }
         };
         Ok(minute_bars_to_intraday(&data))
     }
@@ -1236,7 +1245,11 @@ impl MarketSource for TickflowClient {
         Ok(map.into_values().map(quote_from_sdk).collect())
     }
 
-    async fn daily_bars_batch(&self, symbols: &[String], count: u32) -> AppResult<Vec<DailyBarRow>> {
+    async fn daily_bars_batch(
+        &self,
+        symbols: &[String],
+        count: u32,
+    ) -> AppResult<Vec<DailyBarRow>> {
         if symbols.is_empty() {
             return Ok(Vec::new());
         }
@@ -1514,8 +1527,12 @@ fn kline_data_to_bars(data: &KlineData) -> Vec<KlineBar> {
 fn cst_day_range(date: &str) -> Option<(i64, i64)> {
     let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     let cst = chrono::FixedOffset::east_opt(8 * 3600)?;
-    let start = cst.from_local_datetime(&day.and_hms_opt(0, 0, 0)?).single()?;
-    let end = cst.from_local_datetime(&day.and_hms_opt(23, 59, 59)?).single()?;
+    let start = cst
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0)?)
+        .single()?;
+    let end = cst
+        .from_local_datetime(&day.and_hms_opt(23, 59, 59)?)
+        .single()?;
     Some((start.timestamp_millis(), end.timestamp_millis()))
 }
 

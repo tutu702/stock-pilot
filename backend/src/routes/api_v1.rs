@@ -10,14 +10,15 @@
 use axum::{extract::State, middleware::from_fn_with_state, routing::get, Json, Router};
 use serde_json::{json, Value};
 
-use super::ai as ai_routes;
 use super::auth as auth_routes;
 use super::backtest as backtest_routes;
 use super::instruments as instruments_routes;
 use super::market as market_routes;
 use super::messages as messages_routes;
 use super::news as news_routes;
+use super::recap as recap_routes;
 use super::settings as settings_routes;
+use super::stock_analysis as stock_analysis_routes;
 use super::stocks as stock_routes;
 use super::strategy as strategy_routes;
 use super::watchlist as watchlist_routes;
@@ -45,10 +46,11 @@ pub fn router(state: AppState) -> Router<AppState> {
     let watchlist_router: Router<AppState> = watchlist_routes::router(state.clone());
     let strategy_router: Router<AppState> = strategy_routes::router(state.clone());
     let backtest_router: Router<AppState> = backtest_routes::router(state.clone());
-    let ai_router: Router<AppState> = ai_routes::router(state.clone());
     let news_router: Router<AppState> = news_routes::router(state.clone());
     let messages_router: Router<AppState> = messages_routes::router(state.clone());
     let instruments_router: Router<AppState> = instruments_routes::router(state.clone());
+    let recap_router: Router<AppState> = recap_routes::router(state.clone());
+    let stock_analysis_router: Router<AppState> = stock_analysis_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
@@ -67,7 +69,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/backtest", backtest_router)
         .nest("/news", news_router)
         .nest("/messages", messages_router)
-        .nest("/ai", ai_router)
+        .nest("/recap", recap_router)
+        .nest("/analysis/stock", stock_analysis_router)
         .route_layer(from_fn_with_state(
             state.clone(),
             middleware::rate_limit::middleware,

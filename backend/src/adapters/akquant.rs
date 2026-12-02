@@ -380,7 +380,12 @@ impl InProcessEngine {
 
     /// Convert market-API kline bars (string `ts`) into engine bars.
     /// Drops bars outside `[from, to]`.
-    pub fn from_kline(code: &str, klines: &[KlineBar], from: NaiveDate, to: NaiveDate) -> BarSeries {
+    pub fn from_kline(
+        code: &str,
+        klines: &[KlineBar],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> BarSeries {
         let bars: Vec<Bar> = klines
             .iter()
             .filter_map(|kb| {
@@ -493,12 +498,18 @@ impl BacktestEngine for InProcessEngine {
         let benchmark_final_lookup = indexed
             .iter()
             .find(|(c, _)| *c == cfg.benchmark.as_str())
-            .and_then(|(_, m)| m.get(timestamps.last().expect("non-empty")).map(|b| b.close))
+            .and_then(|(_, m)| {
+                m.get(timestamps.last().expect("non-empty"))
+                    .map(|b| b.close)
+            })
             .unwrap_or(0.0);
         let benchmark_initial_lookup = indexed
             .iter()
             .find(|(c, _)| *c == cfg.benchmark.as_str())
-            .and_then(|(_, m)| m.get(timestamps.first().expect("non-empty")).map(|b| b.close))
+            .and_then(|(_, m)| {
+                m.get(timestamps.first().expect("non-empty"))
+                    .map(|b| b.close)
+            })
             .unwrap_or(1.0);
         let benchmark_total_return = if benchmark_initial_lookup > 0.0 {
             (benchmark_final_lookup - benchmark_initial_lookup) / benchmark_initial_lookup
@@ -558,13 +569,11 @@ impl BacktestEngine for InProcessEngine {
                     if let Some(pos) = positions.remove(code) {
                         if let Some((_, idx)) = indexed.iter().find(|(c, _)| c == code) {
                             if let Some(b) = idx.get(ts) {
-                                let proceeds =
-                                    pos.qty as f64 * b.close * (1.0 - cfg.cost.slippage);
-                                let commission =
-                                    pos.qty as f64 * b.close * cfg.cost.commission;
+                                let proceeds = pos.qty as f64 * b.close * (1.0 - cfg.cost.slippage);
+                                let commission = pos.qty as f64 * b.close * cfg.cost.commission;
                                 let stamp = pos.qty as f64 * b.close * cfg.cost.stamp_tax;
-                                let pnl = proceeds - commission - stamp
-                                    - (pos.qty as f64 * pos.avg_cost);
+                                let pnl =
+                                    proceeds - commission - stamp - (pos.qty as f64 * pos.avg_cost);
                                 cash += proceeds - commission - stamp;
                                 trades.push(TradeRow {
                                     ts: *ts,
@@ -645,8 +654,7 @@ impl BacktestEngine for InProcessEngine {
                         let proceeds = pos.qty as f64 * slippage_price;
                         let commission = pos.qty as f64 * price * cfg.cost.commission;
                         let stamp = pos.qty as f64 * price * cfg.cost.stamp_tax;
-                        let pnl = proceeds - commission - stamp
-                            - (pos.qty as f64 * pos.avg_cost);
+                        let pnl = proceeds - commission - stamp - (pos.qty as f64 * pos.avg_cost);
                         cash += proceeds - commission - stamp;
                         pos.qty = 0;
                         trades.push(TradeRow {
@@ -772,8 +780,7 @@ fn select_targets(
             // don't have explicit prev_ts here, so use the closest ts
             // strictly less than `ts`).
             let prev_ts = {
-                let mut keys: Vec<NaiveDate> =
-                    idx.keys().copied().filter(|d| *d < ts).collect();
+                let mut keys: Vec<NaiveDate> = idx.keys().copied().filter(|d| *d < ts).collect();
                 keys.sort();
                 keys.last().copied()
             };
@@ -826,11 +833,7 @@ fn naive_sharpe(curve: &[EquityPoint]) -> f64 {
         rets.push((w[1].equity - prev) / prev);
     }
     let mean: f64 = rets.iter().sum::<f64>() / rets.len() as f64;
-    let var: f64 = rets
-        .iter()
-        .map(|r| (r - mean).powi(2))
-        .sum::<f64>()
-        / rets.len() as f64;
+    let var: f64 = rets.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / rets.len() as f64;
     let std = var.sqrt();
     if std > 0.0 {
         mean / std
@@ -856,9 +859,7 @@ fn heatmap_from_curve(curve: &[EquityPoint]) -> BTreeMap<String, BTreeMap<String
         let avg = if count > 0.0 { sum / count } else { 0.0 };
         let year_str = y.to_string();
         let month_str = m.to_string();
-        out.entry(year_str)
-            .or_default()
-            .insert(month_str, avg);
+        out.entry(year_str).or_default().insert(month_str, avg);
     }
     out
 }
@@ -1010,8 +1011,14 @@ mod tests {
             period: "day".into(),
         };
         let bars = sample_bars().await;
-        let r1 = engine.run(&sample_strategy(), &bars, &cfg, None).await.unwrap();
-        let r2 = engine.run(&sample_strategy(), &bars, &cfg, None).await.unwrap();
+        let r1 = engine
+            .run(&sample_strategy(), &bars, &cfg, None)
+            .await
+            .unwrap();
+        let r2 = engine
+            .run(&sample_strategy(), &bars, &cfg, None)
+            .await
+            .unwrap();
         assert_eq!(r1.metrics.total_return, r2.metrics.total_return);
         assert_eq!(r1.metrics.sharpe, r2.metrics.sharpe);
         assert_eq!(r1.metrics.max_drawdown, r2.metrics.max_drawdown);

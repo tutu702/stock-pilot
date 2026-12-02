@@ -44,7 +44,10 @@ impl OverridePayload {
     pub fn merge(&self, other: &OverridePayload) -> OverridePayload {
         OverridePayload {
             params: other.params.clone().or_else(|| self.params.clone()),
-            basic_filter: other.basic_filter.clone().or_else(|| self.basic_filter.clone()),
+            basic_filter: other
+                .basic_filter
+                .clone()
+                .or_else(|| self.basic_filter.clone()),
             scoring: other.scoring.clone().or_else(|| self.scoring.clone()),
             scoring_replace: other.scoring_replace.or(self.scoring_replace),
             scoring_directions: other
@@ -149,11 +152,7 @@ pub fn validate(payload: &OverridePayload) -> Result<(), String> {
 }
 
 /// Read the stored overrides of one strategy.
-pub async fn load(
-    db: &PgPool,
-    user_id: Uuid,
-    strategy_id: &str,
-) -> AppResult<OverridePayload> {
+pub async fn load(db: &PgPool, user_id: Uuid, strategy_id: &str) -> AppResult<OverridePayload> {
     let payload: Option<Value> = sqlx::query_scalar(
         "SELECT payload FROM strategy_overrides WHERE user_id = $1 AND strategy_id = $2",
     )
@@ -306,9 +305,6 @@ mod tests {
         };
         let text = serde_json::to_string(&payload).unwrap();
         let back: OverridePayload = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            back.params.unwrap().get("period"),
-            Some(&json!(20))
-        );
+        assert_eq!(back.params.unwrap().get("period"), Some(&json!(20)));
     }
 }

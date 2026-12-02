@@ -102,7 +102,11 @@ fn param_spec_from_value(raw: &Value) -> Option<ParamSpec> {
         .map(|arr| {
             arr.iter()
                 .map(|o| ParamOption {
-                    label: o.get("label").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                    label: o
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
                     value: o.get("value").cloned().unwrap_or(Value::Null),
                 })
                 .collect()
@@ -446,7 +450,10 @@ impl StrategySource {
 
     /// Whether users may delete strategies from this directory.
     pub fn is_user_writable(self) -> bool {
-        matches!(self, StrategySource::Custom | StrategySource::Ai | StrategySource::Composite)
+        matches!(
+            self,
+            StrategySource::Custom | StrategySource::Ai | StrategySource::Composite
+        )
     }
 }
 

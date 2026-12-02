@@ -222,49 +222,7 @@ CREATE TABLE backtest_reports (
 CREATE INDEX idx_backtest_reports_created ON backtest_reports (created_at DESC);
 
 -- ============================================================================
--- 005: conversations + messages
--- Source: SPEC §3.2, PRD §7.8 + §7.9.
--- ============================================================================
-
-CREATE TABLE conversations (
-    id              uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id         uuid            NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    title           varchar(100)    NOT NULL DEFAULT '新会话',
-    scene           varchar(16)     NOT NULL
-        CHECK (scene IN ('market', 'stock', 'industry', 'free')),
-    stock_context   varchar(8)[]    NOT NULL DEFAULT '{}',
-    starred         boolean         NOT NULL DEFAULT false,
-    created_at      timestamptz     NOT NULL DEFAULT now(),
-    updated_at      timestamptz     NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_conversations_user_updated
-    ON conversations (user_id, updated_at DESC);
-
-CREATE TRIGGER conversations_touch
-    BEFORE UPDATE ON conversations
-    FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
-
--- ---------- messages -------------------------------------------------------
-
-CREATE TABLE messages (
-    id              uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
-    conversation_id uuid            NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
-    role            varchar(16)     NOT NULL
-        CHECK (role IN ('user', 'assistant', 'tool', 'system')),
-    content         text            NOT NULL DEFAULT '',
-    -- "references" is a reserved SQL keyword; quoted here so we keep the
-    -- SPEC §3.2 / PRD §7.9 column name without renaming.
-    "references"    jsonb           NOT NULL DEFAULT '[]'::jsonb,
-    status          varchar(16)     NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'streaming', 'done', 'error')),
-    created_at      timestamptz     NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_messages_conv_created ON messages (conversation_id, created_at);
-
--- ============================================================================
--- 006: settings
+-- 005: settings
 -- Source: SPEC §3.2 settings, PRD §7.10. Per-user one row, primary key is user_id.
 -- ============================================================================
 
@@ -304,7 +262,7 @@ CREATE TRIGGER settings_touch
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 
 -- ============================================================================
--- 007: market_snapshots (intraday / daily cache table)
+-- 006: market_snapshots (intraday / daily cache table)
 -- Source: SPEC §3.3 + §3.2 (state.metric).
 --
 -- Live in-memory cache (DashMap) is authoritative; this table is a
@@ -357,12 +315,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_mv_daily_summary_pk
     ON mv_daily_market_summary (code, trade_date);
 
 -- ============================================================================
--- 008: messages (notification center) + news
+-- 007: messages (notification center) + news
 -- Source: SPEC §3.3, SPEC §4.10, PRD §7.10 (messages module), §5.8 (news).
 --
 -- Renamed plan note: SPEC §3.3 bullet 8 is `008_messages_center.sql`,
 -- which holds the user-facing notification center. The `messages` table
--- for AI chat conversation history was created in 005. We disambiguate
+-- for AI chat conversation history was retired with the AI chat module.
 -- here by using `notifications` + `news` to avoid the name clash.
 -- ============================================================================
 
@@ -416,7 +374,7 @@ CREATE TABLE news_subscriptions (
 
 CREATE INDEX idx_news_subs_user ON news_subscriptions (user_id);
 -- ============================================================================
--- 009: watchlist v2 — user_preference + import_log + 数据迁移
+-- 008: watchlist v2 — user_preference + import_log + 数据迁移
 -- Source: SPEC §3.1, Issue #028.
 --
 -- 本 block 仅在 init_db.sql 首次执行(fresh install)时生效。
@@ -451,7 +409,7 @@ CREATE TABLE watchlist_import_log (
 CREATE INDEX idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);
 
 -- ============================================================================
--- 008: 策略引擎 (strategy engine)
+-- 009: 策略引擎 (strategy engine)
 -- 策略定义是磁盘上的 JSON 文档；这里只存行情宽表、基础资料、用户覆盖与
 -- 结果缓存。
 -- ============================================================================
@@ -514,3 +472,78 @@ CREATE TABLE strategy_cache (
 );
 
 CREATE INDEX idx_strategy_cache_user_date ON strategy_cache (user_id, trade_date DESC);
+
+-- ============================================================================
+-- AI 研究能力：大盘复盘 / 个股分析
+--   daily_metrics            — 日线指标宽表（大盘复盘的市场宽度口径来源）
+--   recap_reports            — AI 大盘复盘报告归档（按用户隔离）
+--   stock_analysis_reports   — AI 个股分析报告归档（按用户隔离）
+-- ============================================================================
+
+-- ---------- daily_metrics — 日线指标宽表 ----------------------------------
+-- 由 jobs/daily_metrics.rs 在日线同步之后计算并回填。
+-- daily_bars 保持「原始行情宽表」语义（策略引擎与回测直接消费），
+-- 指标列单独落表，避免两种语义耦合。
+
+CREATE TABLE daily_metrics (
+    code                varchar(8)      NOT NULL,
+    trade_date          date            NOT NULL,
+    open                numeric(12,4),
+    high                numeric(12,4),
+    low                 numeric(12,4),
+    close               numeric(12,4),
+    prev_close          numeric(12,4),
+    volume              bigint,
+    amount              numeric(20,4),
+    -- 涨跌幅是百分数（2.36 = +2.36%），与 Quote.change_pct / IndexQuote.change_pct 同口径
+    change_pct          numeric(8,6),
+    -- 换手率是百分数（5.74 = 5.74%）
+    turnover_pct        numeric(8,4),
+    ma5                 numeric(12,4),
+    ma20                numeric(12,4),
+    ma60                numeric(12,4),
+    vol_ratio_5d        numeric(8,4),
+    high_60d            numeric(12,4),
+    low_60d             numeric(12,4),
+    limit_up            boolean         NOT NULL DEFAULT false,
+    limit_down          boolean         NOT NULL DEFAULT false,
+    -- 曾触及涨停价但收盘未封住
+    broken_limit_up     boolean         NOT NULL DEFAULT false,
+    consecutive_limit_ups int           NOT NULL DEFAULT 0,
+    PRIMARY KEY (code, trade_date)
+);
+
+CREATE INDEX idx_daily_metrics_date ON daily_metrics (trade_date);
+
+-- ---------- recap_reports — AI 大盘复盘报告归档 ----------------------------
+
+CREATE TABLE recap_reports (
+    id            uuid             PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id       uuid             NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    as_of         date             NOT NULL,
+    focus         text             NOT NULL DEFAULT '',
+    content       text             NOT NULL,
+    summary       text             NOT NULL DEFAULT '',
+    emotion_score int,
+    emotion_label varchar(16)      NOT NULL DEFAULT '',
+    created_at    timestamptz      NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_recap_reports_user ON recap_reports (user_id, created_at DESC);
+
+-- ---------- stock_analysis_reports — AI 个股分析报告归档 -------------------
+
+CREATE TABLE stock_analysis_reports (
+    id         uuid             PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id    uuid             NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code       varchar(8)       NOT NULL,
+    name       varchar(64)      NOT NULL DEFAULT '',
+    focus      text             NOT NULL DEFAULT '',
+    content    text             NOT NULL,
+    summary    text             NOT NULL DEFAULT '',
+    close      numeric(12,4),
+    levels     jsonb,
+    created_at timestamptz      NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_stock_analysis_reports_user ON stock_analysis_reports (user_id, created_at DESC);

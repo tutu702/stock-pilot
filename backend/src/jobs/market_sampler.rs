@@ -342,10 +342,7 @@ mod tests {
         ) -> AppResult<Vec<crate::models::market::IntradayPoint>> {
             unimplemented!()
         }
-        async fn financials(
-            &self,
-            _code: &str,
-        ) -> AppResult<crate::models::market::Financials> {
+        async fn financials(&self, _code: &str) -> AppResult<crate::models::market::Financials> {
             unimplemented!()
         }
         async fn indices(&self) -> AppResult<Vec<crate::models::market::IndexQuote>> {

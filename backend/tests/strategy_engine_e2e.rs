@@ -97,7 +97,11 @@ async fn seed_market(pool: &sqlx::PgPool) {
             } else {
                 base
             };
-            let volume = if code == "600001" && day == 29 { 9_000_000 } else { 100_000 };
+            let volume = if code == "600001" && day == 29 {
+                9_000_000
+            } else {
+                100_000
+            };
             sqlx::query(
                 "INSERT INTO daily_bars (code, trade_date, open, high, low, close, volume, amount)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -265,10 +269,15 @@ impl Harness {
 async fn builtin_strategies_are_listed_with_their_parameters() {
     let h = harness().await;
 
-    let (status, body) = h.get("/api/v1/strategies?asset_type=stock&timeframe=1d").await;
+    let (status, body) = h
+        .get("/api/v1/strategies?asset_type=stock&timeframe=1d")
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        body["load_errors"].as_array().expect("load_errors").is_empty(),
+        body["load_errors"]
+            .as_array()
+            .expect("load_errors")
+            .is_empty(),
         "the built-in documents must load cleanly: {body}"
     );
 
@@ -299,7 +308,11 @@ async fn a_run_returns_the_matching_symbols_ordered_by_score() {
         .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let rows = body["rows"].as_array().expect("rows");
-    assert_eq!(rows.len(), 1, "only the breakout symbol may match: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        1,
+        "only the breakout symbol may match: {rows:?}"
+    );
     assert_eq!(rows[0]["code"], "600001");
     assert!(rows[0]["score"].as_f64().expect("score") >= 0.0);
 

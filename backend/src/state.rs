@@ -8,7 +8,6 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 
 use crate::adapters::llm::{LlmProvider, OpenAiCompatProvider};
 use crate::adapters::tickflow::{MarketSource, TickflowClient};
@@ -134,6 +133,63 @@ CREATE TABLE IF NOT EXISTS strategy_cache (
     PRIMARY KEY (user_id, strategy_id, trade_date)
 );
 CREATE INDEX IF NOT EXISTS idx_strategy_cache_user_date ON strategy_cache (user_id, trade_date DESC);
+
+-- AI research tables (market recap / stock analysis) — idempotent.
+-- Mirrors the tail of init_db.sql so an existing dev DB picks them up
+-- without a manual migration.
+CREATE TABLE IF NOT EXISTS daily_metrics (
+    code                varchar(8)      NOT NULL,
+    trade_date          date            NOT NULL,
+    open                numeric(12,4),
+    high                numeric(12,4),
+    low                 numeric(12,4),
+    close               numeric(12,4),
+    prev_close          numeric(12,4),
+    volume              bigint,
+    amount              numeric(20,4),
+    -- 涨跌幅是百分数（2.36 = +2.36%），与 Quote.change_pct 同口径
+    change_pct          numeric(8,6),
+    turnover_pct        numeric(8,4),
+    ma5                 numeric(12,4),
+    ma20                numeric(12,4),
+    ma60                numeric(12,4),
+    vol_ratio_5d        numeric(8,4),
+    high_60d            numeric(12,4),
+    low_60d             numeric(12,4),
+    limit_up            boolean         NOT NULL DEFAULT false,
+    limit_down          boolean         NOT NULL DEFAULT false,
+    broken_limit_up     boolean         NOT NULL DEFAULT false,
+    consecutive_limit_ups int           NOT NULL DEFAULT 0,
+    PRIMARY KEY (code, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_metrics_date ON daily_metrics (trade_date);
+
+CREATE TABLE IF NOT EXISTS recap_reports (
+    id            uuid             PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id       uuid             NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    as_of         date             NOT NULL,
+    focus         text             NOT NULL DEFAULT '',
+    content       text             NOT NULL,
+    summary       text             NOT NULL DEFAULT '',
+    emotion_score int,
+    emotion_label varchar(16)      NOT NULL DEFAULT '',
+    created_at    timestamptz      NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_recap_reports_user ON recap_reports (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS stock_analysis_reports (
+    id         uuid             PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id    uuid             NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code       varchar(8)       NOT NULL,
+    name       varchar(64)      NOT NULL DEFAULT '',
+    focus      text             NOT NULL DEFAULT '',
+    content    text             NOT NULL,
+    summary    text             NOT NULL DEFAULT '',
+    close      numeric(12,4),
+    levels     jsonb,
+    created_at timestamptz      NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_stock_analysis_reports_user ON stock_analysis_reports (user_id, created_at DESC);
 
 -- touch_updated_at helper is built in block 002, but if the upgrade path
 -- skips init_db.sql (production only runs `make migrate`), create it here
@@ -285,11 +341,6 @@ pub struct AppStateInner {
     pub strategies: Arc<tokio::sync::RwLock<crate::services::strategy::registry::Registry>>,
     /// Directory the strategy documents are loaded from.
     pub strategy_dir: std::path::PathBuf,
-    /// Active AI streams keyed by `(user_id, conversation_id)`. The
-    /// `/stream/stop` route looks up the entry and fires the
-    /// cancellation token; the streaming task reacts by aborting the
-    /// upstream HTTP call.
-    pub ai_streams: Arc<dashmap::DashMap<(uuid::Uuid, uuid::Uuid), CancellationToken>>,
 }
 
 impl AppState {
@@ -408,7 +459,6 @@ impl AppState {
                 llm: crate::adapters::llm::provider_from_env(),
                 strategies,
                 strategy_dir,
-                ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         })
     }
@@ -433,7 +483,10 @@ impl AppState {
                     let by_symbol = std::collections::HashMap::new();
                     let by_code = std::collections::HashMap::new();
                     Arc::new(crate::services::instruments::InstrumentsService {
-                        all, pinyin_index, by_symbol, by_code,
+                        all,
+                        pinyin_index,
+                        by_symbol,
+                        by_code,
                     })
                 },
                 watchlist_import: {
@@ -459,7 +512,6 @@ impl AppState {
                     crate::services::strategy::registry::Registry::default(),
                 )),
                 strategy_dir: std::path::PathBuf::from("data/strategies"),
-                ai_streams: Arc::new(dashmap::DashMap::new()),
             }),
         }
     }
@@ -503,6 +555,7 @@ impl AppConfig {
             tickflow_proxy: None,
             feature_ai: true,
             feature_backtest: true,
+            feature_recap: true,
             strategy_dir: std::path::PathBuf::from("data/strategies"),
             env: "test".into(),
         }

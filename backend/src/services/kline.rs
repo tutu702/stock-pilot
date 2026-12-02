@@ -196,19 +196,12 @@ fn today_date_cst() -> NaiveDate {
 fn cache_key(code: &str, period: &str, from: Option<&str>, to_date: NaiveDate) -> String {
     // `v2` — the payload gained the RSI / Bollinger / turnover fields;
     // older entries would decode without them.
-    format!(
-        "kline:v2:{code}:{period}:{}:{to_date}",
-        from.unwrap_or("-")
-    )
+    format!("kline:v2:{code}:{period}:{}:{to_date}", from.unwrap_or("-"))
 }
 
 /// Keep the bars inside the `YYYY-MM-DD` range. ISO dates compare
 /// lexicographically, so a plain string comparison is enough.
-fn filter_by_date(
-    bars: Vec<KlineBar>,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> Vec<KlineBar> {
+fn filter_by_date(bars: Vec<KlineBar>, from: Option<&str>, to: Option<&str>) -> Vec<KlineBar> {
     bars.into_iter()
         .filter(|b| from.map(|f| b.ts.as_str() >= f).unwrap_or(true))
         .filter(|b| to.map(|t| b.ts.as_str() <= t).unwrap_or(true))
@@ -375,7 +368,14 @@ mod tests {
         let today = today_date_cst();
         let yesterday = today.pred_opt().unwrap();
         let res = svc
-            .compute(&code(), "1m", None, Some(&yesterday.to_string()), None, None)
+            .compute(
+                &code(),
+                "1m",
+                None,
+                Some(&yesterday.to_string()),
+                None,
+                None,
+            )
             .await;
         assert!(matches!(res, Err(AppError::ValidationOutOfRange)));
     }

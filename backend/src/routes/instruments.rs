@@ -16,7 +16,9 @@ use crate::services::instruments::{parse_asset_types, search_in, AssetTypeFilter
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
-    Router::new().route("/search", get(search)).with_state(state)
+    Router::new()
+        .route("/search", get(search))
+        .with_state(state)
 }
 
 #[derive(Debug, Deserialize)]

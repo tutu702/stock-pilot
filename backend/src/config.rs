@@ -41,7 +41,8 @@ pub struct AppConfig {
 
     pub feature_ai: bool,
     pub feature_backtest: bool,
-
+    /// The AI market recap feature (dashboard + report archive).
+    pub feature_recap: bool,
     /// Directory the strategy documents live in. Each source
     /// (`builtin` / `custom` / `ai` / `composite`) is a subdirectory.
     pub strategy_dir: PathBuf,
@@ -114,9 +115,9 @@ impl AppConfig {
         let tickflow_proxy = s_opt("TICKFLOW_PROXY")?;
         let feature_ai = b("FEATURE_AI", true)?;
         let feature_backtest = b("FEATURE_BACKTEST", true)?;
-        let strategy_dir = PathBuf::from(
-            s("STRATEGY_DIR").unwrap_or_else(|_| "data/strategies".to_string()),
-        );
+        let feature_recap = b("FEATURE_RECAP", true)?;
+        let strategy_dir =
+            PathBuf::from(s("STRATEGY_DIR").unwrap_or_else(|_| "data/strategies".to_string()));
         let env = s("APP_ENV").unwrap_or_else(|_| "development".into());
 
         Ok(Self {
@@ -135,6 +136,7 @@ impl AppConfig {
             tickflow_proxy,
             feature_ai,
             feature_backtest,
+            feature_recap,
             strategy_dir,
             env,
         })

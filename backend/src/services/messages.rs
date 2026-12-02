@@ -80,12 +80,13 @@ pub async fn list_messages(
 
 /// `GET /messages/unread-count` — cheap partial-index lookup.
 pub async fn unread_count(db: &PgPool, user_id: Uuid) -> AppResult<UnreadCountResponse> {
-    let (n,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*)::bigint FROM notifications WHERE user_id = $1 AND is_read = FALSE")
-            .bind(user_id)
-            .fetch_one(db)
-            .await
-            .map_err(|e| AppError::Internal(format!("messages count unread: {e}")))?;
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*)::bigint FROM notifications WHERE user_id = $1 AND is_read = FALSE",
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("messages count unread: {e}")))?;
     Ok(UnreadCountResponse {
         unread: n.max(0) as u32,
     })
@@ -100,12 +101,11 @@ pub async fn mark_read(
 ) -> AppResult<MessageDto> {
     // Two-step so we can return 404 (or 403 in our error code) cleanly
     // when the row exists but belongs to someone else.
-    let owner: Option<Uuid> =
-        sqlx::query_scalar("SELECT user_id FROM notifications WHERE id = $1")
-            .bind(id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| AppError::Internal(format!("messages owner: {e}")))?;
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM notifications WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("messages owner: {e}")))?;
     let owner = owner.ok_or(AppError::ForbiddenNotOwner)?;
     if owner != user_id {
         return Err(AppError::ForbiddenNotOwner);

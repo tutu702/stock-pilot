@@ -59,13 +59,12 @@ pub async fn load_latest(
     db: &PgPool,
     user_id: Uuid,
 ) -> AppResult<Option<(NaiveDate, BTreeMap<String, CachedResult>)>> {
-    let trade_date: Option<NaiveDate> = sqlx::query_scalar(
-        "SELECT MAX(trade_date) FROM strategy_cache WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(db)
-    .await
-    .map_err(|e| AppError::Internal(format!("load strategy cache: {e}")))?;
+    let trade_date: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT MAX(trade_date) FROM strategy_cache WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| AppError::Internal(format!("load strategy cache: {e}")))?;
 
     let Some(trade_date) = trade_date else {
         return Ok(None);
@@ -130,15 +129,14 @@ pub async fn load_one(
 
 /// Drop the cached results of one strategy.
 pub async fn clear_strategy(db: &PgPool, user_id: Uuid, strategy_id: &str) -> AppResult<u64> {
-    let affected = sqlx::query(
-        "DELETE FROM strategy_cache WHERE user_id = $1 AND strategy_id = $2",
-    )
-    .bind(user_id)
-    .bind(strategy_id)
-    .execute(db)
-    .await
-    .map_err(|e| AppError::Internal(format!("clear strategy cache: {e}")))?
-    .rows_affected();
+    let affected =
+        sqlx::query("DELETE FROM strategy_cache WHERE user_id = $1 AND strategy_id = $2")
+            .bind(user_id)
+            .bind(strategy_id)
+            .execute(db)
+            .await
+            .map_err(|e| AppError::Internal(format!("clear strategy cache: {e}")))?
+            .rows_affected();
     Ok(affected)
 }
 

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use redis::AsyncCommands;
 
 use crate::adapters::tickflow::MarketSource;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::models::codes::Code;
 use crate::models::levels::{AtrSeries, BandSeries, LevelSeries, LevelsResponse, PriceLevel};
 use crate::models::market::KlineBar;
@@ -56,9 +56,6 @@ pub const MAX_DAYS: u32 = 500;
 
 /// How long a computed level set stays valid.
 const LEVELS_TTL_SECONDS: u64 = 600;
-
-/// How long the free-float share count stays cached.
-const FLOAT_SHARES_TTL_SECONDS: u64 = 86_400;
 
 /// Number of price buckets the chip distribution is binned into.
 const CHIP_BINS: usize = 40;
@@ -163,7 +160,6 @@ impl<'a> LevelsService<'a> {
         }
         Ok(resp)
     }
-
 }
 
 fn levels_cache_key(symbol: &str, days: u32, from: Option<&str>, to: Option<&str>) -> String {
@@ -176,11 +172,7 @@ fn levels_cache_key(symbol: &str, days: u32, from: Option<&str>, to: Option<&str
 
 /// Keep the bars inside the `YYYY-MM-DD` range. ISO dates compare
 /// lexicographically, so a plain string comparison is enough.
-fn filter_by_date(
-    bars: Vec<KlineBar>,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> Vec<KlineBar> {
+fn filter_by_date(bars: Vec<KlineBar>, from: Option<&str>, to: Option<&str>) -> Vec<KlineBar> {
     bars.into_iter()
         .filter(|b| from.map(|f| b.ts.as_str() >= f).unwrap_or(true))
         .filter(|b| to.map(|t| b.ts.as_str() <= t).unwrap_or(true))
@@ -192,7 +184,10 @@ fn empty_response(code: &str) -> LevelsResponse {
         code: code.to_string(),
         close: None,
         dates: vec![],
-        levels: LEVEL_TYPES.iter().map(|k| (k.to_string(), vec![])).collect(),
+        levels: LEVEL_TYPES
+            .iter()
+            .map(|k| (k.to_string(), vec![]))
+            .collect(),
         series: LevelSeries::default(),
     }
 }
@@ -206,8 +201,10 @@ pub fn compute_levels(
     bars: &[KlineBar],
     turnovers: Option<&[f64]>,
 ) -> BTreeMap<String, Vec<PriceLevel>> {
-    let mut out: BTreeMap<String, Vec<PriceLevel>> =
-        LEVEL_TYPES.iter().map(|k| (k.to_string(), vec![])).collect();
+    let mut out: BTreeMap<String, Vec<PriceLevel>> = LEVEL_TYPES
+        .iter()
+        .map(|k| (k.to_string(), vec![]))
+        .collect();
     if bars.is_empty() {
         return out;
     }
@@ -215,14 +212,85 @@ pub fn compute_levels(
     out.insert("pivot".into(), pivot_points(bars));
     out.insert("extreme".into(), extreme_levels(bars));
     out.insert("boll".into(), boll_channel(bars));
-    out.insert("keltner_s".into(), keltner_band(bars, 20, 2.0, "短期", "keltner_s"));
-    out.insert("keltner_m".into(), keltner_band(bars, 60, 2.5, "中期", "keltner_m"));
-    out.insert("keltner_l".into(), keltner_band(bars, 120, 3.0, "长期", "keltner_l"));
+    out.insert(
+        "keltner_s".into(),
+        keltner_band(bars, 20, 2.0, "短期", "keltner_s"),
+    );
+    out.insert(
+        "keltner_m".into(),
+        keltner_band(bars, 60, 2.5, "中期", "keltner_m"),
+    );
+    out.insert(
+        "keltner_l".into(),
+        keltner_band(bars, 120, 3.0, "长期", "keltner_l"),
+    );
     out.insert("atr_stop".into(), atr_stops(bars));
     out.insert("gap".into(), gap_levels(bars, 120));
     out.insert("fib".into(), fibonacci_levels(bars, 120));
     out.insert("round".into(), round_numbers(bars, 0.10, 8));
     out
+}
+
+/// One-line summary of the level set — the pressure/support headline.
+///
+/// It goes into the AI prompt *and* into the SSE `analysis.meta` frame, so
+/// the UI can show the same numbers the report quotes. Only the two
+/// nearest levels on each side are listed: a longer list buries the point
+/// and the report is expected to be scannable.
+pub fn summarize_levels(levels: &BTreeMap<String, Vec<PriceLevel>>, close: Option<f64>) -> String {
+    let Some(close) = close else {
+        return "无收盘价，价位不可用".to_string();
+    };
+
+    // `sr` (成交密集区) and `pivot` (枢轴点) are the two groups that carry
+    // a directional meaning; the bands (boll / keltner / atr) move with the
+    // price and would only confuse the headline.
+    const HEADLINE_GROUPS: [&str; 3] = ["sr", "pivot", "extreme"];
+
+    let mut resistances: Vec<&PriceLevel> = Vec::new();
+    let mut supports: Vec<&PriceLevel> = Vec::new();
+    for group in HEADLINE_GROUPS {
+        let Some(items) = levels.get(group) else {
+            continue;
+        };
+        for lv in items {
+            if lv.value > close {
+                resistances.push(lv);
+            } else if lv.value < close {
+                supports.push(lv);
+            }
+        }
+    }
+
+    // Nearest first.
+    resistances.sort_by(|a, b| {
+        a.value
+            .partial_cmp(&b.value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    supports.sort_by(|a, b| {
+        b.value
+            .partial_cmp(&a.value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let fmt = |items: &[&PriceLevel]| -> String {
+        items
+            .iter()
+            .take(2)
+            .map(|lv| format!("{} {:.2}", lv.label, lv.value))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+
+    let res = fmt(&resistances);
+    let sup = fmt(&supports);
+    match (res.is_empty(), sup.is_empty()) {
+        (true, true) => format!("现价 {close:.2}，附近无明确压力/支撑位"),
+        (false, true) => format!("现价 {close:.2}，上方压力 {res}"),
+        (true, false) => format!("现价 {close:.2}，下方支撑 {sup}"),
+        (false, false) => format!("现价 {close:.2}，上方压力 {res}，下方支撑 {sup}"),
+    }
 }
 
 /// Build the band curves (Bollinger / Keltner / ATR) sampled per day.
@@ -363,7 +431,9 @@ fn support_resistance(
 // ---------------------------------------------------------------------------
 
 fn pivot_points(bars: &[KlineBar]) -> Vec<PriceLevel> {
-    let Some(last) = bars.last() else { return vec![] };
+    let Some(last) = bars.last() else {
+        return vec![];
+    };
     let (h, l, c) = (last.high, last.low, last.close);
     if !is_valid(h) || !is_valid(l) || !is_valid(c) {
         return vec![];
@@ -377,9 +447,30 @@ fn pivot_points(bars: &[KlineBar]) -> Vec<PriceLevel> {
     let s3 = l - 2.0 * (h - p);
     vec![
         level(p, "枢轴位 P", "pivot", "neutral", Some("strong"), Some(0)),
-        level(r1, "压力位 R1", "pivot", "resistance", Some("medium"), Some(1)),
-        level(r2, "压力位 R2", "pivot", "resistance", Some("medium"), Some(2)),
-        level(r3, "压力位 R3", "pivot", "resistance", Some("weak"), Some(3)),
+        level(
+            r1,
+            "压力位 R1",
+            "pivot",
+            "resistance",
+            Some("medium"),
+            Some(1),
+        ),
+        level(
+            r2,
+            "压力位 R2",
+            "pivot",
+            "resistance",
+            Some("medium"),
+            Some(2),
+        ),
+        level(
+            r3,
+            "压力位 R3",
+            "pivot",
+            "resistance",
+            Some("weak"),
+            Some(3),
+        ),
         level(s1, "支撑位 S1", "pivot", "support", Some("medium"), Some(1)),
         level(s2, "支撑位 S2", "pivot", "support", Some("medium"), Some(2)),
         level(s3, "支撑位 S3", "pivot", "support", Some("weak"), Some(3)),
@@ -470,14 +561,7 @@ fn extreme_levels(bars: &[KlineBar]) -> Vec<PriceLevel> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         for v in lows.into_iter().take(2) {
-            out.push(level(
-                v,
-                "前低",
-                "extreme",
-                "support",
-                Some("medium"),
-                None,
-            ));
+            out.push(level(v, "前低", "extreme", "support", Some("medium"), None));
         }
     }
     out
@@ -543,7 +627,8 @@ fn keltner_band(
     let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
     let ma = sma(&closes, window);
     let atr = atr14(bars);
-    let (Some(ma), Some(atr)) = (ma.last().copied().flatten(), atr.last().copied().flatten()) else {
+    let (Some(ma), Some(atr)) = (ma.last().copied().flatten(), atr.last().copied().flatten())
+    else {
         return vec![];
     };
     let close = bars[bars.len() - 1].close;
@@ -579,15 +664,45 @@ fn atr_stops(bars: &[KlineBar]) -> Vec<PriceLevel> {
     }
     let close = bars[bars.len() - 1].close;
     let atr = atr14(bars);
-    let Some(atr) = atr.last().copied().flatten() else { return vec![] };
+    let Some(atr) = atr.last().copied().flatten() else {
+        return vec![];
+    };
     if !is_valid(close) || !is_valid(atr) {
         return vec![];
     }
     vec![
-        level(close + 2.0 * atr, "ATR 上轨(+2)", "atr_stop", "resistance", Some("medium"), None),
-        level(close + 1.5 * atr, "ATR 上轨(+1.5)", "atr_stop", "resistance", Some("weak"), None),
-        level(close - 1.5 * atr, "ATR 下轨(-1.5)", "atr_stop", "support", Some("weak"), None),
-        level(close - 2.0 * atr, "ATR 下轨(-2)", "atr_stop", "support", Some("medium"), None),
+        level(
+            close + 2.0 * atr,
+            "ATR 上轨(+2)",
+            "atr_stop",
+            "resistance",
+            Some("medium"),
+            None,
+        ),
+        level(
+            close + 1.5 * atr,
+            "ATR 上轨(+1.5)",
+            "atr_stop",
+            "resistance",
+            Some("weak"),
+            None,
+        ),
+        level(
+            close - 1.5 * atr,
+            "ATR 下轨(-1.5)",
+            "atr_stop",
+            "support",
+            Some("weak"),
+            None,
+        ),
+        level(
+            close - 2.0 * atr,
+            "ATR 下轨(-2)",
+            "atr_stop",
+            "support",
+            Some("medium"),
+            None,
+        ),
     ]
 }
 
@@ -684,13 +799,21 @@ fn fibonacci_levels(bars: &[KlineBar], window: usize) -> Vec<PriceLevel> {
     let hi_pos = window
         .iter()
         .enumerate()
-        .max_by(|a, b| a.1.high.partial_cmp(&b.1.high).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| {
+            a.1.high
+                .partial_cmp(&b.1.high)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .map(|(i, _)| i)
         .unwrap_or(0);
     let lo_pos = window
         .iter()
         .enumerate()
-        .min_by(|a, b| a.1.low.partial_cmp(&b.1.low).unwrap_or(std::cmp::Ordering::Equal))
+        .min_by(|a, b| {
+            a.1.low
+                .partial_cmp(&b.1.low)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .map(|(i, _)| i)
         .unwrap_or(0);
     let hi = window[hi_pos].high;
@@ -811,11 +934,7 @@ fn atr14(bars: &[KlineBar]) -> Vec<Option<f64>> {
     }
     let mut trs: Vec<f64> = Vec::with_capacity(bars.len());
     for (i, bar) in bars.iter().enumerate() {
-        let prev_close = if i == 0 {
-            bar.close
-        } else {
-            bars[i - 1].close
-        };
+        let prev_close = if i == 0 { bar.close } else { bars[i - 1].close };
         let tr = (bar.high - bar.low)
             .max((bar.high - prev_close).abs())
             .max((bar.low - prev_close).abs());
@@ -944,7 +1063,16 @@ mod tests {
     /// 30 flat bars around 10, used by the tests that only need history.
     fn flat_bars(n: usize) -> Vec<KlineBar> {
         (0..n)
-            .map(|i| bar(&format!("2026-01-{:02}", i + 1), 10.0, 10.5, 9.5, 10.0, 1000))
+            .map(|i| {
+                bar(
+                    &format!("2026-01-{:02}", i + 1),
+                    10.0,
+                    10.5,
+                    9.5,
+                    10.0,
+                    1000,
+                )
+            })
             .collect()
     }
 
@@ -994,7 +1122,14 @@ mod tests {
         // Uptrend: the high comes after the low → retracement from the high.
         let mut bars = vec![bar("2026-01-01", 10.0, 10.5, 9.5, 10.0, 100)];
         for i in 0..12 {
-            bars.push(bar(&format!("2026-02-{:02}", i + 1), 11.0, 12.0, 10.8, 11.8, 100));
+            bars.push(bar(
+                &format!("2026-02-{:02}", i + 1),
+                11.0,
+                12.0,
+                10.8,
+                11.8,
+                100,
+            ));
         }
         let levels = fibonacci_levels(&bars, 120);
         assert_eq!(levels.len(), 5);
@@ -1045,7 +1180,14 @@ mod tests {
             } else {
                 (10.5, 9.5, 10.0, 5000)
             };
-            bars.push(bar(&format!("2026-01-{:02}", i + 1), close, high, low, close, volume));
+            bars.push(bar(
+                &format!("2026-01-{:02}", i + 1),
+                close,
+                high,
+                low,
+                close,
+                volume,
+            ));
         }
         let levels = support_resistance(&bars, None, CHIP_BINS);
         assert!(!levels.is_empty());
@@ -1083,7 +1225,14 @@ mod tests {
         // Constant 2.0 range → ATR settles at 2.0.
         let mut bars = Vec::new();
         for i in 0..30 {
-            bars.push(bar(&format!("2026-01-{:02}", i + 1), 10.0, 11.0, 9.0, 10.0, 100));
+            bars.push(bar(
+                &format!("2026-01-{:02}", i + 1),
+                10.0,
+                11.0,
+                9.0,
+                10.0,
+                100,
+            ));
         }
         let atr = atr14(&bars);
         let last = atr.last().copied().flatten().expect("atr");
@@ -1128,7 +1277,8 @@ mod tests {
         let bars = flat_bars(30);
         let levels = extreme_levels(&bars);
         // Only the swing points — the 60 / 250 day windows are too short.
-        assert!(levels.iter().all(|l| l.label == "前高" || l.label == "前低"));
+        assert!(levels
+            .iter()
+            .all(|l| l.label == "前高" || l.label == "前低"));
     }
 }
-

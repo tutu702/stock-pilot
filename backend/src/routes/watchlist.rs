@@ -15,7 +15,7 @@ use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use bytes::Bytes;
@@ -27,10 +27,9 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
 use crate::models::watchlist::{
-    BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput,
-    EnrichedResponse, ImportCodesInput, ImportResult, OcrStatus, PatchGroupInput,
-    PatchWatchlistInput, ReorderGroupsInput, TabStat, WatchlistGroup, WatchlistItem,
-    WatchlistListResponse,
+    BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput, EnrichedResponse,
+    ImportResult, OcrStatus, PatchGroupInput, PatchWatchlistInput, ReorderGroupsInput, TabStat,
+    WatchlistGroup, WatchlistItem, WatchlistListResponse,
 };
 use crate::services::daily_metrics::{self, DailyMetrics};
 use crate::services::watchlist::WatchlistService;
@@ -81,7 +80,7 @@ fn parse_uuid(s: &str) -> AppResult<Uuid> {
     Uuid::parse_str(s).map_err(|_| AppError::ValidationRequired)
 }
 
-fn make_service_mut(state: &AppState) -> WatchlistService<'_> {
+pub fn make_service_mut(state: &AppState) -> WatchlistService<'_> {
     WatchlistService {
         db: &state.db,
         quotes: &state.quotes,
@@ -103,7 +102,12 @@ async fn enriched(
     let ext: Vec<String> = q
         .ext_columns
         .as_deref()
-        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
     let resp = svc.enriched(user_id, q.group.as_deref(), &ext).await?;
     Ok(Json(resp))
@@ -178,13 +182,12 @@ async fn resolve_symbols(
     user_id: Uuid,
     codes: &[String],
 ) -> Vec<(String, String)> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT code, symbol FROM watchlist WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT code, symbol FROM watchlist WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
     let known: HashMap<&str, &str> = rows
         .iter()
@@ -415,7 +418,10 @@ async fn import_codes(
     Json(body): Json<ImportCodesBody>,
 ) -> AppResult<Json<ImportResult>> {
     let user_id = parse_user_id(&ctx)?;
-    let result = state.watchlist_import.import_codes(user_id, &body.text).await?;
+    let result = state
+        .watchlist_import
+        .import_codes(user_id, &body.text)
+        .await?;
     Ok(Json(result))
 }
 
@@ -427,11 +433,15 @@ async fn import_csv(
 ) -> AppResult<Json<ImportResult>> {
     let user_id = parse_user_id(&ctx)?;
     let mut bytes = Bytes::new();
-    while let Some(field) = multipart.next_field().await
-        .map_err(|e| AppError::ValidationRequired)?
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_e| AppError::ValidationRequired)?
     {
         if field.name() == Some("file") {
-            bytes = field.bytes().await
+            bytes = field
+                .bytes()
+                .await
                 .map_err(|e| AppError::Internal(format!("import-csv read field: {e}")))?;
             break;
         }
@@ -451,11 +461,15 @@ async fn import_image(
 ) -> AppResult<Json<ImportResult>> {
     let user_id = parse_user_id(&ctx)?;
     let mut images = Vec::new();
-    while let Some(field) = multipart.next_field().await
-        .map_err(|e| AppError::ImportTooManyImages)?
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_e| AppError::ImportTooManyImages)?
     {
         if field.name() == Some("image") {
-            let bytes = field.bytes().await
+            let bytes = field
+                .bytes()
+                .await
                 .map_err(|e| AppError::Internal(format!("import-image read field: {e}")))?;
             images.push(bytes);
             if images.len() > 10 {
@@ -484,12 +498,26 @@ pub fn router(state: AppState) -> Router<AppState> {
         // groups
         .route("/groups", get(list_groups).post(create_group))
         .route("/groups/reorder", put(reorder_groups))
-        .route("/groups/:id", axum::routing::patch(patch_group).delete(delete_group).put(patch_group))
+        .route(
+            "/groups/:id",
+            axum::routing::patch(patch_group)
+                .delete(delete_group)
+                .put(patch_group),
+        )
         .route("/groups/:id/clear", post(clear_group))
-        .route("/groups/:gid/members/:sym", post(add_member).delete(remove_member))
+        .route(
+            "/groups/:gid/members/:sym",
+            post(add_member).delete(remove_member),
+        )
         // imports — multipart caps: image 50MB / file 5MB
-        .route("/import-image", post(import_image).layer(DefaultBodyLimit::max(50 * 1024 * 1024)))
-        .route("/import-csv", post(import_csv).layer(DefaultBodyLimit::max(5 * 1024 * 1024)))
+        .route(
+            "/import-image",
+            post(import_image).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+        )
+        .route(
+            "/import-csv",
+            post(import_csv).layer(DefaultBodyLimit::max(5 * 1024 * 1024)),
+        )
         .route("/import-codes", post(import_codes))
         .route("/ocr-status", get(ocr_status))
         // Unmatched watchlist paths answer 501 `not_implemented` rather

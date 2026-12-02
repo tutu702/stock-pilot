@@ -93,8 +93,7 @@ async fn kline(
         metrics,
     };
     // The turnover rate needs the free-float share count.
-    let shares =
-        stocks::float_shares(&state.market, &code.symbol, redis.as_mut()).await;
+    let shares = stocks::float_shares(&state.market, &code.symbol, redis.as_mut()).await;
     let resp = svc
         .compute(
             &code,
@@ -160,7 +159,13 @@ async fn levels_route(
         profiles: &state.profiles,
     };
     let resp = svc
-        .compute(&code, days, q.from.as_deref(), q.to.as_deref(), redis.as_mut())
+        .compute(
+            &code,
+            days,
+            q.from.as_deref(),
+            q.to.as_deref(),
+            redis.as_mut(),
+        )
         .await?;
     Ok(Json(resp))
 }

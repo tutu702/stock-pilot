@@ -18,10 +18,8 @@
 //!      been emitted to the receiver, retries are not possible — the
 //!      stream propagates errors and closes.
 //!
-//!   3. Error mapping (SPEC §4.2):
-//!        60s idle → 504 `upstream.llm_timeout`
-//!        429      → 429 `upstream.llm_rate_limit`
-//!        other    → 502 `upstream.llm_error`
+//!   3. Error mapping (SPEC §4.2): 60s idle → 504 `upstream.llm_timeout`,
+//!      429 → 429 `upstream.llm_rate_limit`, other → 502 `upstream.llm_error`.
 //!
 //!   4. API keys: the trait takes `&str`, never `String`; nothing is
 //!      stored on the provider. Tracing explicitly redacts the key —
@@ -37,7 +35,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,6 +61,49 @@ pub struct ChatMessage {
     pub content: String,
     /// Tool-call id, only populated for `role = Tool`.
     pub tool_call_id: Option<String>,
+    /// Tool calls the assistant requested in this turn. Only populated for
+    /// `role = Assistant` — the field must be echoed back verbatim in the
+    /// next request so the provider can match the `role: Tool` replies to
+    /// the calls that produced them.
+    pub tool_calls: Option<Vec<ToolCallRef>>,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::System,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::User,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,6 +117,20 @@ pub struct ChatOptions {
     /// if present (the LLM endpoint itself doesn't accept a top-level
     /// `system` field).
     pub system_prompt: Option<String>,
+    /// The tool catalogue offered to the model. `None` (or an empty list)
+    /// keeps the request a plain chat completion — the model then cannot
+    /// request any tool call.
+    pub tools: Option<Vec<ToolSchema>>,
+}
+
+/// One function the model may call. Serialised into the OpenAI `tools`
+/// array as a `function` entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolSchema {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the argument object.
+    pub parameters: Value,
 }
 
 /// One event the consumer receives. The channel closes after `Done`
@@ -324,6 +378,10 @@ async fn stream_once(
     // in practice, so the idle timer only fires on a real hang.
     let mut stream = resp.bytes_stream();
     let mut buffer = String::new();
+    // Tool calls arrive as fragments and are only complete at the end of
+    // the round — they are accumulated here and emitted once the stream
+    // closes.
+    let mut calls = ToolCallAccumulator::default();
 
     loop {
         // Per-chunk idle timeout.
@@ -351,7 +409,7 @@ async fn stream_once(
         // accepted for servers that don't normalise.
         while let Some(frame) = take_frame(&mut buffer) {
             if let Some(event) = parse_sse_frame(&frame) {
-                match handle_sse_event(event, tx).await {
+                match handle_sse_event(event, tx, &mut calls).await {
                     FrameOutcome::Continue => {}
                     FrameOutcome::Closed => return StreamOutcome::Done,
                     FrameOutcome::Errored => return StreamOutcome::Done,
@@ -363,7 +421,15 @@ async fn stream_once(
     // Drain any trailing frame without a final blank line (spec allows).
     if !buffer.trim().is_empty() {
         if let Some(event) = parse_sse_frame(buffer.trim_end_matches('\n').trim_end_matches('\r')) {
-            let _ = handle_sse_event(event, tx).await;
+            let _ = handle_sse_event(event, tx, &mut calls).await;
+        }
+    }
+
+    // The stream closed without a usage chunk — flush whatever tool calls
+    // were accumulated so the consumer still sees them.
+    for call in calls.take() {
+        if tx.send(StreamEvent::ToolCall(call)).await.is_err() {
+            return StreamOutcome::Done;
         }
     }
 
@@ -372,7 +438,11 @@ async fn stream_once(
 
 /// `Continue` = keep streaming, `Closed` = model finished cleanly,
 /// `Errored` = model surfaced an error event (already pushed).
-async fn handle_sse_event(event: ParsedSseEvent, tx: &mpsc::Sender<StreamEvent>) -> FrameOutcome {
+async fn handle_sse_event(
+    event: ParsedSseEvent,
+    tx: &mpsc::Sender<StreamEvent>,
+    calls: &mut ToolCallAccumulator,
+) -> FrameOutcome {
     match event {
         ParsedSseEvent::Chunk {
             content,
@@ -385,20 +455,20 @@ async fn handle_sse_event(event: ParsedSseEvent, tx: &mpsc::Sender<StreamEvent>)
                     return FrameOutcome::Closed;
                 }
             }
-            for tc in tool_calls {
-                if tx
-                    .send(StreamEvent::ToolCall(ToolCallRef {
-                        id: tc.id,
-                        name: tc.name,
-                        arguments: tc.arguments,
-                    }))
-                    .await
-                    .is_err()
-                {
-                    return FrameOutcome::Closed;
-                }
+            // Tool calls arrive as fragments — accumulate them and emit the
+            // completed calls once the round ends (see `stream_once`).
+            for tc in &tool_calls {
+                calls.merge(tc);
             }
             if let Some(u) = usage {
+                // The finished tool calls must reach the consumer BEFORE
+                // the round is closed — the caller replies to them with
+                // `role: Tool` messages.
+                for call in calls.take() {
+                    if tx.send(StreamEvent::ToolCall(call)).await.is_err() {
+                        return FrameOutcome::Closed;
+                    }
+                }
                 if tx.send(StreamEvent::Done(u)).await.is_err() {
                     return FrameOutcome::Closed;
                 }
@@ -441,9 +511,99 @@ enum ParsedSseEvent {
 
 #[derive(Debug)]
 struct RawToolCall {
+    /// Position in the assistant message's `tool_calls` array.
+    index: usize,
     id: String,
     name: String,
-    arguments: Value,
+    /// Raw (still fragmentary) JSON text of the arguments.
+    arguments: String,
+}
+
+/// One tool call accumulated across the streaming fragments.
+#[derive(Debug, Default)]
+struct AccumToolCall {
+    /// Position in the assistant message's `tool_calls` array.
+    index: usize,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// The tool calls of the current round, accumulated across fragments.
+#[derive(Debug, Default)]
+struct ToolCallAccumulator {
+    calls: Vec<AccumToolCall>,
+}
+
+impl ToolCallAccumulator {
+    /// Merge one streaming fragment into the accumulator.
+    ///
+    /// Two quirks of the OpenAI-compatible ecosystem are handled here:
+    ///   * a gateway may send the *whole* call in one frame (arguments are
+    ///     already complete) instead of splitting them into fragments;
+    ///   * some gateways (Gemini-compatible) re-send parallel calls with
+    ///     the same `index` but a different `id` — that is a NEW call, not
+    ///     a continuation of the previous one. Merging them would splice
+    ///     two calls into one malformed name/arguments pair.
+    fn merge(&mut self, fragment: &RawToolCall) {
+        let same_index = self.calls.iter().position(|c| c.index == fragment.index);
+        match same_index {
+            Some(pos)
+                if !fragment.id.is_empty()
+                    && !self.calls[pos].id.is_empty()
+                    && self.calls[pos].id != fragment.id =>
+            {
+                // Same index, different id → a brand-new parallel call.
+                self.calls.push(AccumToolCall {
+                    index: fragment.index,
+                    id: fragment.id.clone(),
+                    name: fragment.name.clone(),
+                    arguments: fragment.arguments.clone(),
+                });
+            }
+            Some(pos) => {
+                let slot = &mut self.calls[pos];
+                if !fragment.id.is_empty() {
+                    slot.id = fragment.id.clone();
+                }
+                if !fragment.name.is_empty() {
+                    slot.name.push_str(&fragment.name);
+                }
+                slot.arguments.push_str(&fragment.arguments);
+            }
+            None => self.calls.push(AccumToolCall {
+                index: fragment.index,
+                id: fragment.id.clone(),
+                name: fragment.name.clone(),
+                arguments: fragment.arguments.clone(),
+            }),
+        }
+    }
+
+    /// Drain the accumulated calls into their wire representation.
+    ///
+    /// A call without an id gets a synthetic one — some gateways omit it,
+    /// and the `role: Tool` reply must reference *some* id.
+    fn take(&mut self) -> Vec<ToolCallRef> {
+        let calls = std::mem::take(&mut self.calls);
+        calls
+            .into_iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let arguments: Value = serde_json::from_str(&c.arguments)
+                    .unwrap_or_else(|_| Value::Object(Default::default()));
+                ToolCallRef {
+                    id: if c.id.is_empty() {
+                        format!("call_{n}")
+                    } else {
+                        c.id
+                    },
+                    name: c.name,
+                    arguments,
+                }
+            })
+            .collect()
+    }
 }
 
 /// Locate the next frame separator in `s`.
@@ -477,7 +637,6 @@ fn take_frame(buffer: &mut String) -> Option<String> {
 }
 
 fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
-    let mut event_name = "message".to_string();
     let mut data_lines: Vec<&str> = vec![];
 
     for line in frame.split('\n') {
@@ -496,10 +655,10 @@ fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
             }
             None => (line, ""),
         };
-        match field {
-            "event" => event_name = value.to_string(),
-            "data" => data_lines.push(value),
-            _ => {}
+        // Only the `data` field carries the payload; the `event` name is
+        // informational (OpenAI always uses `message`).
+        if field == "data" {
+            data_lines.push(value);
         }
     }
 
@@ -548,6 +707,7 @@ fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
         .map(|arr| {
             arr.iter()
                 .map(|tc| RawToolCall {
+                    index: tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
                     id: tc
                         .get("id")
                         .and_then(|x| x.as_str())
@@ -560,8 +720,9 @@ fn parse_sse_frame(frame: &str) -> Option<ParsedSseEvent> {
                         .to_string(),
                     arguments: tc
                         .pointer("/function/arguments")
-                        .cloned()
-                        .unwrap_or(Value::Null),
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 })
                 .collect()
         })
@@ -654,6 +815,26 @@ fn build_request_body(messages: &[ChatMessage], options: &ChatOptions) -> Value 
                 obj["tool_call_id"] = json!(id);
             }
         }
+        if let Some(calls) = &m.tool_calls {
+            if !calls.is_empty() {
+                obj["tool_calls"] = json!(calls
+                    .iter()
+                    .map(|c| json!({
+                        "id": c.id,
+                        "type": "function",
+                        "function": {
+                            "name": c.name,
+                            "arguments": c.arguments.to_string(),
+                        }
+                    }))
+                    .collect::<Vec<_>>());
+                // The OpenAI schema requires `content` to be null (not an
+                // empty string) on an assistant turn that only calls tools.
+                if m.content.is_empty() {
+                    obj["content"] = Value::Null;
+                }
+            }
+        }
         msgs.push(obj);
     }
 
@@ -668,6 +849,22 @@ fn build_request_body(messages: &[ChatMessage], options: &ChatOptions) -> Value 
     }
     if let Some(m) = options.max_tokens {
         body["max_tokens"] = json!(m);
+    }
+    if let Some(tools) = &options.tools {
+        if !tools.is_empty() {
+            body["tools"] = json!(tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                }))
+                .collect::<Vec<_>>());
+            body["tool_choice"] = json!("auto");
+        }
     }
     body
 }
@@ -875,6 +1072,7 @@ mod tests {
             role: ChatRole::User,
             content: "hi".into(),
             tool_call_id: None,
+            tool_calls: None,
         }];
         let opts = ChatOptions {
             base_url: "https://api.openai.com/v1".into(),
@@ -882,6 +1080,7 @@ mod tests {
             temperature: Some(0.7),
             max_tokens: Some(2048),
             system_prompt: Some("你是股小二".into()),
+            tools: None,
         };
         let body = build_request_body(&msgs, &opts);
         assert_eq!(body["model"], "gpt-4o-mini");
@@ -902,6 +1101,7 @@ mod tests {
             role: ChatRole::User,
             content: "hi".into(),
             tool_call_id: None,
+            tool_calls: None,
         }];
         let opts = ChatOptions {
             base_url: "".into(),

@@ -179,7 +179,11 @@ impl<'a> StockService<'a> {
         let points = self.market.intraday_on(&code.symbol, date).await?;
         if let Some(conn) = redis.as_mut() {
             if let Ok(payload) = serde_json::to_string(&points) {
-                let ttl = if is_today(date) { INTRADAY_TODAY_TTL } else { INTRADAY_PAST_TTL };
+                let ttl = if is_today(date) {
+                    INTRADAY_TODAY_TTL
+                } else {
+                    INTRADAY_PAST_TTL
+                };
                 let _: redis::RedisResult<()> = conn.set_ex(&cache_key, payload, ttl).await;
             }
         }
@@ -231,9 +235,15 @@ impl<'a> StockService<'a> {
 
         let market_cap = price.zip(financials.total_shares).map(|(p, s)| p * s);
         let float_cap = price.zip(financials.float_shares).map(|(p, s)| p * s);
-        let pe = price.zip(financials.eps).and_then(|(p, e)| (e > 0.0).then_some(p / e));
-        let pb = price.zip(financials.bps).and_then(|(p, b)| (b > 0.0).then_some(p / b));
-        let ps = market_cap.zip(financials.revenue).and_then(|(m, r)| (r > 0.0).then_some(m / r));
+        let pe = price
+            .zip(financials.eps)
+            .and_then(|(p, e)| (e > 0.0).then_some(p / e));
+        let pb = price
+            .zip(financials.bps)
+            .and_then(|(p, b)| (b > 0.0).then_some(p / b));
+        let ps = market_cap
+            .zip(financials.revenue)
+            .and_then(|(m, r)| (r > 0.0).then_some(m / r));
 
         Ok(Fundamentals {
             name: profile.name,
@@ -416,6 +426,9 @@ mod tests {
     fn unknown_code_reports_not_found() {
         let profiles = service_with(vec![profile("300285", "国瓷材料")]);
         let code = crate::models::codes::normalize("600519").unwrap();
-        assert!(matches!(find_profile(&profiles, &code), Err(AppError::NotFoundStock)));
+        assert!(matches!(
+            find_profile(&profiles, &code),
+            Err(AppError::NotFoundStock)
+        ));
     }
 }

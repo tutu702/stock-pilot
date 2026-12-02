@@ -90,10 +90,7 @@ async fn login(app: axum::Router, email: &str) -> (StatusCode, String) {
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     let (status, body) = body_json(resp).await;
-    let token = body["access_token"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let token = body["access_token"].as_str().unwrap_or("").to_string();
     (status, token)
 }
 
@@ -208,7 +205,11 @@ async fn e2e_enqueue_poll_assert_metrics_and_pdf() {
         .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert!(ct.to_str().unwrap().starts_with("application/pdf"));
-    assert!(bytes.len() > 10 * 1024, "pdf too small: {} bytes", bytes.len());
+    assert!(
+        bytes.len() > 10 * 1024,
+        "pdf too small: {} bytes",
+        bytes.len()
+    );
     assert!(bytes.starts_with(b"%PDF-1.4"), "missing PDF magic header");
 
     // Owner-scoped delete — a second user must get 403.
@@ -321,7 +322,11 @@ async fn unit_render_pdf_size_floor() {
             .map(|i| TradeRowDto {
                 ts: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + chrono::Duration::days(i),
                 code: "SH600519".into(),
-                side: if i % 2 == 0 { "buy".into() } else { "sell".into() },
+                side: if i % 2 == 0 {
+                    "buy".into()
+                } else {
+                    "sell".into()
+                },
                 price: metric_4dp(1800.0),
                 qty: 100,
                 pnl: metric_4dp(50.0),
@@ -330,7 +335,10 @@ async fn unit_render_pdf_size_floor() {
             .collect(),
         heatmap: serde_json::json!({}),
     };
-    let bytes =
-        stock_pilot::services::backtest::render_pdf(&task, &report);
-    assert!(bytes.len() > 10 * 1024, "pdf too small: {} bytes", bytes.len());
+    let bytes = stock_pilot::services::backtest::render_pdf(&task, &report);
+    assert!(
+        bytes.len() > 10 * 1024,
+        "pdf too small: {} bytes",
+        bytes.len()
+    );
 }

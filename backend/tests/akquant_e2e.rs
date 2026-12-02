@@ -99,7 +99,10 @@ async fn e2e_breakout_one_year_fixture_within_1pct_of_baseline() {
     // assert the report shape is well-formed.
     assert!(!report.equity_curve.is_empty());
     assert_eq!(report.metrics.max_drawdown.is_sign_negative(), true);
-    assert!(report.metrics.trade_count > 0, "fixture should produce trades");
+    assert!(
+        report.metrics.trade_count > 0,
+        "fixture should produce trades"
+    );
 }
 
 #[tokio::test]
@@ -145,8 +148,7 @@ async fn unit_adapter_exposes_trait_and_swappable_engine() {
             _period: &str,
             _from: NaiveDate,
             _to: NaiveDate,
-        ) -> stock_pilot::error::AppResult<Vec<stock_pilot::adapters::akquant::BarSeries>>
-        {
+        ) -> stock_pilot::error::AppResult<Vec<stock_pilot::adapters::akquant::BarSeries>> {
             Ok(Vec::new())
         }
         async fn run(
@@ -155,8 +157,7 @@ async fn unit_adapter_exposes_trait_and_swappable_engine() {
             _bars: &[stock_pilot::adapters::akquant::BarSeries],
             _cfg: &BacktestConfig,
             _progress: Option<mpsc::UnboundedSender<u8>>,
-        ) -> stock_pilot::error::AppResult<stock_pilot::adapters::akquant::BacktestReport>
-        {
+        ) -> stock_pilot::error::AppResult<stock_pilot::adapters::akquant::BacktestReport> {
             Err(stock_pilot::error::AppError::Internal(
                 "akquant: noop".into(),
             ))
@@ -165,12 +166,7 @@ async fn unit_adapter_exposes_trait_and_swappable_engine() {
 
     let adapter = AkquantAdapter::with_engine(std::sync::Arc::new(NoopEngine), 2);
     let res = adapter
-        .run(
-            &breakout_strategy(),
-            &[],
-            &default_config(),
-            None,
-        )
+        .run(&breakout_strategy(), &[], &default_config(), None)
         .await;
     let err = res.expect_err("noop should fail");
     assert_eq!(

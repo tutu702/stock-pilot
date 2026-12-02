@@ -75,7 +75,8 @@ impl From<MessageRow> for MessageDto {
     fn from(r: MessageRow) -> Self {
         Self {
             id: r.id,
-            category: MessageCategory::from_str(&r.category).unwrap_or(MessageCategory::SystemError),
+            category: MessageCategory::from_str(&r.category)
+                .unwrap_or(MessageCategory::SystemError),
             title: r.title,
             body: r.body,
             link: r.link,

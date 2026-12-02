@@ -45,7 +45,11 @@ async fn make_user(pool: &sqlx::PgPool, email: &str) -> Uuid {
 async fn seed(pool: &sqlx::PgPool, user_id: Uuid, n: u32) -> Vec<Uuid> {
     let mut ids = Vec::with_capacity(n as usize);
     for i in 0..n {
-        let cat = if i % 2 == 0 { "backtest_done" } else { "system_error" };
+        let cat = if i % 2 == 0 {
+            "backtest_done"
+        } else {
+            "system_error"
+        };
         let id: (Uuid,) = sqlx::query_as(
             "INSERT INTO notifications (user_id, category, title, body, link, created_at)
              VALUES ($1, $2, $3, $4, $5, now() - ($6 || ' seconds')::interval)
@@ -193,7 +197,11 @@ async fn e2e_read_all_only_touches_callers_messages() {
     let resp = app.clone().oneshot(req).await.unwrap();
     let (_, body) = body_json(resp).await;
     let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3, "5 alternating → 3 system_error + 2 backtest_done");
+    assert_eq!(
+        items.len(),
+        3,
+        "5 alternating → 3 system_error + 2 backtest_done"
+    );
 
     // Cross-user PATCH → 403 (we expose ForbiddenNotOwner for AC §1
     // invariant).

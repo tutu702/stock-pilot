@@ -25,8 +25,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::news::{
-    CreateSubscriptionRequest, IngestItem, IngestPayload, NewsCategory, NewsDetailDto,
-    NewsItemDto, NewsListResponse, NewsRow, NewsSubscriptionDto, SubscriptionListResponse,
+    CreateSubscriptionRequest, IngestItem, IngestPayload, NewsCategory, NewsDetailDto, NewsItemDto,
+    NewsListResponse, NewsRow, NewsSubscriptionDto, SubscriptionListResponse,
     ValidatedSubscription,
 };
 
@@ -164,7 +164,10 @@ pub async fn create_subscription(
     user_id: Uuid,
     req: CreateSubscriptionRequest,
 ) -> AppResult<NewsSubscriptionDto> {
-    let ValidatedSubscription { keyword, categories } = req.validate()?;
+    let ValidatedSubscription {
+        keyword,
+        categories,
+    } = req.validate()?;
     let cat_strs: Vec<&str> = categories.iter().map(|c| c.as_str()).collect();
 
     // ON CONFLICT — duplicate keyword returns the existing row.
@@ -194,14 +197,12 @@ pub async fn create_subscription(
 }
 
 pub async fn delete_subscription(db: &PgPool, user_id: Uuid, sub_id: Uuid) -> AppResult<()> {
-    let res = sqlx::query(
-        "DELETE FROM news_subscriptions WHERE id = $1 AND user_id = $2",
-    )
-    .bind(sub_id)
-    .bind(user_id)
-    .execute(db)
-    .await
-    .map_err(|e| AppError::Internal(format!("news sub delete: {e}")))?;
+    let res = sqlx::query("DELETE FROM news_subscriptions WHERE id = $1 AND user_id = $2")
+        .bind(sub_id)
+        .bind(user_id)
+        .execute(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("news sub delete: {e}")))?;
     if res.rows_affected() == 0 {
         return Err(AppError::ForbiddenNotOwner);
     }
@@ -230,11 +231,9 @@ async fn augment_from_text(db: &PgPool, text: &str, codes: &mut HashSet<String>)
     //    from `stock_basic` and look for exact substring matches.
     //    Cheap because the rows are tiny (< <10k) and the cache lives
     //    only for the lifetime of the request.
-    let profiles: Vec<(String, String)> = match sqlx::query_as(
-        "SELECT code, name FROM stock_basic",
-    )
-    .fetch_all(db)
-    .await
+    let profiles: Vec<(String, String)> = match sqlx::query_as("SELECT code, name FROM stock_basic")
+        .fetch_all(db)
+        .await
     {
         Ok(v) => v,
         Err(e) => {
@@ -339,12 +338,11 @@ async fn insert_one(db: &PgPool, item: IngestItem) -> AppResult<bool> {
 
 /// Read a JSON fixture from disk and ingest. Used by `bin/ingest_news`.
 pub async fn ingest_from_file(db: &PgPool, path: &Path) -> AppResult<u64> {
-    let bytes = tokio::fs::read(path).await.map_err(|e| {
-        AppError::Internal(format!("ingest_news: read {}: {e}", path.display()))
-    })?;
-    let payload: IngestPayload = serde_json::from_slice(&bytes).map_err(|e| {
-        AppError::Internal(format!("ingest_news: parse {}: {e}", path.display()))
-    })?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| AppError::Internal(format!("ingest_news: read {}: {e}", path.display())))?;
+    let payload: IngestPayload = serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::Internal(format!("ingest_news: parse {}: {e}", path.display())))?;
     ingest_batch(db, payload).await
 }
 
@@ -358,7 +356,11 @@ mod tests {
 
     #[test]
     fn category_round_trip() {
-        for c in [NewsCategory::Flash, NewsCategory::Almanac, NewsCategory::Report] {
+        for c in [
+            NewsCategory::Flash,
+            NewsCategory::Almanac,
+            NewsCategory::Report,
+        ] {
             assert_eq!(NewsCategory::from_str(c.as_str()).unwrap(), c);
         }
         assert!(NewsCategory::from_str("bogus").is_err());
@@ -392,7 +394,11 @@ mod tests {
     fn subscription_validation_dedupes_categories() {
         let req = CreateSubscriptionRequest {
             keyword: "x".into(),
-            categories: vec![NewsCategory::Flash, NewsCategory::Report, NewsCategory::Flash],
+            categories: vec![
+                NewsCategory::Flash,
+                NewsCategory::Report,
+                NewsCategory::Flash,
+            ],
         };
         let v = req.validate().unwrap();
         assert_eq!(v.categories.len(), 2, "duplicates removed");
@@ -436,7 +442,8 @@ mod tests {
 
     #[test]
     fn ingest_payload_deserialises_minimal_shape() {
-        let json = r#"{"items":[{"category":"flash","title":"x","published_at":"2026-01-01T00:00:00Z"}]}"#;
+        let json =
+            r#"{"items":[{"category":"flash","title":"x","published_at":"2026-01-01T00:00:00Z"}]}"#;
         let v: Value = serde_json::from_str(json).unwrap();
         let payload: IngestPayload = serde_json::from_value(v).unwrap();
         assert_eq!(payload.items.len(), 1);

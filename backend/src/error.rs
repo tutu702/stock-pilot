@@ -43,6 +43,9 @@ pub enum AppError {
     #[error("策略配置不合法：{0}")]
     ValidationStrategyConfig(String),
 
+    #[error("提示词过长：最多 {0} 字符")]
+    ValidationPromptTooLong(usize),
+
     #[error("策略加载失败：{0}")]
     StrategyLoadFailed(String),
 
@@ -80,6 +83,9 @@ pub enum AppError {
 
     #[error("未配置 AI API Key")]
     ForbiddenAiKeyMissing,
+
+    #[error("该功能在当前部署中未启用")]
+    FeatureDisabled,
 
     // --- not_found.* (404) --------------------------------------------------
     #[error("股票代码不存在")]
@@ -150,6 +156,7 @@ impl AppError {
             Self::ValidationRequired => "validation.required",
             Self::ValidationOutOfRange => "validation.out_of_range",
             Self::ValidationStrategyConfig(_) => "validation.strategy_config",
+            Self::ValidationPromptTooLong(_) => "validation.prompt_too_long",
             Self::StrategyLoadFailed(_) => "strategy.load_failed",
             Self::StrategyNoMarketData => "strategy.no_market_data",
 
@@ -164,6 +171,7 @@ impl AppError {
 
             Self::ForbiddenNotOwner => "forbidden.not_owner",
             Self::ForbiddenAiKeyMissing => "forbidden.ai_key_missing",
+            Self::FeatureDisabled => "feature.disabled",
 
             Self::NotFoundStock => "not_found.stock",
             Self::NotFoundStrategy => "not_found.strategy",
@@ -199,6 +207,7 @@ impl AppError {
             | Self::ValidationRequired
             | Self::ValidationOutOfRange
             | Self::ValidationStrategyConfig(_)
+            | Self::ValidationPromptTooLong(_)
             | Self::StrategyLoadFailed(_)
             | Self::StrategyNoMarketData
             | Self::AuthCodeExpired
@@ -212,7 +221,7 @@ impl AppError {
             | Self::AuthRefreshInvalid => StatusCode::UNAUTHORIZED,
 
             // 403
-            Self::ForbiddenNotOwner => StatusCode::FORBIDDEN,
+            Self::ForbiddenNotOwner | Self::FeatureDisabled => StatusCode::FORBIDDEN,
 
             // 404
             Self::NotFoundStock
@@ -327,6 +336,11 @@ mod tests {
                 400,
             ),
             (
+                AppError::ValidationPromptTooLong(32_000),
+                "validation.prompt_too_long",
+                400,
+            ),
+            (
                 AppError::StrategyLoadFailed("bad".into()),
                 "strategy.load_failed",
                 400,
@@ -358,6 +372,7 @@ mod tests {
                 "forbidden.ai_key_missing",
                 400,
             ),
+            (AppError::FeatureDisabled, "feature.disabled", 403),
             (AppError::NotFoundStock, "not_found.stock", 404),
             (AppError::NotFoundStrategy, "not_found.strategy", 404),
             (
@@ -393,8 +408,8 @@ mod tests {
                 err
             );
         }
-        // 29 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
-        assert_eq!(cases.len(), 29);
+        // 31 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
+        assert_eq!(cases.len(), 31);
     }
 
     #[test]

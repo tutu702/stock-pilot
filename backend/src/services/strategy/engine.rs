@@ -155,8 +155,9 @@ pub async fn prepare(
     let config = resolve_config(&def, &stored, req.params.as_ref());
 
     let as_of = match &req.as_of {
-        Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-            .map_err(|_| AppError::ValidationRequired)?,
+        Some(raw) => {
+            NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| AppError::ValidationRequired)?
+        }
         None => data::latest_trade_date(db)
             .await?
             .ok_or(AppError::StrategyNoMarketData)?,
@@ -179,13 +180,8 @@ pub async fn run(
     req: &RunRequest,
 ) -> AppResult<RunOutcome> {
     let prepared = prepare(db, registry, user_id, req).await?;
-    let market = data::load_window(
-        db,
-        prepared.as_of,
-        prepared.bars,
-        &prepared.def.asset_types,
-    )
-    .await?;
+    let market =
+        data::load_window(db, prepared.as_of, prepared.bars, &prepared.def.asset_types).await?;
     run_with_market(db, user_id, req, &prepared, &market).await
 }
 
@@ -223,11 +219,7 @@ pub async fn run_with_market(
         .filter(|n| *n > 0)
         .or(req.limit)
         .unwrap_or(usize::MAX);
-    let rows: Vec<StrategyRow> = scored
-        .into_iter()
-        .take(limit)
-        .map(|(row, _)| row)
-        .collect();
+    let rows: Vec<StrategyRow> = scored.into_iter().take(limit).map(|(row, _)| row).collect();
 
     let elapsed_ms = started.elapsed().as_millis() as i64;
     let result = RunOutcome {
@@ -482,10 +474,12 @@ fn sort_rows(rows: &mut [(StrategyRow, f64)], order_by: &str, descending: bool) 
     rows.sort_by(|a, b| {
         let ka = key_of(&a.0, a.1);
         let kb = key_of(&b.0, b.1);
-        let ordering = ka
-            .partial_cmp(&kb)
-            .unwrap_or(std::cmp::Ordering::Equal);
-        let ordering = if descending { ordering.reverse() } else { ordering };
+        let ordering = ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal);
+        let ordering = if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        };
         ordering.then_with(|| a.0.code.cmp(&b.0.code))
     });
 }
@@ -543,7 +537,10 @@ mod tests {
     fn request_parameters_win_over_stored_ones() {
         let d = def();
         let stored = OverridePayload {
-            params: Some(BTreeMap::from([("period".to_string(), serde_json::json!(10))])),
+            params: Some(BTreeMap::from([(
+                "period".to_string(),
+                serde_json::json!(10),
+            )])),
             ..Default::default()
         };
         let request = BTreeMap::from([("period".to_string(), serde_json::json!(30))]);

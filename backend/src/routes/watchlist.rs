@@ -85,7 +85,7 @@ pub fn make_service_mut(state: &AppState) -> WatchlistService<'_> {
         db: &state.db,
         quotes: &state.quotes,
         redis: state.redis.clone(),
-        market: &state.market,
+        resolver: &state.data_sources,
     }
 }
 
@@ -154,7 +154,7 @@ async fn metrics(
     let symbols: Vec<String> = resolved.iter().map(|(_, s)| s.clone()).collect();
     let mut redis = state.redis.clone();
     let by_symbol = daily_metrics::load_many(
-        &state.market,
+        &state.data_sources,
         redis.as_mut(),
         &symbols,
         &live_volumes,

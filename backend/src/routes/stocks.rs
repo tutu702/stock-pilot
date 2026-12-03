@@ -14,6 +14,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize as SerdeDeserialize;
+use std::time::Duration;
 
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::UserContext;
@@ -24,6 +25,16 @@ use crate::services::kline::{self, KlineService};
 use crate::services::levels::{self, LevelsService, DEFAULT_DAYS};
 use crate::services::stocks::{self, StockDetail};
 use crate::state::AppState;
+
+/// 个股详情端点的**总时限**。
+///
+/// ★ 请求挂着不会报错, 只会「一直没有响应」—— 反向代理(Vite / nginx)
+///   等不到就自己掐断连接, 浏览器看到的是 `500 Internal Server Error`
+///   (`text/plain`), 而不是本项目的 JSON 错误信封。这类错误在 DevTools
+///   里看不出是哪一环超时了, 排查成本极高。
+///   所以这里给整个详情链路一个硬时限: 超了就按「上游超时」回一条
+///   正常格式的错误, 页面显示原因, 而不是白屏。
+const DETAIL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -72,7 +83,15 @@ async fn detail(
     let user_id = uuid::Uuid::parse_str(&ctx.user_id).map_err(|_| AppError::AuthTokenExpired)?;
     let mut redis = state.redis.clone();
     let svc = stocks::make_service(&state);
-    let detail = svc.detail(&code, user_id, redis.as_mut()).await?;
+    let detail = tokio::time::timeout(DETAIL_TIMEOUT, svc.detail(&code, user_id, redis.as_mut()))
+        .await
+        .map_err(|_| {
+            tracing::warn!(code = %code.bare, "个股详情超时 —— 上游/数据库没有在时限内返回");
+            AppError::UpstreamDataSource(format!(
+                "个股数据加载超时（{} 秒）—— 上游行情没有及时返回",
+                DETAIL_TIMEOUT.as_secs()
+            ))
+        })??;
     Ok(Json(detail))
 }
 
@@ -89,11 +108,11 @@ async fn kline(
     let mut redis = state.redis.clone();
     let metrics = state.kline_metrics.clone();
     let svc = KlineService {
-        market: &state.market,
+        resolver: &state.data_sources,
         metrics,
     };
     // The turnover rate needs the free-float share count.
-    let shares = stocks::float_shares(&state.market, &code.symbol, redis.as_mut()).await;
+    let shares = stocks::float_shares(&state.data_sources, &code.symbol, redis.as_mut()).await;
     let resp = svc
         .compute(
             &code,
@@ -154,9 +173,10 @@ async fn levels_route(
     let days = q.days.unwrap_or(DEFAULT_DAYS);
     let mut redis = state.redis.clone();
     let svc = LevelsService {
-        market: &state.market,
+        resolver: &state.data_sources,
         metrics: state.kline_metrics.clone(),
         profiles: &state.profiles,
+        db: &state.db,
     };
     let resp = svc
         .compute(

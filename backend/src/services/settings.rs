@@ -1,11 +1,9 @@
 //! Per-user settings service (Issue #5).
 //!
-//! 5 buckets per PRD §5.9 + SPEC §3.2 / §4.10:
+//! 4 buckets per PRD §5.9 + SPEC §3.2 / §4.10:
 //!   * account       — nickname + avatar URL (stored on `users`)
 //!   * preference    — theme / language / refresh_interval / default_watchlist_group
-//!   * ai_config     — provider / encrypted api_key / base_url / model / temperature /
-//!                      max_tokens / system_prompt
-//!   * data_source   — primary (default "tickflow") + optional fallback + rate_limit_rpm
+//!   * ai_config     — provider / encrypted api_key / base_url / model / temperature / max_tokens / system_prompt
 //!   * risk          — risk_acknowledged_at (set by separate `/risk-ack` endpoint)
 //!
 //! Acceptance (Issue #5 AC):
@@ -39,8 +37,6 @@ const DEFAULT_LANGUAGE: &str = "zh-CN";
 #[allow(dead_code)]
 const DEFAULT_REFRESH_INTERVAL: i32 = 3;
 #[allow(dead_code)]
-const DEFAULT_DATA_SOURCE_PRIMARY: &str = "tickflow";
-#[allow(dead_code)]
 const DEFAULT_AI_TEMPERATURE: f64 = 0.70;
 #[allow(dead_code)]
 const DEFAULT_AI_MAX_TOKENS: i32 = 2048;
@@ -70,9 +66,6 @@ struct SettingsRow {
     ai_system_prompt: Option<String>,
     ai_user_agent: Option<String>,
     ai_context_window: Option<i32>,
-    data_source_primary: String,
-    data_source_fallback: Option<String>,
-    data_source_rate_limit_rpm: Option<i32>,
     risk_acknowledged_at: Option<DateTime<Utc>>,
 }
 
@@ -102,11 +95,6 @@ impl SettingsRow {
                 user_agent: self.ai_user_agent.clone(),
                 context_window: self.ai_context_window,
             },
-            data_source: DataSourceSettings {
-                primary: self.data_source_primary.clone(),
-                fallback: self.data_source_fallback.clone(),
-                rate_limit_rpm: self.data_source_rate_limit_rpm,
-            },
             risk_acknowledged_at: self.risk_acknowledged_at,
         }
     }
@@ -121,7 +109,6 @@ pub struct SettingsDto {
     pub account: AccountSettings,
     pub preference: PreferenceSettings,
     pub ai_config: AiConfigPublic,
-    pub data_source: DataSourceSettings,
     pub risk_acknowledged_at: Option<DateTime<Utc>>,
 }
 
@@ -154,13 +141,6 @@ pub struct AiConfigPublic {
     pub context_window: Option<i32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct DataSourceSettings {
-    pub primary: String,
-    pub fallback: Option<String>,
-    pub rate_limit_rpm: Option<i32>,
-}
-
 // ============================================================================
 // PATCH input — every top-level key is optional. Each leaf is `Option<T>`:
 //   * field absent  → no change
@@ -176,8 +156,6 @@ pub struct SettingsPatch {
     pub preference: Option<PreferencePatch>,
     #[serde(default)]
     pub ai_config: Option<AiConfigPatch>,
-    #[serde(default)]
-    pub data_source: Option<DataSourcePatch>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -227,17 +205,6 @@ pub struct AiConfigPatch {
     pub context_window: Option<i32>,
     #[serde(default)]
     pub clear_context_window: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct DataSourcePatch {
-    pub primary: Option<String>,
-    pub fallback: Option<String>,
-    #[serde(default)]
-    pub clear_fallback: bool,
-    pub rate_limit_rpm: Option<i32>,
-    #[serde(default)]
-    pub clear_rate_limit_rpm: bool,
 }
 
 // ============================================================================
@@ -340,14 +307,6 @@ pub async fn patch(
             }
         }
     }
-    if let Some(ds) = input.data_source.as_ref() {
-        if let Some(p) = &ds.primary {
-            if !["tickflow", "wind", "choice"].contains(&p.as_str()) {
-                return Err(AppError::ValidationRequired);
-            }
-        }
-    }
-
     // 2) Lazy-create the row so we can patch an empty user without races.
     sqlx::query("INSERT INTO settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
         .bind(user_id)
@@ -507,40 +466,6 @@ pub async fn patch(
         .map_err(|e| AppError::Internal(format!("ai update: {e}")))?;
     }
 
-    if let Some(ds) = &input.data_source {
-        let set_fb = ds.fallback.as_deref();
-        let clear_fb = ds.clear_fallback && set_fb.is_none();
-        let rpm_value = ds.rate_limit_rpm;
-        let clear_rpm = ds.clear_rate_limit_rpm && rpm_value.is_none();
-
-        sqlx::query(
-            "UPDATE settings SET
-                data_source_primary       = COALESCE($2, data_source_primary),
-                data_source_fallback      = CASE
-                                                WHEN $3::bool THEN NULL
-                                                WHEN $4 THEN $5
-                                                ELSE data_source_fallback
-                                             END,
-                data_source_rate_limit_rpm = CASE
-                                                WHEN $6::bool THEN NULL
-                                                WHEN $7 THEN $8
-                                                ELSE data_source_rate_limit_rpm
-                                             END
-             WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .bind(&ds.primary)
-        .bind(clear_fb)
-        .bind(set_fb.is_some())
-        .bind(set_fb.unwrap_or(""))
-        .bind(clear_rpm)
-        .bind(rpm_value.is_some())
-        .bind(rpm_value)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AppError::Internal(format!("ds update: {e}")))?;
-    }
-
     tx.commit()
         .await
         .map_err(|e| AppError::Internal(format!("tx commit: {e}")))?;
@@ -658,7 +583,6 @@ const SQL_SELECT: &str = r#"
            CAST(ai_temperature AS float8) AS ai_temperature,
            ai_max_tokens, ai_system_prompt,
            ai_user_agent, ai_context_window,
-           data_source_primary, data_source_fallback, data_source_rate_limit_rpm,
            risk_acknowledged_at
     FROM settings WHERE user_id = $1
 "#;
@@ -680,7 +604,6 @@ mod tests {
         assert_eq!(DEFAULT_THEME, "system");
         assert_eq!(DEFAULT_LANGUAGE, "zh-CN");
         assert_eq!(DEFAULT_REFRESH_INTERVAL, 3);
-        assert_eq!(DEFAULT_DATA_SOURCE_PRIMARY, "tickflow");
         assert!((DEFAULT_AI_TEMPERATURE - 0.70).abs() < 1e-9);
         assert_eq!(DEFAULT_AI_MAX_TOKENS, 2048);
     }
@@ -692,7 +615,6 @@ mod tests {
         assert!(p.account.is_none());
         assert!(p.preference.is_none());
         assert!(p.ai_config.is_none());
-        assert!(p.data_source.is_none());
     }
 
     #[test]
@@ -750,11 +672,6 @@ mod tests {
                 system_prompt: None,
                 user_agent: None,
                 context_window: None,
-            },
-            data_source: DataSourceSettings {
-                primary: "tickflow".into(),
-                fallback: None,
-                rate_limit_rpm: None,
             },
             risk_acknowledged_at: None,
         };

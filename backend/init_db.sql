@@ -250,9 +250,7 @@ CREATE TABLE settings (
     -- Provider-declared context window (input tokens); informational, not
     -- enforced server-side. Stored so the UI can show the model's limit.
     ai_context_window       int           CHECK (ai_context_window IS NULL OR ai_context_window BETWEEN 1 AND 2000000),
-    data_source_primary     varchar(32)   NOT NULL DEFAULT 'tickflow',
-    data_source_fallback    varchar(32),
-    data_source_rate_limit_rpm int,
+
     risk_acknowledged_at    timestamptz,
     updated_at              timestamptz   NOT NULL DEFAULT now()
 );
@@ -448,6 +446,24 @@ CREATE TABLE instrument_profile (
 
 CREATE INDEX idx_instrument_profile_asset ON instrument_profile (asset_type);
 
+-- ---------- data_source_route -------------------------------------------
+-- 数据源路由偏好(部署级)。capability 是能力 id, 共 7 档:
+-- daily | adj_factor | realtime | minute | depth5 | financial | full_minute
+-- (与能力矩阵的 id、PUT /data-sources/routes 的 body 键同名同值)
+CREATE TABLE data_source_route (
+    capability varchar(32)  PRIMARY KEY,
+    provider   varchar(32)  NOT NULL,
+    updated_at timestamptz  NOT NULL DEFAULT now()
+);
+
+-- ---------- data_source_credential ---------------------------------------
+-- 数据源凭据(部署级)。API Key 用 AES-256-GCM 加密落库, 永不存明文。
+CREATE TABLE data_source_credential (
+    name          varchar(32) PRIMARY KEY,
+    api_key_cipher bytea,
+    api_key_iv     bytea,
+    updated_at    timestamptz  NOT NULL DEFAULT now()
+);
 -- ---------- strategy_overrides — 每个用户的策略参数覆盖 --------------------
 
 CREATE TABLE strategy_overrides (

@@ -20,12 +20,16 @@ use dashmap::DashMap;
 use redis::AsyncCommands;
 use tracing::{debug, error, info, warn};
 
-use crate::adapters::tickflow::{MarketHealth, MarketSource};
+use crate::adapters::provider::Dataset;
+use crate::adapters::tickflow::MarketHealth;
 use crate::error::AppError;
 use crate::models::market::{Quote, CST};
+use crate::services::data_source::DataSourceResolver;
 
 /// Refresh interval while a session is open.
-const TICK_SECONDS: Duration = Duration::from_secs(3);
+///
+/// 行情实时性要求不高 —— 统一 4 次/分钟(15s)。
+const TICK_SECONDS: Duration = Duration::from_secs(15);
 /// Sleep between checks outside trading hours.
 const IDLE_SECONDS: Duration = Duration::from_secs(60);
 /// Cap on consecutive upstream failures before we flip to degraded.
@@ -34,7 +38,10 @@ const DEGRADED_AFTER_FAILURES: u32 = 3;
 /// the default market watchlist.
 const TOP_N: u32 = 200;
 /// Redis TTL for `market:snapshot:{code}`.
-const REDIS_TTL_SECONDS: u64 = 5;
+///
+/// 必须覆盖采样周期(15s) —— 否则下一轮之前键就过期,
+/// WS / 个股页 / 自选列会读到空值。
+const REDIS_TTL_SECONDS: u64 = 20;
 
 /// Concurrency-safe health flag. Wrapped in `Arc` and shared between the
 /// sampler (writer) and the routes (reader).
@@ -100,15 +107,16 @@ pub fn new_quote_cache() -> QuoteCache {
 /// (used in tests / Redis-less dev). When `Some`, each successful snapshot
 /// also publishes to `market:snapshot:{code}` with a 5s TTL.
 pub async fn run(
-    source: Arc<dyn MarketSource>,
+    resolver: Arc<DataSourceResolver>,
     cache: QuoteCache,
     health: Arc<AtomicMarketHealth>,
     redis: Option<redis::aio::ConnectionManager>,
+    bus: crate::routes::ws::MarketBroadcaster,
 ) {
     info!("market sampler started");
     loop {
-        let mut redis_ref = redis.as_ref().map(|c| c.clone());
-        match drive_one_tick(&*source, &cache, &health, redis_ref.as_mut()).await {
+        let mut redis_ref = redis.clone();
+        match drive_one_tick(&resolver, &cache, &health, redis_ref.as_mut(), &bus).await {
             TickOutcome::Active => tokio::time::sleep(TICK_SECONDS).await,
             TickOutcome::Idle => tokio::time::sleep(IDLE_SECONDS).await,
             TickOutcome::DegradedSleep => tokio::time::sleep(IDLE_SECONDS).await,
@@ -128,11 +136,20 @@ enum TickOutcome {
 }
 
 async fn drive_one_tick(
-    source: &dyn MarketSource,
+    resolver: &DataSourceResolver,
     cache: &QuoteCache,
     health: &Arc<AtomicMarketHealth>,
     redis: Option<&mut redis::aio::ConnectionManager>,
+    bus: &crate::routes::ws::MarketBroadcaster,
 ) -> TickOutcome {
+    // 0. Resolve the source that serves the realtime dataset. The routing
+    //    table can change at runtime, so this runs every tick.
+    let Some(source) = resolver.resolve(Dataset::Realtime).await else {
+        warn!("没有数据源能提供实时行情能力");
+        health.record_failure();
+        return TickOutcome::DegradedSleep;
+    };
+
     // 1. Ask the upstream whether the market is open. If we can't even reach
     //    it, that's a failure to record.
     let status = match source.status().await {
@@ -165,12 +182,33 @@ async fn drive_one_tick(
     // 4. Pull top-N snapshot, write through to DashMap + Redis.
     match source.snapshot(TOP_N).await {
         Ok(quotes) => {
+            // 先比出「**真变了的**」那些 —— 必须在写缓存之前比, 否则比的是新值。
+            //
+            // ★ 每 tick 把 TOP_N(200) 条全推一遍 = 每分钟 800 条 SSE 事件;
+            //   前端每条事件都会触发一次自选表刷新 —— 那是请求风暴, 还会把
+            //   60 次/分钟的限流打爆(连带个股详情都拿不到数据)。
+            let changed: Vec<&Quote> = quotes.iter().filter(|q| quote_changed(cache, q)).collect();
             if let Err(e) = write_through(cache, redis, &quotes).await {
                 error!(err = %e, "snapshot write-through failed");
                 health.record_failure();
             } else {
                 health.record_success();
                 debug!(count = quotes.len(), "snapshot refreshed");
+                // 5. 推给实时通道(SSE / WS)—— **只推变了的那些**。
+                //    总线满了就丢 —— 推送不能拖慢采样。
+                debug!(
+                    changed = changed.len(),
+                    "quotes changed since the last tick"
+                );
+                for q in changed {
+                    let Ok(data) = serde_json::to_value(q) else {
+                        continue;
+                    };
+                    bus.send(crate::routes::ws::MarketEvent::Quote {
+                        code: q.code.clone(),
+                        data,
+                    });
+                }
             }
             TickOutcome::Active
         }
@@ -183,6 +221,16 @@ async fn drive_one_tick(
                 TickOutcome::Active
             }
         }
+    }
+}
+
+/// 这只票跟缓存里的上一轮比, 变了吗?
+///
+/// 缓存里没有(这一轮才进榜)⇒ 当作变了 —— 新进榜的票前端还没见过。
+fn quote_changed(cache: &QuoteCache, next: &Quote) -> bool {
+    match cache.get(&next.code) {
+        Some(prev) => prev.price != next.price || prev.volume != next.volume,
+        None => true,
     }
 }
 
@@ -264,6 +312,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_changed_quotes_are_pushed_to_the_stream() {
+        // 每 tick 把 TOP_N 条全推一遍 = 每分钟 800 条事件, 前端每条都触发
+        // 一次自选表刷新 —— 那是请求风暴。所以只推「变了的」。
+        let cache = new_quote_cache();
+        let base = crate::models::market::Quote {
+            code: "SZ300285".into(),
+            name: String::new(),
+            price: 35.0,
+            change: 0.0,
+            change_pct: 0.0,
+            open: 35.0,
+            prev_close: 35.0,
+            high: 35.0,
+            low: 35.0,
+            volume: 100,
+            amount: 3_500.0,
+            turnover_pct: None,
+            pe_ttm: None,
+            pb: None,
+            timestamp: Utc
+                .with_ymd_and_hms(2026, 9, 28, 1, 30, 0)
+                .unwrap()
+                .with_timezone(&CST),
+        };
+
+        // 缓存里没有 —— 新进榜的票, 算「变了」。
+        assert!(quote_changed(&cache, &base));
+
+        cache.insert(base.code.clone(), base.clone());
+        // 价格与成交量都没动 —— 不推。
+        assert!(!quote_changed(&cache, &base));
+
+        // 价格动了 —— 推。
+        let mut moved = base.clone();
+        moved.price = 35.1;
+        assert!(quote_changed(&cache, &moved));
+
+        // 只有成交量动了(价格没动)—— 也推(有成交就是有变化)。
+        let mut traded = base.clone();
+        traded.volume = 200;
+        assert!(quote_changed(&cache, &traded));
+    }
+
+    #[test]
     fn health_flips_after_three_failures_and_recovers() {
         let h = AtomicMarketHealth::new();
         assert_eq!(h.current(), MarketHealth::Healthy);
@@ -311,6 +403,14 @@ mod tests {
 
     #[async_trait]
     impl MarketSource for ScriptedSource {
+        fn name(&self) -> &'static str {
+            "tickflow"
+        }
+
+        fn supports(&self, dataset: Dataset) -> bool {
+            dataset == Dataset::Realtime
+        }
+
         async fn status(&self) -> AppResult<crate::models::market::MarketStatus> {
             Ok(self.status_responses.lock().unwrap().remove(0))
         }
@@ -387,10 +487,12 @@ mod tests {
         let src = Arc::new(ScriptedSource::new());
         src.status_responses.lock().unwrap().push(open_status());
         src.snapshots.lock().unwrap().push(vec![]);
+        let resolver = crate::services::data_source::resolver_for_test(src.clone()).await;
         let cache = new_quote_cache();
         let health = Arc::new(AtomicMarketHealth::new());
+        let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let outcome = drive_one_tick(&*src, &cache, &health, None).await;
+        let outcome = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
         // The wall-clock trading-window check is environment-dependent, so
         // accept either branch. In both cases, the upstream status call
         // happened — proving the sampler pulls TickFlow's view of the
@@ -408,10 +510,12 @@ mod tests {
     async fn drive_one_tick_idles_when_closed() {
         let src = Arc::new(ScriptedSource::new());
         src.status_responses.lock().unwrap().push(closed_status());
+        let resolver = crate::services::data_source::resolver_for_test(src.clone()).await;
         let cache = new_quote_cache();
         let health = Arc::new(AtomicMarketHealth::new());
+        let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let outcome = drive_one_tick(&*src, &cache, &health, None).await;
+        let outcome = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
         assert!(matches!(outcome, TickOutcome::Idle));
         assert_eq!(src.snapshot_calls.load(Ordering::SeqCst), 0);
     }
@@ -421,13 +525,15 @@ mod tests {
         // Sanity check: a `TickflowClient::disabled()` propagates UpstreamTickflow
         // through the sampler, which records a failure.
         let src: Arc<dyn MarketSource> = Arc::new(TickflowClient::disabled());
+        let resolver = crate::services::data_source::resolver_for_test(src.clone()).await;
         let cache = new_quote_cache();
         let health = Arc::new(AtomicMarketHealth::new());
+        let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let _ = drive_one_tick(&*src, &cache, &health, None).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
         assert_eq!(health.current(), MarketHealth::Healthy, "1 failure only");
-        let _ = drive_one_tick(&*src, &cache, &health, None).await;
-        let _ = drive_one_tick(&*src, &cache, &health, None).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
         assert_eq!(health.current(), MarketHealth::Degraded, "after 3 failures");
     }
 }

@@ -262,9 +262,9 @@ pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<Analysis
 
     // 1) Daily bars + the server-computed indicators.
     let mut redis = state.redis.clone();
-    let shares = stocks::float_shares(&state.market, &code.symbol, redis.as_mut()).await;
+    let shares = stocks::float_shares(&state.data_sources, &code.symbol, redis.as_mut()).await;
     let kline_svc = KlineService {
-        market: &state.market,
+        resolver: &state.data_sources,
         metrics: state.kline_metrics.clone(),
     };
     let kline = kline_svc

@@ -37,10 +37,15 @@ use tickflow::resources::klines::{IntradayBuilderExt, KlinesBuilderExt};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::adapters::provider::Dataset;
+/// Provider 契约已搬到 adapters::provider —— 这里重导出,
+/// 既有 crate::adapters::tickflow::MarketSource 调用点无需改动。
+pub use crate::adapters::provider::MarketSource;
 use crate::error::{AppError, AppResult};
+
 use crate::models::market::{
-    Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint, KlineBar,
-    KlineResponse, MarketSession, MarketStats, MarketStatus, Quote, RankItem, RankResponse, CST,
+    AdjFactorRow, Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint,
+    KlineBar, KlineResponse, MarketSession, MarketStats, MarketStatus, Quote, RankResponse, CST,
 };
 
 /// Single tickflow HTTP timeout — kept tight (8s) so a hung upstream
@@ -58,106 +63,14 @@ const CN_EQUITY_A_UNIVERSE: &str = "CN_Equity_A";
 /// Canonical A-share index codes (used by `GET /market/indices`). SH
 /// codes end in `.SH`; SZ codes end in `.SZ`. The SDK uses the same
 /// suffix convention as the upstream quotes endpoint.
-const INDEX_SYMBOLS: &[&str] = &[
+pub const INDEX_SYMBOLS: &[&str] = &[
     "000001.SH", // 上证指数
     "399001.SZ", // 深证成指
     "399006.SZ", // 创业板指
     "000688.SH", // 科创综指
 ];
 
-const INDEX_NAMES: &[&str] = &["上证指数", "深证成指", "创业板指", "科创综指"];
-
-/// Provider-agnostic market data interface.
-#[async_trait]
-pub trait MarketSource: Send + Sync + 'static {
-    async fn status(&self) -> AppResult<MarketStatus>;
-    async fn snapshot(&self, top_n: u32) -> AppResult<Vec<Quote>>;
-    async fn quote(&self, code: &str) -> AppResult<Quote>;
-
-    /// Fetch quotes for an explicit set of symbols in one upstream call.
-    ///
-    /// The sampler only keeps the market's top movers in the in-memory
-    /// cache, so a watchlist holding ordinary stocks would otherwise
-    /// never see a price. This is the escape hatch: one batched request
-    /// for exactly the symbols the caller needs.
-    ///
-    /// Symbols may be given in either format (`SZ300433` or
-    /// `300433.SZ`); the returned quotes always carry the project format
-    /// (`code` = `SZ300433`).
-    async fn quotes_batch(&self, symbols: &[String]) -> AppResult<Vec<Quote>>;
-    async fn kline(
-        &self,
-        code: &str,
-        period: &str,
-        from: Option<&str>,
-        to: Option<&str>,
-    ) -> AppResult<KlineResponse>;
-    async fn intraday(&self, code: &str) -> AppResult<Vec<IntradayPoint>>;
-
-    /// Minute bars of one past trading day — `date` is `YYYY-MM-DD` in CST.
-    ///
-    /// The live intraday endpoint only serves the current session, so the
-    /// historical bars come from the minute K-line endpoint with a day
-    /// range. Sources that cannot serve history return an empty list.
-    async fn intraday_on(&self, _code: &str, _date: &str) -> AppResult<Vec<IntradayPoint>> {
-        Ok(Vec::new())
-    }
-    /// The financial statements of an instrument.
-    ///
-    /// The upstream splits them into five statements; the ratios live in
-    /// the metrics record, the revenue and profit in the income
-    /// statement. The price is not part of the payload — the service
-    /// folds it in.
-    async fn financials(&self, code: &str) -> AppResult<Financials>;
-    async fn indices(&self) -> AppResult<Vec<IndexQuote>>;
-    async fn stats(&self) -> AppResult<MarketStats>;
-    async fn rank(&self, rank_type: &str, limit: u32) -> AppResult<RankResponse>;
-
-    /// The board (板块) classification with the constituents of every
-    /// board — the upstream publishes the 申万 industries as universes.
-    async fn board_constituents(&self) -> AppResult<Vec<Board>> {
-        Ok(Vec::new())
-    }
-
-    /// The change of every stock in the market — `symbol → (name, %)`.
-    async fn market_changes(&self) -> AppResult<HashMap<String, (String, f64)>> {
-        Ok(HashMap::new())
-    }
-
-    /// Free-float share count of an instrument.
-    ///
-    /// The key level analysis turns the daily volume into a turnover rate
-    /// with it, which is what drives the chip distribution decay. Sources
-    /// that don't publish it return `None` — the analysis then falls back
-    /// to a plain volume profile.
-    async fn float_shares(&self, _code: &str) -> Option<f64> {
-        None
-    }
-
-    /// Every instrument of the market universe with its latest quote.
-    ///
-    /// The strategy engine needs the whole universe in one shot — the
-    /// bounded snapshot is not enough.
-    async fn universe_quotes(&self) -> AppResult<Vec<Quote>> {
-        self.snapshot(u32::MAX).await
-    }
-
-    /// Daily bars of several instruments in one upstream call.
-    ///
-    /// `count` is the number of bars per instrument, most recent last.
-    async fn daily_bars_batch(
-        &self,
-        _symbols: &[String],
-        _count: u32,
-    ) -> AppResult<Vec<DailyBarRow>> {
-        Ok(Vec::new())
-    }
-
-    /// The static facts of several instruments in one upstream call.
-    async fn instruments_batch(&self, _symbols: &[String]) -> AppResult<Vec<InstrumentInfo>> {
-        Ok(Vec::new())
-    }
-}
+pub const INDEX_NAMES: &[&str] = &["上证指数", "深证成指", "创业板指", "科创综指"];
 
 /// How many universe ids one batch request carries.
 const UNIVERSE_BATCH_SIZE: usize = 100;
@@ -291,6 +204,10 @@ pub struct TickflowClient {
     direct: Option<Arc<TickFlow>>,
     /// Set once the proxied client failed — later calls skip the proxy.
     proxy_broken: Arc<std::sync::atomic::AtomicBool>,
+    /// 本客户端是「禁用模式」(`TICKFLOW_BASE_URL` 没配)——
+    /// 每次调用都直接失败, 并给出**能照着做**的提示, 而不是一句
+    /// 「网络错误」让用户猜。
+    disabled: bool,
 }
 
 impl TickflowClient {
@@ -376,6 +293,7 @@ impl TickflowClient {
             inner: Arc::new(inner),
             direct,
             proxy_broken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            disabled: false,
         })
     }
 
@@ -397,6 +315,7 @@ impl TickflowClient {
             inner: Arc::new(inner),
             direct: None,
             proxy_broken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            disabled: true,
         }
     }
 
@@ -417,6 +336,15 @@ impl TickflowClient {
         F: Fn(Arc<TickFlow>) -> Fut,
         Fut: Future<Output = Result<T, SdkError>>,
     {
+        // 禁用模式(`TICKFLOW_BASE_URL` 没配)—— 直接给出能照着做的提示。
+        // 早先它落到传输层, 报的是一句「网络错误」, 用户根本看不出是自己
+        // 少配了一个环境变量。
+        if self.disabled {
+            return Err(AppError::DataSourceNotConfigured(
+                "TickFlow 未配置 TICKFLOW_BASE_URL —— 该数据源不可用（可在设置页「数据源」切换到其它源）"
+                    .into(),
+            ));
+        }
         self.call_sdk(op, f).await.map_err(sdk_err)
     }
 
@@ -671,6 +599,16 @@ fn sdk_err(e: SdkError) -> AppError {
 
 #[async_trait]
 impl MarketSource for TickflowClient {
+    /// 源的稳定标识 —— 路由偏好与设置页用它引用本源。
+    fn name(&self) -> &'static str {
+        "tickflow"
+    }
+
+    /// TickFlow 是默认源, 提供本项目定义的全部数据集。
+    fn supports(&self, _dataset: Dataset) -> bool {
+        true
+    }
+
     async fn status(&self) -> AppResult<MarketStatus> {
         // The SDK has no top-level /status endpoint. We try to read the
         // session from one quote, but the upstream doesn't always populate
@@ -1089,57 +1027,22 @@ impl MarketSource for TickflowClient {
             tickflow::model::QuoteResponse::Raw(m) => m,
             tickflow::model::QuoteResponse::DataFrame(_) => return Err(AppError::UpstreamTickflow),
         };
-        let mut quotes: Vec<Quote> = map.into_values().map(quote_from_sdk).collect();
-        match rank_type {
-            "gainers" => quotes.sort_by(|a, b| {
-                b.change_pct
-                    .partial_cmp(&a.change_pct)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            "losers" => quotes.sort_by(|a, b| {
-                a.change_pct
-                    .partial_cmp(&b.change_pct)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            "volume" => quotes.sort_by(|a, b| b.volume.cmp(&a.volume)),
-            "turnover" => quotes.sort_by(|a, b| {
-                b.turnover_pct
-                    .partial_cmp(&a.turnover_pct)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            other => {
-                warn!(rank_type = %other, "tickflow rank: unknown type, defaulting to gainers");
-                quotes.sort_by(|a, b| {
-                    b.change_pct
-                        .partial_cmp(&a.change_pct)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            }
+        let quotes: Vec<Quote> = map.into_values().map(quote_from_sdk).collect();
+        if !crate::models::market::RANK_TYPES.contains(&rank_type) {
+            warn!(rank_type = %rank_type, "tickflow rank: unknown type, defaulting to gainers");
         }
         let as_of = now_cst();
-        let items: Vec<RankItem> = quotes
-            .into_iter()
-            .take(limit as usize)
-            .enumerate()
-            .map(|(idx, q)| RankItem {
-                rank: (idx + 1) as u32,
-                code: q.code,
-                name: q.name,
-                price: q.price,
-                change_pct: q.change_pct,
-                amount: q.amount,
-                turnover_pct: q.turnover_pct,
-                sparkline: Vec::new(),
-            })
-            .collect();
+        // 排序口径只有一套 —— 见 `models::market::rank_quotes`。
+        let items = crate::models::market::rank_quotes(&quotes, rank_type, limit);
         let rank_type = match rank_type {
-            "gainers" | "losers" | "volume" | "turnover" => rank_type.to_string(),
+            "gainers" | "losers" | "amount" | "volume" | "turnover" => rank_type.to_string(),
             _ => "gainers".to_string(),
         };
         Ok(RankResponse {
             rank_type,
             items,
             as_of,
+            nd_window: crate::models::market::ND_WINDOW,
         })
     }
 
@@ -1331,6 +1234,52 @@ impl MarketSource for TickflowClient {
                 }
             })
             .collect())
+    }
+
+    /// 除权因子 —— SDK 的 `/v1/klines/ex-factors` 端点。
+    ///
+    /// 返回的是**单事件比值**(除权前收盘 / 交易所参考价), 不是累积链 ——
+    /// 累积由消费方按事件顺序相乘得到。
+    async fn adj_factors(&self, symbols: &[String]) -> AppResult<Vec<AdjFactorRow>> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
+        let sdk_refs = &sdk_symbols;
+        let resp = self
+            .call("adj_factors", |c| async move {
+                c.klines()
+                    .ex_factors(sdk_refs.iter().map(|s| s.as_str()))
+                    .send()
+                    .await
+            })
+            .await?;
+        let map = match resp {
+            tickflow::model::kline::ExfactorsResponse::Raw(m) => m,
+            tickflow::model::kline::ExfactorsResponse::DataFrame(_) => {
+                return Err(AppError::UpstreamTickflow)
+            }
+        };
+
+        let mut out: Vec<AdjFactorRow> = Vec::new();
+        for (sdk_symbol, rows) in map {
+            // 上游用带交易所后缀的代码 —— 落库用裸码。
+            let project = from_sdk_symbol(&sdk_symbol);
+            let bare = crate::models::codes::normalize(&project)
+                .map(|c| c.bare)
+                .unwrap_or(project);
+            for row in rows {
+                out.push(AdjFactorRow {
+                    code: bare.clone(),
+                    trade_date: timestamp_to_cst(row.timestamp)
+                        .format("%Y-%m-%d")
+                        .to_string(),
+                    ex_factor: row.ex_factor,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.code.cmp(&b.code).then(a.trade_date.cmp(&b.trade_date)));
+        Ok(out)
     }
 }
 

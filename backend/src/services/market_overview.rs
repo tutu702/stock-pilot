@@ -13,6 +13,7 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::json;
 use sqlx::Row;
 
+use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
 use crate::models::recap::{
     ActivityStats, BoardTier, Breadth, LimitStats, MarketOverview, OverviewIndex, SectorRankItem,
@@ -182,7 +183,14 @@ pub async fn build_market_overview(
 
     // --- indices (live upstream; failure degrades, never 5xx) -----------
     let mut market_day = None;
-    match state.market.indices().await {
+    let index_source = state.data_sources.resolve(Dataset::Indices).await;
+    let indices_result = match index_source {
+        Some(s) => s.indices().await,
+        None => Err(AppError::DataSourceUnsupported(
+            "没有数据源能提供指数行情能力".into(),
+        )),
+    };
+    match indices_result {
         Ok(indices) => {
             market_day = market_day_of(&indices);
             overview.indices = indices
@@ -448,7 +456,13 @@ async fn fill_live_market(
     state: &AppState,
     overview: &mut MarketOverview,
 ) -> (Vec<SectorRankItem>, Vec<SectorRankItem>, u32) {
-    let quotes = match state.market.universe_quotes().await {
+    let universe_source = state.data_sources.resolve(Dataset::Realtime).await;
+    let quotes = match match universe_source {
+        Some(s) => s.universe_quotes().await,
+        None => Err(AppError::DataSourceUnsupported(
+            "没有数据源能提供实时行情能力".into(),
+        )),
+    } {
         Ok(q) if !q.is_empty() => q,
         Ok(_) => {
             tracing::warn!("market overview: the live universe is empty");

@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use sqlx::PgPool;
 
-use crate::adapters::tickflow::MarketSource;
+use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
+use crate::services::data_source::DataSourceResolver;
 use crate::services::strategy::data::{self, DailyBar, InstrumentProfile};
 
 /// How many instruments one upstream batch call carries.
@@ -33,8 +34,13 @@ pub struct SyncSummary {
 }
 
 /// Refresh the local market data store.
-pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<SyncSummary> {
-    let quotes = market.universe_quotes().await?;
+pub async fn sync_once(db: &PgPool, resolver: &DataSourceResolver) -> AppResult<SyncSummary> {
+    // Each step resolves its own dataset — the universe, the instrument
+    // facts, the daily bars and the boards may come from different
+    // sources. Cross-source runs are fine: the join key is the bare
+    // ticker, never an upstream symbol format.
+    let universe_source = resolver.resolve_required(Dataset::Realtime).await?;
+    let quotes = universe_source.universe_quotes().await?;
     let mut names: HashMap<String, String> = HashMap::new();
     // The valuation ratios travel with the quote — they are static.
     let mut ratios: HashMap<String, (Option<f64>, Option<f64>)> = HashMap::new();
@@ -46,26 +52,59 @@ pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<Sync
     let codes: Vec<String> = names.keys().cloned().collect();
 
     // Instrument facts — share counts and listing dates.
+    //
+    // 股本/上市日只有 TickFlow 提供。**它拿不到时不能中止整轮同步** ——
+    // 否则默认源不可用(没配 TICKFLOW_BASE_URL)时, 连日K都同步不下去,
+    // 策略引擎的本地底座就永远空着。资料缺就缺, 行情先落库。
     let mut profiles: Vec<InstrumentProfile> = Vec::new();
-    for chunk in codes.chunks(BATCH_SIZE) {
-        let infos = market.instruments_batch(chunk).await?;
-        for info in infos {
-            let name = if info.name.is_empty() {
-                names.get(&info.code).cloned().unwrap_or_default()
-            } else {
-                info.name.clone()
-            };
-            let (pe_ttm, pb) = ratios.get(&info.code).copied().unwrap_or((None, None));
-            profiles.push(InstrumentProfile {
-                code: info.code.clone(),
-                is_st: crate::services::strategy::filters::is_st_name(&name),
-                name,
-                asset_type: info.asset_type,
-                total_shares: info.total_shares,
-                float_shares: info.float_shares,
-                pe_ttm,
-                pb,
-            });
+    match resolver.resolve(Dataset::Instruments).await {
+        Some(instruments_source) => {
+            for chunk in codes.chunks(BATCH_SIZE) {
+                let infos = match instruments_source.instruments_batch(chunk).await {
+                    Ok(infos) => infos,
+                    Err(e) => {
+                        tracing::warn!(err = %e, "instrument batch failed — the sync continues");
+                        continue;
+                    }
+                };
+                for info in infos {
+                    let name = if info.name.is_empty() {
+                        names.get(&info.code).cloned().unwrap_or_default()
+                    } else {
+                        info.name.clone()
+                    };
+                    let (pe_ttm, pb) = ratios.get(&info.code).copied().unwrap_or((None, None));
+                    profiles.push(InstrumentProfile {
+                        code: info.code.clone(),
+                        is_st: crate::services::strategy::filters::is_st_name(&name),
+                        name,
+                        asset_type: info.asset_type,
+                        total_shares: info.total_shares,
+                        float_shares: info.float_shares,
+                        pe_ttm,
+                        pb,
+                    });
+                }
+            }
+        }
+        None => {
+            // 没有源能提供股本/上市日 —— 名称与估值比率仍然来自快照,
+            // 照样写进维表(资料不全, 但策略仍能按名称过滤 ST)。
+            tracing::warn!("没有数据源能提供标的维表 —— 只写名称与估值比率");
+            for code in &codes {
+                let name = names.get(code).cloned().unwrap_or_default();
+                let (pe_ttm, pb) = ratios.get(code).copied().unwrap_or((None, None));
+                profiles.push(InstrumentProfile {
+                    code: code.clone(),
+                    is_st: crate::services::strategy::filters::is_st_name(&name),
+                    name,
+                    asset_type: "stock".to_string(),
+                    total_shares: None,
+                    float_shares: None,
+                    pe_ttm,
+                    pb,
+                });
+            }
         }
     }
     let profile_count = data::upsert_profiles(db, &profiles).await?;
@@ -73,14 +112,15 @@ pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<Sync
     // The 申万 industry board of every instrument. Without it the recap
     // has no 板块主线 — the board is the only place the classification
     // lives, so it is written next to the profiles.
-    let board_count = write_boards(db, market).await;
+    let board_count = write_boards(db, resolver).await;
 
     // Daily bars. The batches are persisted one by one: one failed
     // upstream call must not throw away the batches that already
     // succeeded, or the store would freeze on its last good day.
     let mut bar_count = 0u64;
     for chunk in codes.chunks(BATCH_SIZE) {
-        let rows = match market.daily_bars_batch(chunk, BAR_COUNT).await {
+        let bars_source = resolver.resolve_required(Dataset::DailyBars).await?;
+        let rows = match bars_source.daily_bars_batch(chunk, BAR_COUNT).await {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(err = %e, "daily bars batch failed — the rest of the sync continues");
@@ -120,8 +160,12 @@ pub async fn sync_once(db: &PgPool, market: &dyn MarketSource) -> AppResult<Sync
 /// Write the 申万 industry board of every instrument.
 ///
 /// The first level (SW1) is the 板块 granularity the recap reports on.
-async fn write_boards(db: &sqlx::PgPool, market: &dyn MarketSource) -> u64 {
-    let boards = match market.board_constituents().await {
+async fn write_boards(db: &sqlx::PgPool, resolver: &DataSourceResolver) -> u64 {
+    let Some(source) = resolver.resolve(Dataset::Boards).await else {
+        tracing::warn!("没有数据源能提供行业成分能力");
+        return 0;
+    };
+    let boards = match source.board_constituents().await {
         Ok(boards) => boards,
         Err(e) => {
             tracing::warn!(err = %e, "board constituents fetch failed");
@@ -184,7 +228,7 @@ pub async fn needs_backfill(db: &PgPool) -> AppResult<bool> {
 /// The first run fills the store; afterwards the job repeats every
 /// [`SYNC_INTERVAL`]. A failed run is logged and retried on the next
 /// tick — the upstream is flaky, so a single failure is not fatal.
-pub fn spawn(db: PgPool, market: std::sync::Arc<dyn MarketSource>) {
+pub fn spawn(db: PgPool, resolver: std::sync::Arc<DataSourceResolver>) {
     tokio::spawn(async move {
         // The sampler's first ticks probe the upstream right after boot —
         // the sync waits so the two do not compete for the same route.
@@ -203,7 +247,7 @@ pub fn spawn(db: PgPool, market: std::sync::Arc<dyn MarketSource>) {
                     Err(e) => tracing::warn!(err = %e, "checking the market store failed"),
                 }
             }
-            match sync_once(&db, market.as_ref()).await {
+            match sync_once(&db, resolver.as_ref()).await {
                 Ok(summary) => tracing::info!(
                     instruments = summary.instruments,
                     profiles = summary.profiles,

@@ -9,6 +9,7 @@ pub mod ai_stream;
 pub mod auth;
 pub mod backtest;
 pub mod daily_metrics;
+pub mod data_source;
 pub mod emotion;
 pub mod indicators;
 pub mod instruments;

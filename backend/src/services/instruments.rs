@@ -129,10 +129,17 @@ impl InstrumentsService {
     /// Called at startup: pulls the full set from `stock_basic` and builds
     /// the pinyin index.
     pub async fn load(db: &PgPool) -> AppResult<Self> {
-        // Pull full set (asset_type column added by migration)
+        // 拉全量 —— `instrument_profile`(日同步写的维表) 优先, `stock_basic`
+        // 补老表里才有的行。
+        //
+        // ★ 只读 `stock_basic` 是不够的: 数据源换成扶摇之后, 日同步写的是
+        // `instrument_profile`, 老表可能是空的 —— 搜索框会「一只都搜不到」。
         let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT code, name, asset_type FROM stock_basic
-             WHERE status IS DISTINCT FROM 'delisted'",
+            "SELECT code, name, asset_type FROM instrument_profile
+             UNION ALL
+             SELECT code, name, asset_type FROM stock_basic
+              WHERE status IS DISTINCT FROM 'delisted'
+                AND code NOT IN (SELECT code FROM instrument_profile)",
         )
         .fetch_all(db)
         .await

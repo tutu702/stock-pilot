@@ -296,9 +296,14 @@ pub async fn upsert_profiles(db: &PgPool, profiles: &[InstrumentProfile]) -> App
                                   $4::float8[], $5::float8[], $6::bool[],
                                   $7::float8[], $8::float8[])
              ON CONFLICT (code) DO UPDATE SET
-                name = EXCLUDED.name, asset_type = EXCLUDED.asset_type,
+             -- 空名字**不覆盖**已有的 —— 扶摇的快照不带名称(参考实现同样如此,
+             -- 名称由维表关联), 一旦拿空串覆盖, 全市场的股票名会被抹掉。
+             name = COALESCE(NULLIF(EXCLUDED.name, ''), instrument_profile.name),
+             asset_type = EXCLUDED.asset_type,
                 total_shares = EXCLUDED.total_shares, float_shares = EXCLUDED.float_shares,
-                is_st = EXCLUDED.is_st, pe_ttm = EXCLUDED.pe_ttm, pb = EXCLUDED.pb,
+             -- ST 标记跟着「有效名字」走 —— 名字没拿到时保持原判。
+             is_st = CASE WHEN EXCLUDED.name = '' THEN instrument_profile.is_st ELSE EXCLUDED.is_st END,
+             pe_ttm = EXCLUDED.pe_ttm, pb = EXCLUDED.pb,
                 updated_at = now()",
         )
         .bind(&codes)

@@ -57,8 +57,18 @@ pub fn normalize(code: &str) -> Option<Code> {
 ///
 /// ST stocks have a 5% limit, but the upstream does not flag them — the
 /// main-board limit is used for them.
+///
+/// 三种写法都认: 裸码(`300433`)、项目符号(`SZ300433`)、上游写法
+/// (`300433.SZ`)。**只看前 6 位数字** —— 项目符号前两位是交易所, 直接切
+/// 前 6 个字符会切出 `SZ3004`, 创业板会被当成主板(10%), 涨停统计就错了。
 pub fn limit_pct(code: &str) -> f64 {
-    let bare = code.get(..6).unwrap_or(code);
+    let head = code.get(..6).unwrap_or(code);
+    let bare = if head.len() == 6 && !head.starts_with(|c: char| c.is_ascii_digit()) {
+        // 项目符号(`SZ300433`) —— 交易所前缀后才是 6 位数字。
+        code.get(2..8).unwrap_or(head)
+    } else {
+        head
+    };
     match bare.as_bytes() {
         // 创业板 / 科创板
         [b'3', b'0', b'0' | b'1', ..] | [b'3', b'0', b'2', ..] => 20.0,
@@ -130,6 +140,25 @@ mod tests {
         assert_eq!(normalize("000001").unwrap().symbol, "SZ000001");
         assert_eq!(normalize("430047").unwrap().symbol, "BJ430047");
         assert_eq!(normalize("300285").unwrap().symbol, "SZ300285");
+    }
+
+    #[test]
+    fn price_limit_accepts_every_symbol_spelling() {
+        // 创业板 20% / 科创板 20% / 北交所 30% / 主板 10%。
+        // 三种写法必须给出同一个答案 —— 项目符号前两位是交易所, 切错
+        // 会把创业板当成主板, 涨停统计整个偏掉。
+        for spelling in ["300433", "SZ300433", "300433.SZ"] {
+            assert_eq!(limit_pct(spelling), 20.0, "{spelling}");
+        }
+        for spelling in ["688981", "SH688981", "688981.SH"] {
+            assert_eq!(limit_pct(spelling), 20.0, "{spelling}");
+        }
+        for spelling in ["430047", "BJ430047", "430047.BJ"] {
+            assert_eq!(limit_pct(spelling), 30.0, "{spelling}");
+        }
+        for spelling in ["600519", "SH600519", "600519.SH"] {
+            assert_eq!(limit_pct(spelling), 10.0, "{spelling}");
+        }
     }
 
     #[test]

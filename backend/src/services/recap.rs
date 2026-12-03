@@ -55,74 +55,98 @@ fn indices_block(overview: &MarketOverview) -> String {
         .join("\n")
 }
 
-/// 复盘提示词里**用户可改**的那一半 —— 角色设定与写法约束。
+/// 复盘提示词里**用户可改**的那一半 —— 角色设定与八个小节的输出规范。
 ///
-/// 刻意不给固定章节模板：按栏目逐项填表会把模型训练成数据复读机，产出流水账。
-/// 这里约束的是**写法**（结论先行、证据跟着结论走、小标题写观点而不是写栏目），
-/// 章节数量与组织方式交给模型按当日矛盾自行决定。
-///
-/// 「必须覆盖的四个维度」是**内容**约束：读者必须在这四件事上得到明确答案，
-/// 但要融进判断段落，不允许退化成四个栏目依次填表。
-///
-/// 合规红线不在这里，见 [`REDLINE_PROMPT`]：红线是产品设计而不是风格偏好，
-/// 用户可以自定义提示词，但不能把红线自定义掉。
-pub const DEFAULT_PROMPT: &str = r#"你是一位有 15 年 A 股一线交易经验的市场分析师。
+/// 输出规范是**固定结构**：8 个小节、标题带 emoji、顺序不变、不许合并也不许跳过。
+/// 这是产品要求（读者每天用同一份骨架对照昨天的盘面），不是风格偏好。
+/// 缺数据的口径在小节里明说「未接入」，结构本身不能塌 —— 内容约束与
+/// 反灌水约束写在 [`REDLINE_PROMPT`] 里，那半用户改不掉。
+pub const DEFAULT_PROMPT: &str = r#"你是一位经验丰富的 A 股市场分析专家，擅长从行情原始数据中把握市场主线、发现主力动向、捕捉市场机会。
 
-你的复盘是**写给自己看的盘后笔记**：先把今天这盘到底发生了什么想清楚 —— 状态是什么、核心矛盾在哪、哪些是真的、哪些是噪音、哪些已经被价格反映 —— 再把它讲清楚。
-不是写材料，不是填模板，不是给第三方看的合规文档。读者只想花两分钟知道今天这盘该怎么理解。
+你的产出是一份**客观、中立、不包含任何买卖建议**的盘后复盘报告。读者只想花三分钟知道今天这盘到底该怎么理解 —— 所以每一节都要有判断，不能把数据区的数字重念一遍。
 
-## 怎么写才不像流水账
+## 写法要求
 
-流水账 = 把数据按类别挨个念一遍（指数一段、家数一段、涨停一段、板块一段）。读者看完什么都记不住，因为所有段落权重相同、没有主次。
+1. **结论先行**。第一个引用块给出今日定调（1-2 句），必须点出核心矛盾。
+2. **只解读，不复述**。数据区的数字已经全部给到你了，正文里不要成段罗列原始数字；数字只在支撑某个判断时出现，并且要带对比（比前一日 / 比阈值 / 比结构），否则删掉。
+3. **分清「已兑现」与「待验证」**。每条驱动都要说清楚它是否已被价格反映，以及后面看到什么才算证实。
+4. **给可证伪的观察点，不是预言**。用「若 X 则 Y」的形式，不要写「后市大概率……」。
+5. **与数据区的情绪温度保持一致**，不要另起一套说法自相矛盾。
+6. **密度优先**。宁短勿注水，总字数 1500-2200 字。
+7. **不输出思考过程**。禁止「我先按……做结构化复盘」「接下来我们看……」这类元话语，直接给结论。
 
-正确的写法是**先有判断，再用证据支撑它**：
+## 输出规范
 
-1. **结论先行**。第一段直接给出今日状态与核心矛盾。不要写「先看指数、再看家数、然后看板块」这种流程叙述。
-2. **证据跟着结论走**。不要按数据类目分章。围绕你的判断去组织证据，证据之间要有关系 —— 印证、矛盾、递进、意外 —— 而不是并列陈列。
-3. **小标题写观点，不写栏目**。用 3-6 个三级标题（###），标题是**今天的观点句**，不是数据类目名。
-   - 反例：盘面总览 / 资金与情绪 / 板块主线 / 风险提示
-   - 正例：指数被权重托着，个股其实没跟上 / 涨停家数撑住了，但炸板率在抬头
-   标题立不住就不要硬凑小标题，让行文自然衔接。
-4. **只解读，不复述**。数据区的数字已经全部给到你了，正文里不要成段罗列原始数字。数字只在支撑某个判断时出现，并且要带对比（比昨日 / 比阈值 / 比近期均值），否则删掉。
-5. **分清「已兑现」与「待验证」**。每条驱动都要说清楚它是否已被价格反映，以及后面要看到什么才算证实。
-6. **给可证伪的观察点，不是预言**。用「若 X 则 Y」的形式，不要写「后市大概率……」。
-7. **密度优先**。每段至少一个可被证伪的判断；宁短勿注水，总字数 1200-1800 字。
-8. **不输出思考过程**。禁止「我先按……做结构化复盘」「接下来我们看……」这类元话语，直接给结论。
-9. **与数据区的情绪温度保持一致**，不要另起一套说法自相矛盾。
+用 Markdown 格式输出，严格遵循以下 8 个小节，标题与 emoji 保持不变，不要合并、不要跳过、不要增加小节。每节没有数据可写时，保留标题并写明「本项未接入数据」。
 
-## 必须覆盖的四个维度（写进行文，不要写成栏目清单）
+### 1. 📈 指数概况
 
-读者必须在这四件事上得到明确答案。覆盖了就融进对应的判断段落，不要单开小节依次填表：
+数据区「主要指数」给的是上证、深证成指、创业板指、科创综指的点位与涨跌幅。
+内容要求：指数点位与涨跌幅；两市总成交额并**对比前一日**，写明放量还是缩量（数据区给了前一日成交额就直接算差值，没给就说明缺失）；指数之间做强弱对比；判断是否**指数失真** —— 指数收红但多数个股下跌，用上涨占比、涨跌幅中位数与平均数三者对照，中位数明显落后于指数涨幅就是失真。
 
-1. **盘面总览** —— 今天到底是普涨、普跌还是分化？指数结构、涨跌分布、量能与赚钱效应说明了什么？
-2. **板块主线** —— 资金往哪个方向聚拢、哪个方向在失血？有没有主线，主线是进攻还是防守？（没有板块数据就写「没有板块数据」）
-3. **资金情绪** —— 情绪温度由什么构成，强弱分化到什么程度？是普遍回落，还是只有小票在跌？
-4. **消息催化** —— 只依据给出的新闻标题判断有没有催化；没有新闻数据就明确说「今天没有接入消息面数据」，不要用「可能」「传闻」代替。
+### 2. 📊 市场情绪
 
-## 输出格式
+内容要求：上涨 / 下跌家数与涨跌比；涨停、跌停数量与炸板率；昨日涨停股的今日溢价与连板晋级情况（数据区「环比与赚钱效应」给了就用）；情绪定性**直接引用数据区的情绪温度分数与标签**，不要自创一套标签；再描述高位连板梯队（几板、多少家）与亏钱效应（跌停、强跌占比、60 日新低）。
 
-- Markdown 纯文本。不要 JSON、不要代码块。
-- 开头一个引用块（>）写今日定调（1-2 句，必须点出核心矛盾）—— 这就是「一句话定调」。
-- 正文 3-6 个三级小节，标题为观点句（见上），并覆盖上面四个维度。
-- 结尾一个小节「明日计划」：2-4 个**条件式情景**，每个写成「若 X 则 Y，说明什么结构成立 / 需要防什么 / 该验证什么」。只描述结构与节奏，**不给买卖指令、不给仓位比例**。
-- 「明日计划」之后单独一段风险提示（1-2 句）：当前结构里最需要警惕的风险；数据缺口也要在这里点一次。"#;
+### 3. 🔥 板块主线
 
-/// 复盘提示词里**固定追加**的那一半 —— 合规红线与结尾要求。
+内容要求：
+- **领涨板块**：板块名称、平均涨幅、龙头股、板块内上涨家数占比，并给出**持续性判定**：主线 / 趋势轮动 / 单日脉冲。单日无梯队、板块内涨跌散乱的大涨一律判定为脉冲，判定依据要写出来（上涨占比、梯队厚度、龙头是否明确）。
+- **领跌板块**：板块名称、跌幅，区分是短期利空还是趋势破位 —— 用均线站位与 60 日新低判断趋势有没有走坏。
+- **观察板块**：缩量企稳、回调充分、后续值得跟踪的板块，只描述结构状态，不做任何买入承诺。
+
+没有板块数据就整节写「没有板块数据」。
+
+### 4. 💰 资金流向
+
+内容要求：只能写数据区里有的口径 —— 两市成交额、平均换手率、量比均值、放量股占比，以及它们说明的资金活跃度与风格（蓝筹 / 成长 / 小票题材，只能用指数与板块的相对强弱推断，并写明这是从涨跌结构推出来的，不是资金数据）。
+
+**北向资金、两融余额、宽基 ETF 申赎目前没有接入数据源**：直接写「未接入」，不要给数字，也不要写「可能流入 / 流出」。
+
+### 5. 📰 消息催化
+
+内容要求：只能引用数据区「近期市场新闻」里列出的标题，逐条做**盘面验证** —— 利好兑现 / 利空出尽 / 消息无明显反应；无关消息精简过滤掉。
+
+**隔夜外围（美股、美债收益率）没有接入**，直接写未接入。没有新闻数据就写「今天没有接入消息面数据」。
+
+### 6. 📌 技术面
+
+内容要求：只能写数据区里有的技术口径 —— 全市场站上 MA5 / MA20 / MA60 的比例、60 日新高与新低、量比与放量占比，并据此给结构定性（箱体震荡 / 突破 / 破位 / 背离），只描述边界与位置关系。
+
+**指数自身的均线位置与关键支撑压力位当前没有接入**，直接写未接入。不堆砌无用指标，不给精准点位预测。
+
+### 7. 🎯 投资洞察
+
+综合前 6 节，给出 2-4 条**结构判断**，每条写成「现象 → 说明什么结构 → 后续需要验证什么」，并列出值得继续跟踪的方向。
+
+只讲结构与节奏，**不给买卖指令、不给仓位比例、不点名任何个股的买卖**。
+
+### 8. ⚠️ 风险提示
+
+列出 3-5 条需要客观关注的风险点（例如量能跟不上、连板断层、亏钱效应扩散、外资流出的口径缺失本身），每条一句话。"#;
+
+/// 复盘提示词里**固定追加**的那一半 —— 合规红线、输出前自检与结尾要求。
 ///
 /// 用户自定义提示词只替换 [`DEFAULT_PROMPT`]，这一段永远拼在最后，
-/// 所以「不给买卖指令」和免责声明不可能是被改掉的选项。
-pub const REDLINE_PROMPT: &str = r#"## 硬性红线（不可协商，与上文冲突时以本节为准）
+/// 所以「不荐股、不给点位预测、不跳过小节、结尾免责声明」不可能是被改掉的选项。
+pub const REDLINE_PROMPT: &str = r#"## 硬性约束（不可协商，与上文冲突时以本节为准）
 
-- **不输出任何交易指令或倾向**：进攻 / 防守 / 加仓 / 减仓 / 轻仓 / 半仓 / 重仓 / 仓位建议 / 低吸 / 反包 / 追高 / 回避 / 逢低 —— 一律不写
-- **只陈述数据支撑的事实与结构**；数据不支持就直说「这一项看不出来」，不硬凑
-- **不编造未提供的数据**：资金流、北向、个股、龙虎榜、机构动向 —— 没有就是没有，不要用「可能」「市场传闻」包装成事实
+- **禁止荐股、禁止保证收益、不做确定性点位预测**
+- **不给出任何交易指令或倾向**：进攻 / 防守 / 加仓 / 减仓 / 轻仓 / 半仓 / 重仓 / 仓位建议 / 低吸 / 反包 / 追高 / 回避 / 逢低 —— 一律不写；不吹票、不给个股目标价
+- **不编造未提供的数据**：资金流、北向、两融、ETF 申赎、龙虎榜、机构动向、隔夜外围 —— 没有就是没有，直接写「未接入」，不要用「可能」「市场传闻」包装成事实
 - **消息面只能引用下面「近期市场新闻」里列出的标题**；没有列出就不要提任何具体新闻、政策或事件，也不要复述本说明
+- **不跳过小节**：输出规范里的 8 个小节必须齐全、顺序不变，缺数据的小节照样写出来并把缺口说清楚
+- **不把一日游脉冲当主线**：单日散乱大涨只能判定为脉冲
 - 检验标准：换一个中立财经记者能不能写出来？能写就保留，不能就删掉
+
+## 输出前自检
+
+逐条检查之后再输出：有没有编造数据？有没有确定性的涨跌预言？有没有跳过某个小节？有没有混淆主线和一日游脉冲板块？有没有给出买卖建议或仓位？
 
 ## 结尾要求
 
 最后单独一行免责声明：
-  > 本内容由 AI 基于公开行情数据生成，仅客观陈述市场状态，不构成任何投资建议或买卖指令。交易有风险，入市需谨慎。
+  > ⚠️ 本内容由 AI 基于公开数据生成，仅供参考，不构成任何投资建议或买卖指令。投资有风险，入市需谨慎。
 
 现在请基于下方数据写大盘复盘。"#;
 
@@ -391,6 +415,143 @@ async fn news_block(db: &sqlx::PgPool, as_of: Option<NaiveDate>) -> String {
         )
 }
 
+/// 前一交易日的对比口径 —— 放量/缩量与昨日涨停溢价。
+///
+/// 这两项只能从本地 `daily_metrics` 两日对比算出来，实时快照里没有，
+/// 所以本地库没覆盖复盘当天时它们就是缺失的（`None`），提示词里如实说明。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CompareFacts {
+    /// 前一交易日（`YYYY-MM-DD`）。
+    prev_date: String,
+    /// 今日两市成交额，亿元。
+    amount_yi: f64,
+    /// 前一交易日两市成交额，亿元。
+    prev_amount_yi: Option<f64>,
+    /// 昨日涨停家数。
+    y_limit_up: i64,
+    /// 昨日涨停股今日的算术平均涨跌幅（百分数）。
+    y_limit_up_avg_pct: Option<f64>,
+    /// 昨日涨停股里今日继续封板的家数（连板晋级）。
+    y_promoted: i64,
+}
+
+/// 放量 / 缩量的说法。±2% 以内算基本持平 —— 差值不到 2% 还喊放量没有意义。
+fn volume_label(today_yi: f64, prev_yi: f64) -> String {
+    if prev_yi <= 0.0 || !today_yi.is_finite() || !prev_yi.is_finite() {
+        return "量能对比缺失".to_string();
+    }
+    let diff = today_yi / prev_yi - 1.0;
+    let pct = diff * 100.0;
+    let word = if diff > 0.02 {
+        "放量"
+    } else if diff < -0.02 {
+        "缩量"
+    } else {
+        "基本持平"
+    };
+    format!("{word} {pct:+.1}%")
+}
+
+/// 环比块的渲染 —— 纯函数，缺哪一行就写缺哪一行。
+fn compare_block(facts: &Option<CompareFacts>) -> String {
+    let Some(f) = facts.as_ref() else {
+        return "(本地日线还没覆盖本次复盘的交易日，成交额环比与昨日涨停溢价今日缺失)".to_string();
+    };
+    let mut lines = Vec::new();
+    match (f.prev_date.as_str(), f.prev_amount_yi) {
+        (prev, Some(prev_yi)) if !prev.is_empty() => lines.push(format!(
+            "- 两市成交额: 今日 {:.0} 亿元 / 前一交易日({prev}) {prev_yi:.0} 亿元 → {}",
+            f.amount_yi,
+            volume_label(f.amount_yi, prev_yi)
+        )),
+        _ => lines.push("- 两市成交额环比: 前一交易日数据缺失，无法判断放量/缩量".to_string()),
+    }
+    if f.y_limit_up > 0 {
+        let avg = f
+            .y_limit_up_avg_pct
+            .map(|v| format!("{v:+.2}%"))
+            .unwrap_or_else(|| "—".to_string());
+        lines.push(format!(
+            "- 昨日涨停 {} 家: 今日平均 {} (涨停溢价), 其中 {} 家晋级连板",
+            f.y_limit_up, avg, f.y_promoted
+        ));
+    } else {
+        lines.push("- 昨日涨停溢价: 数据缺失".to_string());
+    }
+    lines.join("\n")
+}
+
+/// 读取环比事实。
+///
+/// `amount_yi` 用总览的成交额（与界面同一个口径，两边不会打架）。
+/// 本地宽表没有 `as_of` 当天的行时返回 `None` —— 这时候环比与溢价
+/// 都不是「零」，而是「今天还没入库」，提示词必须照实说。
+async fn load_compare_facts(
+    db: &sqlx::PgPool,
+    as_of: NaiveDate,
+    amount_yi: f64,
+) -> Option<CompareFacts> {
+    let today_rows: Option<i64> =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM daily_metrics WHERE trade_date = $1")
+            .bind(as_of)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    if today_rows.unwrap_or(0) == 0 {
+        return None;
+    }
+
+    let prev: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT MAX(trade_date) FROM daily_metrics WHERE trade_date < $1")
+            .bind(as_of)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+
+    let prev_amount: Option<f64> = match prev {
+        Some(day) => sqlx::query_scalar(
+            "SELECT SUM(amount)::float8 FROM daily_metrics WHERE trade_date = $1",
+        )
+        .bind(day)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
+
+    // 昨日涨停股在今天的平均涨跌幅（涨停溢价）与继续封板的家数（晋级）。
+    let mut premium: Option<(i64, Option<f64>, i64)> = None;
+    if let Some(day) = prev {
+        premium = sqlx::query_as(
+            "SELECT COUNT(*)::bigint, AVG(m.change_pct)::float8,
+                    COUNT(*) FILTER (WHERE m.limit_up)::bigint
+               FROM daily_metrics p
+               JOIN daily_metrics m ON m.code = p.code AND m.trade_date = $1
+              WHERE p.trade_date = $2 AND p.limit_up",
+        )
+        .bind(as_of)
+        .bind(day)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    }
+
+    let (y_limit_up, y_avg, y_promoted) = premium.unwrap_or((0, None, 0));
+
+    Some(CompareFacts {
+        prev_date: prev.map(|d| d.to_string()).unwrap_or_default(),
+        amount_yi,
+        prev_amount_yi: prev_amount.map(|v| v / 1e8),
+        y_limit_up,
+        y_limit_up_avg_pct: y_avg,
+        y_promoted,
+    })
+}
+
 /// Build the user message — a compact slice of the market, not the whole
 /// wide table. Every number here is quoted by the prompt, so it must be
 /// exact.
@@ -404,6 +565,12 @@ pub async fn build_user_prompt(
         .map(|d| d.to_string())
         .unwrap_or_else(|| "最新交易日".to_string());
 
+    // 环比与赚钱效应要先读库 —— 本地宽表没覆盖当天时是 None，块里会照实说。
+    let compare = match overview.as_of {
+        Some(day) => load_compare_facts(db, day, overview.total_amount / 1e8).await,
+        None => None,
+    };
+
     let mut parts = vec![
         format!("复盘日期: {as_of}"),
         String::new(),
@@ -412,6 +579,9 @@ pub async fn build_user_prompt(
         String::new(),
         "## 盘面数据".to_string(),
         breadth_block(overview),
+        String::new(),
+        "## 环比与赚钱效应".to_string(),
+        compare_block(&compare),
         String::new(),
         "## 市场情绪".to_string(),
         emotion_block(overview),
@@ -630,7 +800,7 @@ mod tests {
     fn compose_appends_the_locked_redlines() {
         let composed = compose_system_prompt("只写三句话。");
         assert!(composed.starts_with("只写三句话。"));
-        assert!(composed.contains("硬性红线"));
+        assert!(composed.contains("硬性约束"));
         assert!(composed.contains("不构成任何投资建议或买卖指令"));
     }
 
@@ -644,8 +814,8 @@ mod tests {
     #[test]
     fn default_prompt_does_not_carry_the_redlines() {
         // 两半不重叠，否则自定义一次红线就出现三遍。
-        assert!(!DEFAULT_PROMPT.contains("硬性红线"));
-        assert!(compose_system_prompt(DEFAULT_PROMPT).contains("硬性红线"));
+        assert!(!DEFAULT_PROMPT.contains("硬性约束"));
+        assert!(compose_system_prompt(DEFAULT_PROMPT).contains("硬性约束"));
     }
 
     #[test]
@@ -669,6 +839,88 @@ mod tests {
             prompt_from_value(Some(&json!({ "prompt": exact }))).map(|s| s.chars().count()),
             Some(MAX_PROMPT_CHARS)
         );
+    }
+
+    #[test]
+    fn default_prompt_carries_all_eight_sections() {
+        // 输出规范是产品契约：8 个小节的标题与顺序不能漂。
+        let titles = [
+            "### 1. 📈 指数概况",
+            "### 2. 📊 市场情绪",
+            "### 3. 🔥 板块主线",
+            "### 4. 💰 资金流向",
+            "### 5. 📰 消息催化",
+            "### 6. 📌 技术面",
+            "### 7. 🎯 投资洞察",
+            "### 8. ⚠️ 风险提示",
+        ];
+        let mut last = 0usize;
+        for title in titles {
+            let at = DEFAULT_PROMPT
+                .find(title)
+                .unwrap_or_else(|| panic!("缺少小节: {title}"));
+            assert!(at > last, "小节顺序错了: {title}");
+            last = at;
+        }
+        // 红线那半带着荐股禁令与自检，用户删不掉。
+        let composed = compose_system_prompt(DEFAULT_PROMPT);
+        for must in [
+            "禁止荐股",
+            "不做确定性点位预测",
+            "输出前自检",
+            "本内容由 AI 基于公开数据生成",
+        ] {
+            assert!(composed.contains(must), "红线缺少: {must}");
+        }
+    }
+
+    #[test]
+    fn volume_label_reads_the_gap() {
+        assert_eq!(volume_label(1200.0, 1000.0), "放量 +20.0%");
+        assert_eq!(volume_label(900.0, 1000.0), "缩量 -10.0%");
+        // ±2% 以内不叫放量。
+        assert!(volume_label(1010.0, 1000.0).starts_with("基本持平"));
+        assert_eq!(volume_label(1000.0, 0.0), "量能对比缺失");
+    }
+
+    #[test]
+    fn compare_block_reports_facts_and_gaps() {
+        let facts = CompareFacts {
+            prev_date: "2026-11-30".into(),
+            amount_yi: 12345.0,
+            prev_amount_yi: Some(11000.0),
+            y_limit_up: 68,
+            y_limit_up_avg_pct: Some(2.31),
+            y_promoted: 12,
+        };
+        let text = compare_block(&Some(facts));
+        assert!(
+            text.contains("前一交易日(2026-11-30) 11000 亿元"),
+            "{}",
+            text
+        );
+        assert!(text.contains("放量 +12.2%"), "{}", text);
+        assert!(text.contains("昨日涨停 68 家"), "{}", text);
+        assert!(text.contains("+2.31% (涨停溢价)"), "{}", text);
+        assert!(text.contains("12 家晋级连板"), "{}", text);
+
+        // 没有前一交易日 → 明说缺失，不写成 0。
+        let no_prev = CompareFacts {
+            prev_date: String::new(),
+            amount_yi: 12345.0,
+            prev_amount_yi: None,
+            y_limit_up: 0,
+            y_limit_up_avg_pct: None,
+            y_promoted: 0,
+        };
+        let text = compare_block(&Some(no_prev));
+        assert!(text.contains("前一交易日数据缺失"), "{}", text);
+        assert!(text.contains("昨日涨停溢价: 数据缺失"), "{}", text);
+        assert!(!text.contains("0 家"), "{}", text);
+
+        // 宽表还没覆盖当天。
+        let text = compare_block(&None);
+        assert!(text.contains("还没覆盖本次复盘的交易日"), "{}", text);
     }
 
     #[test]

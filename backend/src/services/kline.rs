@@ -22,10 +22,11 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use redis::AsyncCommands;
 use tracing::{debug, warn};
 
-use crate::adapters::tickflow::MarketSource;
+use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
 use crate::models::codes::Code;
 use crate::models::market::{KlineBar, KlineIndicators, KlineResponse, CST};
+use crate::services::data_source::DataSourceResolver;
 use crate::services::indicators;
 
 /// All valid kline periods. Mirrors the frontend's `KlinePeriod` union.
@@ -66,7 +67,8 @@ impl CacheMetrics {
 }
 
 pub struct KlineService<'a> {
-    pub market: &'a Arc<dyn MarketSource>,
+    /// 行情源解析器 —— K 线能力按 Dataset 解析生效源。
+    pub resolver: &'a DataSourceResolver,
     pub metrics: Arc<CacheMetrics>,
 }
 
@@ -98,7 +100,9 @@ impl<'a> KlineService<'a> {
         }
         validate_minute_range(period, to_date, today_cst)?;
 
-        let cache_key = cache_key(&code.bare, period, from, to_date);
+        // 解析生效源 —— 缓存键要带上源名, 否则换源后会命中旧源的缓存。
+        let source = self.resolver.resolve_required(Dataset::Kline).await?;
+        let cache_key = cache_key(source.name(), &code.bare, period, from, to_date);
         // We split the Redis borrow so both halves (read + write) share
         // a single mutable handle. `ConnectionManager` is cheaply cloneable
         // but cloning inside this hot path would burn an allocation per
@@ -124,7 +128,7 @@ impl<'a> KlineService<'a> {
         self.metrics.record_miss();
 
         // 2. Upstream fetch.
-        let upstream = self.market.kline(&code.symbol, period, None, None).await?;
+        let upstream = source.kline(&code.symbol, period, None, None).await?;
 
         // 3. Restrict to the requested window, then build the response
         //    with the indicators computed over the same bars.
@@ -193,10 +197,19 @@ fn today_date_cst() -> NaiveDate {
     now.date_naive()
 }
 
-fn cache_key(code: &str, period: &str, from: Option<&str>, to_date: NaiveDate) -> String {
-    // `v2` — the payload gained the RSI / Bollinger / turnover fields;
-    // older entries would decode without them.
-    format!("kline:v2:{code}:{period}:{}:{to_date}", from.unwrap_or("-"))
+fn cache_key(
+    provider: &str,
+    code: &str,
+    period: &str,
+    from: Option<&str>,
+    to_date: NaiveDate,
+) -> String {
+    // `v3` — 键里加了 provider 段: 换源后旧源的缓存不能被命中。
+    // (v2 的 payload 增加了 RSI / Bollinger / turnover 字段)
+    format!(
+        "kline:v3:{provider}:{code}:{period}:{}:{to_date}",
+        from.unwrap_or("-")
+    )
 }
 
 /// Keep the bars inside the `YYYY-MM-DD` range. ISO dates compare
@@ -274,9 +287,10 @@ mod tests {
     }
     use crate::adapters::tickflow::{MarketSource, TickflowClient};
 
-    fn fixture() -> (Arc<dyn MarketSource>, Arc<CacheMetrics>) {
+    async fn fixture() -> (DataSourceResolver, Arc<CacheMetrics>) {
         let market: Arc<dyn MarketSource> = Arc::new(TickflowClient::disabled());
-        (market, Arc::new(CacheMetrics::default()))
+        let resolver = crate::services::data_source::resolver_for_test(market).await;
+        (resolver, Arc::new(CacheMetrics::default()))
     }
 
     /// The code used by the kline tests — `600519` / `SH600519`.
@@ -360,9 +374,9 @@ mod tests {
 
     #[tokio::test]
     async fn minute_period_multi_day_rejected() {
-        let (market, metrics) = fixture();
+        let (resolver, metrics) = fixture().await;
         let svc = KlineService {
-            market: &market,
+            resolver: &resolver,
             metrics,
         };
         let today = today_date_cst();
@@ -382,26 +396,27 @@ mod tests {
 
     #[tokio::test]
     async fn minute_period_today_accepted() {
-        let (market, metrics) = fixture();
+        let (resolver, metrics) = fixture().await;
         let svc = KlineService {
-            market: &market,
+            resolver: &resolver,
             metrics,
         };
-        // Disabled client → upstream returns 502 → the disabled TickFlow
-        // client propagates `UpstreamTickflow`. The point of this test is
-        // that the period validation passes (not UpstreamTickflow).
+        // Disabled client → the call fails with `DataSourceNotConfigured`
+        // (the TickFlow source was never configured). The point of this test
+        // is that the **period validation passes** — the failure comes from
+        // the upstream, not from the argument check.
         let today = today_date_cst();
         let res = svc
             .compute(&code(), "5m", None, Some(&today.to_string()), None, None)
             .await;
-        assert!(matches!(res, Err(AppError::UpstreamTickflow)));
+        assert!(matches!(res, Err(AppError::DataSourceNotConfigured(_))));
     }
 
     #[tokio::test]
     async fn invalid_period_rejected() {
-        let (market, metrics) = fixture();
+        let (resolver, metrics) = fixture().await;
         let svc = KlineService {
-            market: &market,
+            resolver: &resolver,
             metrics,
         };
         let res = svc.compute(&code(), "2y", None, None, None, None).await;
@@ -410,9 +425,9 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_date_format_rejected() {
-        let (market, metrics) = fixture();
+        let (resolver, metrics) = fixture().await;
         let svc = KlineService {
-            market: &market,
+            resolver: &resolver,
             metrics,
         };
         let res = svc
@@ -423,9 +438,9 @@ mod tests {
 
     #[tokio::test]
     async fn from_after_to_rejected() {
-        let (market, metrics) = fixture();
+        let (resolver, metrics) = fixture().await;
         let svc = KlineService {
-            market: &market,
+            resolver: &resolver,
             metrics,
         };
         let res = svc

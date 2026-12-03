@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::auth as auth_routes;
 use super::backtest as backtest_routes;
+use super::data_sources as data_sources_routes;
 use super::instruments as instruments_routes;
 use super::market as market_routes;
 use super::messages as messages_routes;
@@ -51,6 +52,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     let instruments_router: Router<AppState> = instruments_routes::router(state.clone());
     let recap_router: Router<AppState> = recap_routes::router(state.clone());
     let stock_analysis_router: Router<AppState> = stock_analysis_routes::router(state.clone());
+    let data_sources_router: Router<AppState> = data_sources_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
 
     let public = Router::new()
@@ -71,6 +73,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/messages", messages_router)
         .nest("/recap", recap_router)
         .nest("/analysis/stock", stock_analysis_router)
+        // 数据源面板的 API —— 挂在 /data-sources 下(不经过 settings),
+        // 契约见技术方案 §8。
+        .nest("/data-sources", data_sources_router)
         .route_layer(from_fn_with_state(
             state.clone(),
             middleware::rate_limit::middleware,

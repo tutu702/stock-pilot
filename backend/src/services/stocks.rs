@@ -7,6 +7,7 @@
 //! 自选 JOIN 是单条 SQL(按调用者隔离),没有 N+1。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use dashmap::DashMap;
 use redis::AsyncCommands;
@@ -14,10 +15,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::adapters::tickflow::MarketSource;
+use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
 use crate::models::codes::Code;
 use crate::models::market::{Financials, Fundamentals, IntradayPoint, Quote};
+use crate::services::data_source::DataSourceResolver;
 
 /// Cached stock profile loaded once at startup.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,6 +43,9 @@ pub struct StockDetail {
     pub status: String,
     pub quote: Quote,
     pub is_watchlisted: bool,
+    /// 报价是**降级**来的(上游拿不到, 退回最后一次已知 / 本地收盘价)。
+    /// 前端据此显示「数据滞后」, 而不是把旧价当实时价。
+    pub degraded: bool,
 }
 
 /// How long the financial statements stay cached — they change once a
@@ -62,6 +67,14 @@ fn is_today(date: &str) -> bool {
         .to_string()
         == date
 }
+
+/// 单次上游报价的**硬时限**。
+///
+/// HTTP 客户端自己有 8 秒超时, 但一次「回源」可能包含翻页/降级/重试,
+/// 总时长不可控。报价挂住 → 整个请求挂住 → 反向代理掐断连接 → 前端看到
+/// 一句没头没尾的 500。这里给上游报价本身加一道闸: 超时按「上游不可用」
+/// 处理, 走降级链(最后一次已知报价 / 本地收盘价)。
+const UPSTREAM_QUOTE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Redis key used by the sampler; stock service reads the same
 /// key on a cache miss. The sampler keys on the exchange symbol
@@ -123,7 +136,8 @@ impl From<StockProfileRow> for StockProfile {
 pub struct StockService<'a> {
     pub profiles: &'a Arc<DashMap<String, StockProfile>>,
     pub quotes: &'a Arc<DashMap<String, Quote>>,
-    pub market: &'a Arc<dyn MarketSource>,
+    /// 行情源解析器 —— 每个能力按 Dataset 解析生效源。
+    pub resolver: &'a DataSourceResolver,
     pub db: &'a PgPool,
 }
 
@@ -135,8 +149,8 @@ impl<'a> StockService<'a> {
         user_id: Uuid,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<StockDetail> {
-        let profile = self.profile(code)?;
-        let quote = self.quote_with_refill(&code.symbol, redis).await?;
+        let profile = self.profile(code).await?;
+        let (quote, degraded) = self.quote_with_refill(&code.symbol, redis).await?;
         let is_watchlisted = self.watchlisted(user_id, code).await?;
         Ok(StockDetail {
             code: profile.code,
@@ -147,13 +161,15 @@ impl<'a> StockService<'a> {
             status: profile.status,
             quote,
             is_watchlisted,
+            degraded,
         })
     }
 
     /// `GET /stocks/:code/intraday` — the latest session.
     pub async fn intraday(&self, code: &Code) -> AppResult<Vec<IntradayPoint>> {
-        self.profile(code)?;
-        self.market.intraday(&code.symbol).await
+        self.profile(code).await?;
+        let source = self.resolver.resolve_required(Dataset::Intraday).await?;
+        source.intraday(&code.symbol).await
     }
 
     /// `GET /stocks/:code/intraday?date=` — one past trading day.
@@ -166,7 +182,7 @@ impl<'a> StockService<'a> {
         date: &str,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<Vec<IntradayPoint>> {
-        self.profile(code)?;
+        self.profile(code).await?;
         let mut redis = redis;
         let cache_key = format!("market:intraday:{}:{date}", code.symbol);
         if let Some(conn) = redis.as_mut() {
@@ -176,7 +192,8 @@ impl<'a> StockService<'a> {
                 }
             }
         }
-        let points = self.market.intraday_on(&code.symbol, date).await?;
+        let source = self.resolver.resolve_required(Dataset::Intraday).await?;
+        let points = source.intraday_on(&code.symbol, date).await?;
         if let Some(conn) = redis.as_mut() {
             if let Ok(payload) = serde_json::to_string(&points) {
                 let ttl = if is_today(date) {
@@ -199,7 +216,7 @@ impl<'a> StockService<'a> {
         code: &Code,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<Fundamentals> {
-        let profile = self.profile(code)?;
+        let profile = self.profile(code).await?;
         let mut redis = redis;
 
         // The statements — cached for a day.
@@ -215,7 +232,8 @@ impl<'a> StockService<'a> {
         let financials = match financials {
             Some(f) => f,
             None => {
-                let f = self.market.financials(&code.symbol).await?;
+                let source = self.resolver.resolve_required(Dataset::Financials).await?;
+                let f = source.financials(&code.symbol).await?;
                 if let Some(conn) = redis.as_mut() {
                     if let Ok(payload) = serde_json::to_string(&f) {
                         let _: redis::RedisResult<()> =
@@ -228,10 +246,10 @@ impl<'a> StockService<'a> {
 
         // The price — the valuation ratios are derived from it.
         let price = self
-            .quote_with_refill(&code.symbol, redis.as_deref_mut())
+            .quote_with_refill(&code.symbol, redis)
             .await
             .ok()
-            .map(|q| q.price);
+            .map(|(q, _degraded)| q.price);
 
         let market_cap = price.zip(financials.total_shares).map(|(p, s)| p * s);
         let float_cap = price.zip(financials.float_shares).map(|(p, s)| p * s);
@@ -283,44 +301,155 @@ impl<'a> StockService<'a> {
 
     /// Profile lookup — the exact key first (a few `stock_basic` rows carry
     /// the prefixed spelling), then the bare ticker.
-    fn profile(&self, code: &Code) -> AppResult<StockProfile> {
-        find_profile(self.profiles, code)
+    ///
+    /// 内存表是**启动时的快照**(`stock_basic`)。而日同步写的是
+    /// `instrument_profile` —— 数据源换过之后老表可能是空的, 内存没命中
+    /// 就回库查一次, 免得整个个股页 404。
+    async fn profile(&self, code: &Code) -> AppResult<StockProfile> {
+        profile_with_fallback(self.profiles, self.db, code).await
     }
 
-    /// Quote path: DashMap cache (3s sampler) → Redis (5s) → TickFlow refill.
-    /// 缓存未命中时只调一次 TickFlow,结果回写 DashMap 供下次直接读。
+    /// Quote path: DashMap cache (3s sampler) → Redis (5s) → upstream refill.
+    /// 缓存未命中时只调一次上游,结果回写 DashMap 供下次直接读。
     /// The cache and the Redis snapshot are both keyed by the exchange
     /// symbol (`SZ300285`), which is what the sampler writes.
+    ///
+    /// ★ 上游拿不到时**降级**, 不让整个个股页变空(AGENTS.md「降级不是错误」):
+    ///   ① Redis 里上一次成功的报价(`market:quote:last:{symbol}`);
+    ///   ② 本地日线的最新收盘价。
+    /// 两种兜底都会把 `degraded` 置上, 前端据此显示「数据滞后」。
     async fn quote_with_refill(
         &self,
         symbol: &str,
         redis: Option<&mut redis::aio::ConnectionManager>,
-    ) -> AppResult<Quote> {
+    ) -> AppResult<(Quote, bool)> {
         if let Some(q) = self.quotes.get(symbol).map(|q| q.value().clone()) {
-            return Ok(q);
+            tracing::debug!(symbol, "个股报价: 命中内存缓存");
+            return Ok((q, false));
         }
-        if let Some(conn) = redis {
+        let mut redis = redis;
+        if let Some(conn) = redis.as_mut() {
             let key = redis_quote_key(symbol);
-            let cached: Option<String> = conn
-                .get(&key)
-                .await
-                .map_err(|e| AppError::Internal(format!("redis get: {e}")))?;
+            // Redis 抖一下不该让整个个股页报错 —— 拿不到就回源。
+            let cached: Option<String> = match conn.get(&key).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(err = %e, symbol, "读取行情快照失败 —— 继续回源");
+                    None
+                }
+            };
             if let Some(json) = cached {
                 if let Ok(q) = serde_json::from_str::<Quote>(&json) {
-                    return Ok(q);
+                    tracing::debug!(symbol, "个股报价: 命中 Redis 快照");
+                    return Ok((q, false));
                 }
             }
         }
         // Refill — single upstream call. Result is cached back into the
         // DashMap so the next caller pays nothing.
-        let q = self.market.quote(symbol).await?;
-        self.quotes.insert(symbol.to_string(), q.clone());
-        Ok(q)
+        let source = self.resolver.resolve_required(Dataset::Realtime).await?;
+        // 上游报价有硬时限 —— 挂着比报错更糟(见常量注释)。
+        let upstream = tokio::time::timeout(UPSTREAM_QUOTE_TIMEOUT, source.quote(symbol)).await;
+        let outcome = match upstream {
+            Ok(result) => result,
+            Err(_) => Err(AppError::UpstreamDataSource(format!(
+                "上游报价超时（{} 秒）",
+                UPSTREAM_QUOTE_TIMEOUT.as_secs()
+            ))),
+        };
+        match outcome {
+            Ok(q) => {
+                tracing::debug!(symbol, provider = source.name(), "个股报价: 回源成功");
+                self.quotes.insert(symbol.to_string(), q.clone());
+                Ok((q, false))
+            }
+            Err(e) => {
+                tracing::warn!(err = %e, symbol, "上游报价不可用 —— 退回最后一次已知报价");
+                match self.last_known_quote(symbol, redis).await {
+                    Some(q) => {
+                        tracing::info!(symbol, "个股报价: 降级到最后一次已知报价");
+                        Ok((q, true))
+                    }
+                    None => {
+                        tracing::warn!(symbol, "个股报价: 上游与兜底都拿不到 —— 返回错误");
+                        Err(e)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 最后一次已知的报价 —— 上游拿不到时的兜底。
+    ///
+    /// ① Redis 里上一次成功的报价(`market:quote:last:{symbol}`);
+    /// ② 本地日线的最新收盘价(收市后 / 上游未覆盖该标的时)。
+    async fn last_known_quote(
+        &self,
+        symbol: &str,
+        redis: Option<&mut redis::aio::ConnectionManager>,
+    ) -> Option<Quote> {
+        if let Some(conn) = redis {
+            let key = format!("market:quote:last:{symbol}");
+            if let Ok(Some(json)) = conn.get::<_, Option<String>>(&key).await {
+                if let Ok(q) = serde_json::from_str::<Quote>(&json) {
+                    return Some(q);
+                }
+            }
+        }
+        self.last_close_quote(symbol).await
+    }
+
+    /// 本地日线的最新收盘价 —— 上游没覆盖该标的时的兜底报价。
+    ///
+    /// 取最近两根日线: 最新一根是收盘价, 上一根是前收盘 —— 涨跌幅口径与
+    /// 实时行情一致。**这是真实的历史收盘价, 不是估算值**。
+    async fn last_close_quote(&self, symbol: &str) -> Option<Quote> {
+        let bare = symbol.get(2..)?;
+        let rows: Vec<(chrono::NaiveDate, f64, i64, f64)> = sqlx::query_as(
+            "SELECT trade_date, close::float8, volume, amount::float8 FROM daily_bars
+             WHERE code = $1 ORDER BY trade_date DESC LIMIT 2",
+        )
+        .bind(bare)
+        .fetch_all(self.db)
+        .await
+        .ok()?;
+        let (date, close, volume, amount) = *rows.first()?;
+        let prev_close = rows.get(1).map(|r| r.1).unwrap_or(close);
+        let change = close - prev_close;
+        let change_pct = if prev_close > 0.0 {
+            change / prev_close * 100.0
+        } else {
+            0.0
+        };
+        let timestamp = date
+            .and_hms_opt(0, 0, 0)?
+            .and_utc()
+            .with_timezone(&crate::models::market::CST);
+        Some(Quote {
+            code: symbol.to_string(),
+            name: String::new(),
+            price: close,
+            change,
+            change_pct,
+            open: close,
+            prev_close,
+            high: close,
+            low: close,
+            volume,
+            amount,
+            turnover_pct: None,
+            pe_ttm: None,
+            pb: None,
+            timestamp,
+        })
     }
 
     /// Single-row JOIN against `watchlist` for `(user_id, code)` — no N+1.
     /// Both spellings are checked because `watchlist.code` holds the bare
     /// ticker while a few rows were seeded with the prefixed form.
+    ///
+    /// ★ 「是否自选」只是个角标 —— 查库失败不该让整个个股页报错。
+    ///   数据库抖一下就退化成「未自选」(角标少一颗), 页面照常出数据。
     async fn watchlisted(&self, user_id: Uuid, code: &Code) -> AppResult<bool> {
         let row: Option<(i64,)> = sqlx::query_as(
             "SELECT 1::bigint FROM watchlist WHERE user_id = $1 AND code = ANY($2) LIMIT 1",
@@ -329,7 +458,11 @@ impl<'a> StockService<'a> {
         .bind(&[code.bare.clone(), code.symbol.clone()])
         .fetch_optional(self.db)
         .await
-        .map_err(|e| AppError::Internal(format!("watchlist lookup: {e}")))?;
+        .map_err(|e| {
+            tracing::warn!(err = %e, code = %code.bare, "自选标记查询失败 —— 按「未自选」处理");
+            e
+        })
+        .unwrap_or(None);
         Ok(row.is_some())
     }
 }
@@ -341,7 +474,7 @@ pub fn make_service<'a>(state: &'a crate::state::AppState) -> StockService<'a> {
     StockService {
         profiles: &state.profiles,
         quotes: &state.quotes,
-        market: &state.market,
+        resolver: &state.data_sources,
         db: &state.db,
     }
 }
@@ -351,7 +484,7 @@ pub fn make_service<'a>(state: &'a crate::state::AppState) -> StockService<'a> {
 /// The daily volume is reported in 手 (lots), so the share count turns it
 /// into a turnover rate. `None` when the upstream doesn't publish it.
 pub async fn float_shares(
-    market: &Arc<dyn MarketSource>,
+    resolver: &DataSourceResolver,
     symbol: &str,
     redis: Option<&mut redis::aio::ConnectionManager>,
 ) -> Option<f64> {
@@ -363,7 +496,8 @@ pub async fn float_shares(
             return Some(v);
         }
     }
-    let shares = market.float_shares(symbol).await?;
+    let source = resolver.resolve(Dataset::Instruments).await?;
+    let shares = source.float_shares(symbol).await?;
     if let Some(conn) = redis.as_mut() {
         let _: redis::RedisResult<()> = conn.set_ex(&cache_key, shares, TTL).await;
     }
@@ -383,6 +517,57 @@ pub fn find_profile(
         .map(|p| p.value().clone())
         .or_else(|| profiles.get(&code.bare).map(|p| p.value().clone()))
         .ok_or(AppError::NotFoundStock)
+}
+
+/// 标的资料 —— 内存维表 → 本地维表。
+///
+/// 内存表是**启动时的快照**(`stock_basic`); 而日同步写的是
+/// `instrument_profile` —— 数据源换过之后老表可能是空的, 内存没命中就回库
+/// 查一次, 免得整个个股页 404。
+pub async fn profile_with_fallback(
+    profiles: &DashMap<String, StockProfile>,
+    db: &PgPool,
+    code: &Code,
+) -> AppResult<StockProfile> {
+    match find_profile(profiles, code) {
+        Ok(p) => Ok(p),
+        Err(e) => match profile_from_db(db, code).await {
+            Some(p) => Ok(p),
+            None => Err(e),
+        },
+    }
+}
+
+/// 本地维表兜底 —— `instrument_profile`(日同步写的) → `stock_basic`(老维表)。
+pub async fn profile_from_db(db: &PgPool, code: &Code) -> Option<StockProfile> {
+    // ① 日同步写的维表 —— 数据源换过之后它才是权威的那张。
+    let row: Option<(String, Option<chrono::NaiveDate>)> =
+        sqlx::query_as("SELECT name, listing_date FROM instrument_profile WHERE code = $1")
+            .bind(&code.bare)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    if let Some((name, listing_date)) = row {
+        return Some(StockProfile {
+            code: code.bare.clone(),
+            name,
+            market: code.symbol.chars().take(2).collect(),
+            industry: None,
+            list_date: listing_date.map(|d| d.to_string()),
+            status: "listed".to_string(),
+        });
+    }
+    // ② 老维表 —— 启动时那张内存表的底稿。
+    let row: Option<StockProfileRow> = sqlx::query_as(
+        "SELECT code, name, market, industry, list_date, status FROM stock_basic WHERE code = $1",
+    )
+    .bind(&code.bare)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    row.map(Into::into)
 }
 
 #[cfg(test)]
@@ -430,5 +615,17 @@ mod tests {
             find_profile(&profiles, &code),
             Err(AppError::NotFoundStock)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_memory_profile_wins_and_never_touches_the_database() {
+        // 内存维表命中时不回库 —— 「日同步写的是 instrument_profile」那个
+        // 兜底只在内存没命中时才生效。
+        let profiles = service_with(vec![profile("300285", "国瓷材料")]);
+        let code = crate::models::codes::normalize("300285").unwrap();
+        let found = profile_with_fallback(&profiles, &crate::state::dummy_pool(), &code)
+            .await
+            .expect("profile");
+        assert_eq!(found.name, "国瓷材料");
     }
 }

@@ -45,7 +45,7 @@ async fn patch_settings(
     Json(input): Json<serde_json::Value>,
 ) -> AppResult<Json<svc::SettingsDto>> {
     // Reject unknown top-level keys before passing the value to serde.
-    const ALLOWED: &[&str] = &["account", "preference", "ai_config", "data_source"];
+    const ALLOWED: &[&str] = &["account", "preference", "ai_config"];
     if let Some(obj) = input.as_object() {
         for k in obj.keys() {
             if !ALLOWED.contains(&k.as_str()) {
@@ -118,7 +118,7 @@ mod tests {
     fn unknown_top_level_field_is_caught() {
         let v = serde_json::json!({ "preference": {"theme": "light"}, "bogus": 1 });
         let obj = v.as_object().unwrap();
-        let allowed = ["account", "preference", "ai_config", "data_source"];
+        let allowed = ["account", "preference", "ai_config"];
         let unknown = obj.keys().any(|k| !allowed.contains(&k.as_str()));
         assert!(unknown);
     }

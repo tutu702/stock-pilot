@@ -39,6 +39,11 @@ pub struct AppConfig {
     /// process environment before the client is constructed.
     pub tickflow_proxy: Option<String>,
 
+    /// 同花顺扶摇数据源(https://fuyao.aicubes.cn)的 API Key。
+    /// 界面配置(加密落库)优先于它 —— 见 services::data_source。
+    pub fuyao_api_key: Option<String>,
+    /// 扶摇服务地址(私有部署/代理时覆盖)。
+    pub fuyao_base_url: Option<String>,
     pub feature_ai: bool,
     pub feature_backtest: bool,
     /// The AI market recap feature (dashboard + report archive).
@@ -113,6 +118,8 @@ impl AppConfig {
         let tickflow_base_url = s_opt("TICKFLOW_BASE_URL")?;
         let tickflow_api_key = s_opt("TICKFLOW_API_KEY")?;
         let tickflow_proxy = s_opt("TICKFLOW_PROXY")?;
+        let fuyao_api_key = s_opt("FUYAO_API_KEY")?;
+        let fuyao_base_url = s_opt("FUYAO_BASE_URL")?;
         let feature_ai = b("FEATURE_AI", true)?;
         let feature_backtest = b("FEATURE_BACKTEST", true)?;
         let feature_recap = b("FEATURE_RECAP", true)?;
@@ -134,6 +141,8 @@ impl AppConfig {
             tickflow_base_url,
             tickflow_api_key,
             tickflow_proxy,
+            fuyao_api_key,
+            fuyao_base_url,
             feature_ai,
             feature_backtest,
             feature_recap,

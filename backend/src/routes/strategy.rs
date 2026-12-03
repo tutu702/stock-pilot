@@ -652,7 +652,8 @@ async fn data_sync_handler(
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
 ) -> AppResult<Json<serde_json::Value>> {
     let _user = parse_uuid(&ctx.user_id)?;
-    let summary = crate::jobs::daily_sync::sync_once(&state.db, state.market.as_ref()).await?;
+    let summary =
+        crate::jobs::daily_sync::sync_once(&state.db, state.data_sources.as_ref()).await?;
     Ok(Json(serde_json::to_value(summary).unwrap_or_default()))
 }
 

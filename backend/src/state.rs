@@ -10,7 +10,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
 use crate::adapters::llm::{LlmProvider, OpenAiCompatProvider};
-use crate::adapters::tickflow::{MarketSource, TickflowClient};
+use crate::adapters::tickflow::TickflowClient;
 use crate::config::AppConfig;
 use crate::jobs::market_sampler::{AtomicMarketHealth, QuoteCache};
 use crate::services::instruments::InstrumentsService;
@@ -43,6 +43,42 @@ ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS finished_at timestamptz;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error text;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS progress int NOT NULL DEFAULT 0;
 ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS tags varchar(32)[] NOT NULL DEFAULT '{}';
+
+-- 数据源路由偏好(部署级)。dataset 是 Dataset 的 snake_case id, 共 10 档:
+-- realtime | indices | kline | daily_bars | intraday | financials | stats |
+-- rank | boards | instruments
+CREATE TABLE IF NOT EXISTS data_source_route (
+    capability varchar(32)  PRIMARY KEY,
+    provider   varchar(32)  NOT NULL,
+    updated_at timestamptz  NOT NULL DEFAULT now()
+);
+
+-- 老库把路由键存成了 Dataset id —— 改名成能力 id。存量行是旧数据集 id,
+-- 解析时按「未知能力」忽略, 恒回退默认源, 不做数据迁移。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'data_source_route'
+          AND column_name = 'dataset'
+    ) THEN
+        ALTER TABLE data_source_route RENAME COLUMN dataset TO capability;
+    END IF;
+END $$;
+
+-- 数据源凭据(部署级)。API Key 用 AES-256-GCM 加密落库, 永不存明文。
+CREATE TABLE IF NOT EXISTS data_source_credential (
+    name          varchar(32) PRIMARY KEY,
+    api_key_cipher bytea,
+    api_key_iv     bytea,
+    updated_at    timestamptz  NOT NULL DEFAULT now()
+);
+
+-- 移除旧的占位配置(这三列从没有任何路由链路消费)。
+ALTER TABLE settings DROP COLUMN IF EXISTS data_source_primary;
+ALTER TABLE settings DROP COLUMN IF EXISTS data_source_fallback;
+ALTER TABLE settings DROP COLUMN IF EXISTS data_source_rate_limit_rpm;
 
 -- watchlist full refactor — idempotent ALTER columns + trigger
 ALTER TABLE watchlist_group  ADD COLUMN IF NOT EXISTS color varchar(16);
@@ -314,9 +350,12 @@ pub struct AppStateInner {
     /// `None` in tests (`AppState::dummy`) so the rate-limit middleware
     /// can skip cleanly without needing a live Redis instance.
     pub redis: Option<ConnectionManager>,
-    /// Market data provider behind a trait so a fallback adapter can replace
-    /// TickFlow without touching call-sites.
-    pub market: Arc<dyn MarketSource>,
+    /// Every market data source, indexed by name. TickFlow is the default;
+    /// other sources (e.g. 扶摇) are registered alongside it.
+    pub providers: Arc<crate::adapters::registry::ProviderRegistry>,
+    /// Resolves the source that serves each dataset. Routing lives in the
+    /// `data_source_route` table; the resolver keeps an in-process snapshot.
+    pub data_sources: Arc<crate::services::data_source::DataSourceResolver>,
     /// Authoritative in-memory quote cache populated by the market sampler
     /// job.
     pub quotes: QuoteCache,
@@ -400,19 +439,22 @@ impl AppState {
         let redis_client = redis::Client::open(config.redis_url.clone())?;
         let redis = ConnectionManager::new(redis_client).await?;
 
-        // Market data source. `TICKFLOW_BASE_URL` unset → use a disabled
-        // client (every call → 502). Real deployments set both vars in
-        // `.env` (see `backend/.env.example`).
-        let market_client = match config.tickflow_base_url.as_deref() {
-            Some(url) if !url.is_empty() => TickflowClient::new_with_proxy(
-                url,
-                config.tickflow_api_key.clone(),
-                config.tickflow_proxy.as_deref(),
-            )
-            .map_err(|e| anyhow::anyhow!("tickflow client init: {e}"))?,
-            _ => TickflowClient::disabled(),
-        };
-        let market: Arc<dyn MarketSource> = Arc::new(market_client);
+        // Data sources. The registry is the single index of every source;
+        // the resolver routes each dataset to the source that serves it.
+        //
+        // TickFlow is the default source — when `TICKFLOW_BASE_URL` is unset
+        // we register a disabled client (every call → 502) so the routing
+        // table still has a valid default entry.
+        let providers = Arc::new(crate::adapters::registry::ProviderRegistry::new());
+        crate::services::data_source::register_builtin_sources(&providers, &config, &db)
+            .await
+            .map_err(|e| anyhow::anyhow!("register data sources: {e}"))?;
+        let data_sources = Arc::new(crate::services::data_source::DataSourceResolver::new(
+            Arc::clone(&providers),
+            db.clone(),
+            config.clone(),
+        ));
+        data_sources.reload_routes().await;
 
         // Load `stock_basic` rows once at startup so the profile lookup in
         // /stocks/:code never hits Postgres.
@@ -447,7 +489,8 @@ impl AppState {
                 config,
                 db,
                 redis: Some(redis),
-                market,
+                providers,
+                data_sources,
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles,
@@ -467,13 +510,43 @@ impl AppState {
     /// `redis` is `None` so the rate-limit middleware safely short-circuits.
     #[allow(dead_code)]
     pub fn dummy() -> Self {
+        // 一个注册表同时喂给 `providers` 与解析器 —— 与 `AppState::new`
+        // 的拓扑一致(解析器持有的是同一个注册表)。
+        let providers = Arc::new(crate::adapters::registry::ProviderRegistry::new());
+        // The stub registry carries a disabled TickFlow so the resolver still
+        // finds a default source in tests.
+        providers.register_sync(
+            Arc::new(TickflowClient::disabled())
+                as Arc<dyn crate::adapters::provider::MarketSource>,
+            crate::adapters::provider::ProviderManifest {
+                name: "tickflow",
+                display_name: "TickFlow",
+                datasets: &crate::adapters::provider::Dataset::ALL,
+                api_key_env: None,
+                homepage: None,
+                description: "",
+                install_hint: "",
+                billing: None,
+                kind: "builtin",
+                available: true,
+                status: "ok".to_string(),
+                refresh_interval: None,
+            },
+        );
+        let data_sources = Arc::new(crate::services::data_source::DataSourceResolver::new(
+            Arc::clone(&providers),
+            dummy_pool(),
+            AppConfig::dummy(),
+        ));
         Self {
             inner: Arc::new(AppStateInner {
                 config: AppConfig::dummy(),
                 db: dummy_pool(),
                 redis: None,
-                market: Arc::new(TickflowClient::disabled()),
+                providers,
+                data_sources,
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
+
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles: Arc::new(dashmap::DashMap::new()),
                 instruments: {
@@ -553,6 +626,8 @@ impl AppConfig {
             tickflow_base_url: None,
             tickflow_api_key: None,
             tickflow_proxy: None,
+            fuyao_api_key: None,
+            fuyao_base_url: None,
             feature_ai: true,
             feature_backtest: true,
             feature_recap: true,
@@ -563,7 +638,7 @@ impl AppConfig {
 }
 
 #[allow(dead_code)]
-fn dummy_pool() -> PgPool {
+pub(crate) fn dummy_pool() -> PgPool {
     PgPool::connect_lazy("postgres://test@127.0.0.1:0/test").expect("lazy pool")
 }
 

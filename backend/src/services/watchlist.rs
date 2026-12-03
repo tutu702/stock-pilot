@@ -11,6 +11,7 @@ use redis::AsyncCommands;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
 use crate::jobs::market_sampler::QuoteCache;
 use crate::models::market::Quote;
@@ -55,9 +56,9 @@ pub struct WatchlistService<'a> {
     pub db: &'a sqlx::PgPool,
     pub quotes: &'a crate::jobs::market_sampler::QuoteCache,
     pub redis: Option<redis::aio::ConnectionManager>,
-    /// Upstream market source — used to fetch quotes the sampler did not
-    /// pick up (the sampler only keeps the market's top movers).
-    pub market: &'a std::sync::Arc<dyn crate::adapters::tickflow::MarketSource>,
+    /// 行情源解析器 —— 用来补拉采样器没取到的报价
+    /// (采样器只留全市场涨幅榜前 N)。
+    pub resolver: &'a crate::services::data_source::DataSourceResolver,
 }
 
 impl<'a> WatchlistService<'a> {
@@ -361,10 +362,13 @@ impl<'a> WatchlistService<'a> {
             return (out, false);
         }
 
-        let degraded = match tokio::time::timeout(
-            ONDEMAND_QUOTE_TIMEOUT,
-            self.market.quotes_batch(&still_missing),
-        )
+        let source = self.resolver.resolve(Dataset::Realtime).await;
+        let degraded = match tokio::time::timeout(ONDEMAND_QUOTE_TIMEOUT, async {
+            match source {
+                Some(s) => s.quotes_batch(&still_missing).await,
+                None => Ok(Vec::new()),
+            }
+        })
         .await
         {
             Ok(Ok(quotes)) => {
@@ -440,9 +444,16 @@ impl<'a> WatchlistService<'a> {
             return Err(AppError::ConflictAlreadyInWatchlist);
         }
 
-        // 1) Look up name + symbol from stock_basic; fallback if missing
+        // 1) Look up name + asset type from the local dimension tables;
+        //    fallback if missing.
+        //
+        // ★ `instrument_profile` 是日同步写的那张(数据源换成扶摇后它才是
+        //   权威的), `stock_basic` 是老维表 —— 两张都要查。
         let (name, symbol, asset_type) = match sqlx::query_as::<_, (String, String, AssetType)>(
-            "SELECT name, code AS symbol, asset_type FROM stock_basic WHERE code = $1",
+            "SELECT name, code AS symbol, asset_type FROM instrument_profile WHERE code = $1
+             UNION ALL
+             SELECT name, code AS symbol, asset_type FROM stock_basic WHERE code = $1
+              AND code NOT IN (SELECT code FROM instrument_profile)",
         )
         .bind(&code)
         .fetch_optional(self.db)
@@ -454,7 +465,7 @@ impl<'a> WatchlistService<'a> {
                 (name, sym, at)
             }
             None => {
-                // Not in stock_basic — fall back to symbol + inferred asset_type
+                // 两张表都没有 —— fall back to symbol + inferred asset_type
                 let sym = AssetType::default_symbol(&code);
                 let at = AssetType::from_symbol(&sym);
                 (code.clone(), sym, at)
@@ -525,13 +536,17 @@ impl<'a> WatchlistService<'a> {
             let symbol = AssetType::default_symbol(code);
             let asset_type = AssetType::from_symbol(&symbol);
 
-            // Look up name (allow None fallback)
-            let name: Option<String> =
-                sqlx::query_scalar("SELECT name FROM stock_basic WHERE code = $1")
-                    .bind(code)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| AppError::Internal(format!("watchlist batch_add lookup: {e}")))?;
+            // Look up name (allow None fallback) —— 两张维表都要查。
+            let name: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM instrument_profile WHERE code = $1
+                     UNION ALL
+                     SELECT name FROM stock_basic WHERE code = $1
+                      AND code NOT IN (SELECT code FROM instrument_profile)",
+            )
+            .bind(code)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| AppError::Internal(format!("watchlist batch_add lookup: {e}")))?;
             let name = name.unwrap_or_else(|| code.clone());
 
             sqlx::query(

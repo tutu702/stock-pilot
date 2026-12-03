@@ -23,14 +23,14 @@ use std::sync::Arc;
 
 use redis::AsyncCommands;
 
-use crate::adapters::tickflow::MarketSource;
 use crate::error::AppResult;
 use crate::models::codes::Code;
 use crate::models::levels::{AtrSeries, BandSeries, LevelSeries, LevelsResponse, PriceLevel};
 use crate::models::market::KlineBar;
+use crate::services::data_source::DataSourceResolver;
 use crate::services::indicators::sma;
 use crate::services::kline::{CacheMetrics, KlineService};
-use crate::services::stocks::{find_profile, float_shares};
+use crate::services::stocks::float_shares;
 
 /// The level group keys, in the order the frontend renders them.
 pub const LEVEL_TYPES: [&str; 11] = [
@@ -67,11 +67,13 @@ const CHIP_BINS: usize = 40;
 /// Key price level service — fetches the daily bars, computes the levels
 /// and caches the result in Redis.
 pub struct LevelsService<'a> {
-    pub market: &'a Arc<dyn MarketSource>,
+    pub resolver: &'a DataSourceResolver,
     pub metrics: Arc<CacheMetrics>,
     /// The startup-loaded stock profiles — a code that isn't a known
     /// instrument has no levels to report.
     pub profiles: &'a Arc<dashmap::DashMap<String, crate::services::stocks::StockProfile>>,
+    /// 本地库 —— 内存维表没命中时回查(`instrument_profile` / `stock_basic`)。
+    pub db: &'a sqlx::PgPool,
 }
 
 impl<'a> LevelsService<'a> {
@@ -104,11 +106,11 @@ impl<'a> LevelsService<'a> {
 
         // 2. The stock has to exist — an unknown code is a 404, not an
         //    empty level set.
-        find_profile(self.profiles, code)?;
+        crate::services::stocks::profile_with_fallback(self.profiles, self.db, code).await?;
 
         // 3. Daily bars — the kline service caches them in Redis for an hour.
         let kline = KlineService {
-            market: self.market,
+            resolver: self.resolver,
             metrics: self.metrics.clone(),
         };
         // A date range wins over the day count — the caller picked the
@@ -131,7 +133,7 @@ impl<'a> LevelsService<'a> {
         //    The upstream reports the daily volume in 手 (lots of 100
         //    shares), so the share count has to be scaled before the
         //    turnover percentage is computed.
-        let shares = float_shares(self.market, &code.symbol, redis.as_deref_mut()).await;
+        let shares = float_shares(self.resolver, &code.symbol, redis.as_deref_mut()).await;
         let turnovers: Option<Vec<f64>> = shares.filter(|s| *s > 0.0).map(|shares| {
             bars.iter()
                 .map(|b| b.volume as f64 * 100.0 / shares * 100.0)

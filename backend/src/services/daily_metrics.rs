@@ -14,15 +14,14 @@
 //! MGET plus (only for cold symbols) a bounded number of upstream
 //! K-line fetches.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use futures::stream::{StreamExt, TryStreamExt};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-use crate::adapters::tickflow::MarketSource;
+use crate::adapters::provider::Dataset;
 use crate::models::market::KlineBar;
+use crate::services::data_source::DataSourceResolver;
 use crate::services::indicators;
 
 /// Signal label — close is the highest of the last 60 daily closes.
@@ -172,12 +171,13 @@ pub fn elapsed_trading_minutes(now_cst: chrono::DateTime<chrono::FixedOffset>) -
 /// cached: an empty result would otherwise sit in Redis for the whole
 /// TTL and blank out the row even after the upstream recovered.
 async fn fetch_and_compute(
-    market: &Arc<dyn MarketSource>,
+    resolver: &DataSourceResolver,
     code: &str,
     live_volume: Option<i64>,
     elapsed_minutes: u32,
 ) -> Option<DailyMetrics> {
-    match market.kline(code, "day", None, None).await {
+    let source = resolver.resolve(Dataset::Kline).await?;
+    match source.kline(code, "day", None, None).await {
         Ok(resp) => Some(compute(&resp.bars, live_volume, elapsed_minutes)),
         Err(e) => {
             tracing::debug!(code, error = %e, "watchlist metrics: kline fetch failed");
@@ -196,7 +196,7 @@ async fn fetch_and_compute(
 /// symbol (from the quote cache) so the volume ratio reflects today's
 /// partial session rather than the last completed bar.
 pub async fn load_many(
-    market: &Arc<dyn MarketSource>,
+    resolver: &DataSourceResolver,
     mut redis: Option<&mut redis::aio::ConnectionManager>,
     codes: &[String],
     live_volumes: &HashMap<String, i64>,
@@ -239,10 +239,9 @@ pub async fn load_many(
     // 2) Cold path — fetch from upstream with bounded concurrency.
     let fetched: Vec<(String, DailyMetrics)> =
         futures::stream::iter(missing.into_iter().map(|code| {
-            let market = market.clone();
             let volume = live_volumes.get(&code).copied();
             async move {
-                let m = fetch_and_compute(&market, &code, volume, elapsed_minutes).await;
+                let m = fetch_and_compute(resolver, &code, volume, elapsed_minutes).await;
                 (code, m)
             }
         }))
@@ -273,6 +272,7 @@ pub async fn load_many(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn bar(close: f64, volume: i64) -> KlineBar {
         KlineBar {
@@ -408,11 +408,13 @@ mod tests {
     /// that used to blank the row for the whole cache TTL.
     #[tokio::test]
     async fn a_failed_upstream_call_yields_no_metrics() {
+        use crate::adapters::provider::MarketSource;
         use crate::adapters::tickflow::TickflowClient;
         let market: Arc<dyn MarketSource> = Arc::new(TickflowClient::disabled());
+        let resolver = crate::services::data_source::resolver_for_test(market.clone()).await;
         let mut redis: Option<&mut redis::aio::ConnectionManager> = None;
         let codes = vec!["SH600519".to_string()];
-        let out = load_many(&market, redis, &codes, &HashMap::new(), 0).await;
+        let out = load_many(&resolver, redis, &codes, &HashMap::new(), 0).await;
         assert!(
             out.is_empty(),
             "a failed upstream must not produce a metrics entry"

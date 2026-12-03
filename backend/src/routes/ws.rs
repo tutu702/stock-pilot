@@ -11,12 +11,14 @@
 //! the WS handler forwards to every connected client.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -138,7 +140,87 @@ struct WsAuth {
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/ws/market", get(ws_market))
+        .route("/intraday/stream", get(intraday_stream))
         .with_state(state)
+}
+
+/// SSE 行情推送。事件名 `quote.updated`, 载荷 `{symbol, quote}`。
+///
+/// 前端 `hooks/useQuoteStream.ts` 消费它。鉴权与 WS 一致 —— `EventSource`
+/// 不能带 `Authorization` 头, 所以走 `?token=` 查询参数。
+async fn intraday_stream(
+    State(state): State<AppState>,
+    Query(q): Query<WsAuth>,
+) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, (StatusCode, String)> {
+    let token = q.token.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "missing token query param".to_owned(),
+        )
+    })?;
+    match decode_token(&state.config.jwt_secret, &token) {
+        Ok(c) if c.typ == "access" => {}
+        Ok(_) => {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "refresh token used as access".into(),
+            ))
+        }
+        Err(_) => return Err((StatusCode::UNAUTHORIZED, "invalid or expired token".into())),
+    }
+
+    Ok(
+        Sse::new(market_event_stream(state.market_bus.subscribe())).keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        ),
+    )
+}
+
+/// 把广播总线转成 SSE 事件流。
+///
+/// 事件名 `quote.updated`, 载荷 `{symbol, quote}` —— 与前端
+/// `hooks/useQuoteStream.ts` 的 `QuoteUpdateEvent` 一一对应。
+fn market_event_stream(
+    mut rx: broadcast::Receiver<MarketEvent>,
+) -> impl futures::Stream<Item = Result<Event, Infallible>> {
+    async_stream::stream! {
+        // 握手帧 —— 让浏览器立刻把连接标成 open(不然它会等第一帧才触发)。
+        yield Ok(Event::default().comment("stock-pilot market stream"));
+        loop {
+            tokio::select! {
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(MarketEvent::Quote { code, data }) => {
+                            // `_system` / `_heartbeat` 是内部事件, 不外发。
+                            if code.starts_with('_') {
+                                continue;
+                            }
+                            let payload = quote_event_payload(code, data);
+                            yield Ok(Event::default()
+                                .event("quote.updated")
+                                .data(payload));
+                        }
+                        Ok(_) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                // 心跳注释 —— 别让中间的代理把闲置连接掐掉。
+                _ = tokio::time::sleep(HEARTBEAT) => {
+                    yield Ok(Event::default().comment("ping"));
+                }
+            }
+        }
+    }
+}
+
+/// SSE 帧的载荷 —— 与前端 `QuoteUpdateEvent` 对齐。
+///
+/// `{"symbol": "SH600519", "quote": {...}}`
+fn quote_event_payload(code: String, data: serde_json::Value) -> String {
+    json!({ "symbol": code, "quote": data }).to_string()
 }
 
 /// Upgrade handler. Validates the access token, registers a fresh
@@ -390,5 +472,47 @@ mod tests {
             MarketEvent::Quote { code, .. } => assert_eq!(code, "_heartbeat"),
             _ => panic!("wrong variant"),
         }
+    }
+
+    /// SSE 帧的形状必须与前端 `QuoteUpdateEvent` 一一对应 ——
+    /// `event: quote.updated` + `{symbol, quote}`。
+    #[tokio::test]
+    async fn the_sse_stream_emits_quote_updated_events() {
+        use futures::StreamExt;
+
+        let b = MarketBroadcaster::new();
+        let mut stream = Box::pin(market_event_stream(b.subscribe()));
+
+        // 第一帧是握手注释 —— 让浏览器立刻把连接标成 open。
+        let hello = stream.next().await.expect("handshake frame");
+        assert!(hello.is_ok());
+
+        // 内部事件(`_` 开头)不外发。
+        b.send(MarketEvent::Quote {
+            code: "_heartbeat".into(),
+            data: json!({"kind": "ping"}),
+        });
+
+        b.send(MarketEvent::Quote {
+            code: "SH600519".into(),
+            data: json!({"price": 100.0, "change_pct": 1.74}),
+        });
+
+        let frame = stream.next().await.expect("quote frame");
+        let frame = frame.expect("frame is ok");
+        // 事件名 —— axum 0.7 的 `Event` 不公开读取口, 只能看它序列化后的
+        // 缓冲区(Debug 里就是 SSE 原始字段)。
+        let rendered = format!("{frame:?}");
+        assert!(
+            rendered.contains("quote.updated"),
+            "event name missing: {rendered}"
+        );
+        assert!(rendered.contains("SH600519"), "symbol missing: {rendered}");
+        // 载荷本身是 JSON, 形状与前端 `QuoteUpdateEvent` 一一对应。
+        let payload = quote_event_payload("SH600519".into(), json!({"price": 100.0}));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&payload).expect("payload is valid JSON");
+        assert_eq!(parsed["symbol"], "SH600519");
+        assert_eq!(parsed["quote"]["price"], 100.0);
     }
 }

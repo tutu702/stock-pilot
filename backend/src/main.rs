@@ -41,12 +41,15 @@ async fn main() -> anyhow::Result<()> {
     //    forever, owns its own task, and never panics upstream. The cache
     //    and health handle live on `AppState` so routes can read them.
     {
-        let market = state.market.clone();
+        let resolver = state.data_sources.clone();
         let cache = state.quotes.clone();
         let health = state.market_health.clone();
         let redis = state.redis.clone();
+        // 实时推送总线 —— 采样器每轮把刷新到的报价推进去,
+        // SSE(/intraday/stream)与 WS(/ws/market)都从它取数。
+        let bus = state.market_bus.clone();
         tokio::spawn(async move {
-            run_market_sampler(market, cache, health, redis).await;
+            run_market_sampler(resolver, cache, health, redis, bus).await;
         });
     }
 
@@ -56,8 +59,8 @@ async fn main() -> anyhow::Result<()> {
     //    server serves requests while it fills.
     {
         let db = state.db.clone();
-        let market = state.market.clone();
-        stock_pilot::jobs::daily_sync::spawn(db, market);
+        let resolver = state.data_sources.clone();
+        stock_pilot::jobs::daily_sync::spawn(db, resolver);
     }
 
     // 6. Router.

@@ -13,6 +13,7 @@
 pub mod api_v1;
 pub mod auth;
 pub mod backtest;
+pub mod data_sources;
 pub mod instruments;
 pub mod market;
 pub mod messages;

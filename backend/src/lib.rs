@@ -16,8 +16,10 @@ pub mod services;
 pub mod sql;
 pub mod state;
 
+use axum::response::IntoResponse;
 use axum::{extract::State, middleware::from_fn, Json, Router};
 use serde_json::{json, Value};
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
 pub use config::AppConfig;
@@ -34,11 +36,12 @@ pub use state::AppState;
 /// - `/api/v1/*`                      — versioned API (Issue #3+)
 ///
 /// Middleware stack (applied outer → inner):
-///   1. `TraceLayer`           — HTTP access logs (`tracing`)
-///   2. CORS + security headers (X-Content-Type-Options: nosniff)
-///   3. `trace_id`              — `x-request-id` propagation + log span
-///   4. `auth`                  — JWT bearer verification (Issue #2)
-///   5. `rate_limit`            — Redis sliding window per SPEC §7.4 (Issue #2)
+///   1. `CatchPanicLayer`      — handler panic → JSON 500 信封(不是断连接)
+///   2. `TraceLayer`           — HTTP access logs (`tracing`)
+///   3. CORS + security headers (X-Content-Type-Options: nosniff)
+///   4. `trace_id`              — `x-request-id` propagation + log span
+///   5. `auth`                  — JWT bearer verification (Issue #2)
+///   6. `rate_limit`            — Redis sliding window per SPEC §7.4 (Issue #2)
 ///
 /// State is applied at `/api/v1` scope so protected + health handlers can
 /// both pull `AppState` via extractors.
@@ -49,11 +52,37 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(routes::root::router(state.clone()))
         .nest("/api/v1", routes::api_v1::router(state.clone()))
+        // ★ handler panic → 一条**可读**的 JSON 500, 而不是把连接掐断。
+        //   断连接时浏览器/Vite 代理只会看到「500 Internal Server Error
+        //   (text/plain)」—— 用户和开发者都看不出是哪儿炸了。
+        .layer(CatchPanicLayer::custom(handle_panic))
         .layer(middleware::cors::layer(&state.config))
         .layer(middleware::cors::security_headers())
         .layer(from_fn(middleware::trace_id::middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// panic → JSON 500 信封。
+///
+/// 正文里带上 panic 的原因(位置 + 消息) —— 只在服务端日志里留痕的话,
+/// 前端只能看到一句没头没尾的「加载失败」。
+fn handle_panic(panic: Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response {
+    let detail = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown panic".to_string());
+    tracing::error!(panic = %detail, "handler panicked — returning a JSON error envelope");
+    let body = serde_json::json!({
+        "code": "internal.panic",
+        "message": format!("服务端内部错误: {detail}"),
+    });
+    (
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(body),
+    )
+        .into_response()
 }
 
 /// Health check — public, no auth, no DB call. Kept for callers that hit
@@ -113,6 +142,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// 行情推送端点必须真的存在。
+    ///
+    /// 前端 `hooks/useQuoteStream.ts` 的 `EventSource` 连的就是
+    /// `/api/v1/intraday/stream` —— 端点不存在时它只会安静地 404 然后
+    /// 无限重连, 页面看着正常, 实时推送却是死的。
+    ///
+    /// 用一个路由**不接受**的方法去探: 路径匹配上 → 405; 没匹配上 →
+    /// 落到 fallback 的 501。
+    #[tokio::test]
+    async fn the_market_stream_endpoint_resolves_to_a_route() {
+        let app = Router::new()
+            .nest("/api/v1", routes::ws::router(AppState::dummy()))
+            .fallback(any(|| async { StatusCode::NOT_IMPLEMENTED }))
+            .with_state(AppState::dummy());
+        let status = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/intraday/stream")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "/api/v1/intraday/stream did not resolve to a route (got {status})"
+        );
     }
 
     #[tokio::test]

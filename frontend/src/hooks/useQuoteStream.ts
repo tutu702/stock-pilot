@@ -18,8 +18,10 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { SSE_INVALIDATE_PREFIXES } from '../lib/queryKeys';
+import { QK, SSE_INVALIDATE_PREFIXES } from '../lib/queryKeys';
+import { useSessionStore } from '../auth/store';
 import { broadcastQuoteUpdate } from './useQuote';
+import type { Quote } from '../api/stocks';
 
 /** Backend SSE event name (aligned with backend routes::ws::EventName::QuoteUpdated) */
 const QUOTE_UPDATED_EVENT = 'quote.updated';
@@ -30,22 +32,13 @@ const MAX_BACKOFF_MS = 60_000;
 const TOAST_THRESHOLD = 3;
 /** Toast event name (subscribed by the frontend Toast component) */
 const SSE_RECONNECT_TOAST = 'stock-pilot:sse-reconnect-failed';
+/** 合并一串行情事件的去抖窗口(ms)。 */
+const INVALIDATE_DEBOUNCE_MS = 800;
 
 interface QuoteUpdateEvent {
   symbol: string;
-  quote: {
-    price: number;
-    change: number;
-    change_pct: number;
-    open: number;
-    prev_close: number;
-    high: number;
-    low: number;
-    volume: number;
-    amount: number;
-    turnover_pct?: number;
-    timestamp: string;
-  };
+  /** 后端推的就是整个 `Quote` 结构 —— 复用同一份类型, 不另抄一遍。 */
+  quote: Quote;
 }
 
 function parseEventData(raw: string): QuoteUpdateEvent | null {
@@ -74,12 +67,51 @@ export function useQuoteStream(enabled = true) {
     let es: EventSource | null = null;
     let retryAttempt = 0;
     let retryTimer: number | null = null;
+    let invalidateTimer: number | null = null;
     let consecutiveFailures = 0;
     let cancelled = false;
 
+    /** 这只票在自选里吗 —— 自选表只有自选股, 别的票变了不用刷它。 */
+    const isWatched = (symbol: string): boolean => {
+      const items = queryClient.getQueryData(QK.watchlist()) as
+        | Array<{ code: string; symbol: string }>
+        | undefined;
+      // 自选缓存还没热 —— 不拦(宁可多刷一次, 别漏更新)。
+      if (!items) return true;
+      return items.some((it) => it.symbol === symbol || it.code === symbol);
+    };
+
+    /**
+     * 失效自选相关的前缀 —— **合并一串事件**。
+     *
+     * ★ 行情事件很密(每个 tick 每只变了的票一条)。每条事件都 invalidate 一次
+     *   = 自选表被刷成请求风暴, 还会把 60 次/分钟的限流打爆 —— 连带个股详情
+     *   都拿不到数据(429)。所以: 只在「这只票在自选里」时失效, 并且尾部去抖,
+     *   一批事件只发一次请求。
+     */
+    const scheduleInvalidate = (symbol: string) => {
+      if (!isWatched(symbol)) return;
+      if (invalidateTimer != null) return;
+      invalidateTimer = window.setTimeout(() => {
+        invalidateTimer = null;
+        for (const prefix of SSE_INVALIDATE_PREFIXES) {
+          queryClient.invalidateQueries({
+            queryKey: prefix as readonly unknown[],
+            exact: false,
+          });
+        }
+      }, INVALIDATE_DEBOUNCE_MS);
+    };
+
     function connect() {
       if (cancelled) return;
-      es = new EventSource('/api/v1/intraday/stream');
+      // `EventSource` 不能自定义请求头 —— 鉴权只能走查询参数
+      // (后端 `/intraday/stream` 与 `/ws/market` 同一个约定)。
+      const token = useSessionStore.getState().accessToken;
+      const url = token
+        ? `/api/v1/intraday/stream?token=${encodeURIComponent(token)}`
+        : '/api/v1/intraday/stream';
+      es = new EventSource(url);
 
       es.addEventListener('open', () => {
         retryAttempt = 0;
@@ -94,13 +126,8 @@ export function useQuoteStream(enabled = true) {
         // 1) Update stock-quote cache (reused by other pages via useQuote)
         broadcastQuoteUpdate({ code: payload.symbol, quote: payload.quote });
 
-        // 2) Precisely invalidate enriched (allowlist)
-        for (const prefix of SSE_INVALIDATE_PREFIXES) {
-          queryClient.invalidateQueries({
-            queryKey: prefix as readonly unknown[],
-            exact: false,
-          });
-        }
+        // 2) Precisely invalidate enriched (allowlist) —— 合并 + 只管自选股。
+        scheduleInvalidate(payload.symbol);
       });
 
       es.addEventListener('error', () => {
@@ -134,6 +161,7 @@ export function useQuoteStream(enabled = true) {
     return () => {
       cancelled = true;
       if (retryTimer != null) window.clearTimeout(retryTimer);
+      if (invalidateTimer != null) window.clearTimeout(invalidateTimer);
       es?.close();
       es = null;
     };

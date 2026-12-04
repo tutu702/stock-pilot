@@ -46,6 +46,10 @@ export const QK = {
     ['instrument-search', q.trim(), types] as const,
   /** Per-stock detail cache */
   stockDetail: (code: string) => ['stocks', code] as const,
+  /** 数据源卡片列表 */
+  dataSources: () => ['data-sources', 'list'] as const,
+  /** 能力矩阵(数据集 × 源 × 当前路由) */
+  dataSourceMatrix: () => ['data-sources', 'capability-matrix'] as const,
 } as const;
 
 /**

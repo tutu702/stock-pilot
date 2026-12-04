@@ -94,7 +94,8 @@ export default function StockAnalysisView() {
   });
 
   // The live price drives the 点位提醒 crossing check.
-  const quote = useQuote(picked?.code, { pollMs: 5000 });
+  // 4 次/分钟 —— 与全项目的行情轮询节奏一致。
+  const quote = useQuote(picked?.code, { pollMs: 15_000 });
   const price = quote.quote?.price ?? null;
 
   const save = useMutation({

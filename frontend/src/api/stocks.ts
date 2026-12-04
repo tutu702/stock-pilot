@@ -23,9 +23,16 @@ export interface Quote {
   low: number;
   volume: number;
   amount: number;
-  turnover_pct?: number;
-  pe_ttm?: number;
-  pb?: number;
+  /**
+   * 后端是 `Option<f64>` —— **没有值时序列化成 `null`, 不是 `undefined`**。
+   *
+   * ★ 写成 `turnover_pct?: number` 时 TypeScript 以为「不存在 = undefined」,
+   *   于是 `quote.turnover_pct !== undefined` 这道判断对 `null` 是**放行**的 ——
+   *   紧接着 `null.toFixed(2)` 就把整个页面炸了(ErrorBoundary: 整页白屏)。
+   */
+  turnover_pct: number | null;
+  pe_ttm: number | null;
+  pb: number | null;
   timestamp: string;
 }
 
@@ -34,10 +41,13 @@ export interface StockDetail {
   name: string;
   market: 'SH' | 'SZ';
   industry: string;
-  list_date: string;
+  /** 后端 `Option<String>` —— 没有时是 `null`。 */
+  list_date: string | null;
   status: 'listed' | 'suspended' | 'delisted';
   quote: Quote;
   is_watchlisted: boolean;
+  /** 报价是降级来的(上游拿不到, 退回最后一次已知 / 本地收盘价)。 */
+  degraded?: boolean;
 }
 
 export type KlinePeriod = '1m' | '5m' | '15m' | '30m' | '1h' | 'day' | 'week' | 'month';

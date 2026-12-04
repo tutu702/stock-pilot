@@ -13,15 +13,17 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       // Proxy /api/* → backend so the SPA can use relative URLs.
       proxy: {
-        '/api': {
-          target: backendUrl,
-          changeOrigin: true,
-          secure: false,
-        },
+        // ⚠️ 顺序有意义 —— Vite 取**第一个**匹配的前缀。`/api/v1/ws` 必须
+        // 排在 `/api` 前面, 否则 WebSocket 会被普通 HTTP 代理吃掉。
         '/api/v1/ws': {
           target: backendUrl.replace(/^http/, 'ws'),
           ws: true,
           changeOrigin: true,
+        },
+        '/api': {
+          target: backendUrl,
+          changeOrigin: true,
+          secure: false,
         },
       },
     },

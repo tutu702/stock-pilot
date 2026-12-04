@@ -8,7 +8,7 @@
  *   │ Hero row  : 大标题 + 刷新行情                              │
  *   │ Index row : 上证 / 深证 / 创业板 / 科创50  (4 cards)      │
  *   │ Stats row : 全市市场涨跌 · 涨停/跌停 · 成交额             │
- *   │ Rank row  : 板块涨幅榜 │ 个股榜单                          │
+ *   │ Rank row  : 板块涨幅榜 │ 股票排行                          │
  *   └────────────────────────────────────────────────────────────┘
  *
  * Refresh strategy (tiered, per endpoint volatility — see INTERVALS):
@@ -35,7 +35,20 @@ import {
   RankType,
   SectorKind,
 } from '../api/market';
+import { ApiError } from '../api/error';
 import styles from './Market.module.css';
+
+/**
+ * 把查询异常变成一句人话。
+ *
+ * 只写「加载失败」的话, 用户分不清是「数据源没配」还是「上游挂了」——
+ * 而这两种的处理方式完全不同(去设置页配 Key vs 等上游恢复)。
+ */
+function errText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  if (e instanceof Error) return e.message;
+  return '未知错误';
+}
 
 /** Per-endpoint polling cadence (ms). Tiered by how quickly each payload
  *  changes so a single user doesn't hammer the backend. */
@@ -75,9 +88,13 @@ const STOCK_RANK_TABS: StockRankTab[] = [
 const STOCK_TAB_TO_API: Record<StockRankTab, RankType> = {
   涨幅榜: 'gainers',
   跌幅榜: 'losers',
-  成交额榜: 'volume',
+  // 成交额榜按**成交额**排 —— 与「成交量榜」不是一回事。
+  成交额榜: 'amount',
   换手率榜: 'turnover',
 };
+
+/** N 日涨跌幅的窗口 —— 后端没给时用它兜底(与后端 ND_WINDOW 一致)。 */
+const DEFAULT_ND_WINDOW = 5;
 
 export default function MarketPage() {
   const status = useQuery({
@@ -154,6 +171,7 @@ export default function MarketPage() {
             icon="pulse"
             label="全市市场涨跌"
             isError={stats.isError}
+            error={errText(stats.error)}
             loading={stats.isLoading && !stats.data}
             onRetry={() => stats.refetch()}
           >
@@ -177,6 +195,7 @@ export default function MarketPage() {
             icon="bolt"
             label="涨停 / 跌停"
             isError={stats.isError}
+            error={errText(stats.error)}
             loading={stats.isLoading && !stats.data}
             onRetry={() => stats.refetch()}
           >
@@ -193,6 +212,7 @@ export default function MarketPage() {
             icon="amount"
             label="成交额"
             isError={stats.isError}
+            error={errText(stats.error)}
             loading={stats.isLoading && !stats.data}
             onRetry={() => stats.refetch()}
           >
@@ -235,7 +255,7 @@ export default function MarketPage() {
 
           <div className={styles.rankCard}>
             <header className={styles.rankHeader}>
-              <h3 className={styles.rankTitle}>个股排行</h3>
+              <h3 className={styles.rankTitle}>股票排行</h3>
               <div className={styles.tabs}>
                 {STOCK_RANK_TABS.map((tab) => (
                   <button
@@ -343,6 +363,7 @@ function StatsCard({
   children,
   label,
   isError,
+  error,
   loading,
   onRetry,
 }: {
@@ -350,6 +371,8 @@ function StatsCard({
   label: string;
   children: React.ReactNode;
   isError?: boolean;
+  /** 失败原因 —— 让人知道是「源没配」还是「上游挂了」。 */
+  error?: string;
   loading?: boolean;
   onRetry: () => void;
 }) {
@@ -379,7 +402,7 @@ function StatsCard({
         <div className={styles.statsLabel}>{label}</div>
         {isError ? (
           <div className={styles.statsError}>
-            <span>加载失败</span>
+            <span title={error}>加载失败：{error}</span>
             <button type="button" onClick={onRetry} className={styles.indexRetry}>
               重试
             </button>
@@ -396,7 +419,7 @@ function StatsCard({
 
 function SectorTable({ tab }: { tab: SectorTab }) {
   const kind = SECTOR_TAB_TO_KIND[tab];
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['market', 'sectors', kind],
     queryFn: () => marketApi.sectors(kind, 10),
     refetchInterval: INTERVALS.rank,
@@ -409,7 +432,7 @@ function SectorTable({ tab }: { tab: SectorTab }) {
     <ol className={styles.sectorList} data-testid="sector-list">
       {isError && (
         <li className={styles.sectorHint}>
-          板块数据加载失败
+          板块数据加载失败：{errText(error)}
           <button type="button" onClick={() => refetch()} className={styles.indexRetry}>
             重试
           </button>
@@ -433,7 +456,9 @@ function SectorTable({ tab }: { tab: SectorTab }) {
               领涨：
               {row.leader ? (
                 <Link to={`/stocks/${row.leader.code}`} className={styles.sectorLeaderCode}>
-                  {row.leader.name}
+                  {row.leader.name || (
+                    <span title="本地维表里没有这只标的的名称">—</span>
+                  )}
                 </Link>
               ) : (
                 <span className={styles.sectorLeaderName}>—</span>
@@ -466,12 +491,15 @@ function SectorTable({ tab }: { tab: SectorTab }) {
 
 function StockRankTable({ tab }: { tab: StockRankTab }) {
   const apiType = STOCK_TAB_TO_API[tab];
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['market', 'rank', apiType],
     queryFn: () => marketApi.rank(apiType, 10),
     refetchInterval: INTERVALS.rank,
     retry: false,
   });
+
+  // N 日涨跌幅的列名跟着后端走 —— 窗口改了不用改前端。
+  const ndWindow = data?.nd_window ?? DEFAULT_ND_WINDOW;
 
   return (
     <div className={styles.stockTableWrap}>
@@ -480,12 +508,14 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
         <span>名称</span>
         <span className={styles.right}>最新价</span>
         <span className={styles.right}>涨跌幅</span>
-        <span className={styles.right}>换手</span>
+        <span className={styles.right}>成交额</span>
+        <span className={styles.right}>换手率</span>
+        <span className={styles.right}>{ndWindow}日涨跌幅</span>
       </div>
 
       {isError && (
         <div className={styles.stockTableError}>
-          <span>加载失败</span>
+          <span title={errText(error)}>加载失败：{errText(error)}</span>
           <button type="button" onClick={() => refetch()} className={styles.indexRetry}>
             重试
           </button>
@@ -497,13 +527,17 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
       )}
 
       {data && data.items.length === 0 && (
-        <div className={styles.stockTableLoading}>暂无数据</div>
+        <div className={styles.stockTableLoading}>
+          {tab === '换手率榜'
+            ? '暂无换手率数据 —— 换手率需要标的维表里的流通股本'
+            : '暂无数据'}
+        </div>
       )}
 
       {data && data.items.length > 0 && (
         <ol className={styles.stockTableBody} data-testid={`stock-rank-${tab}`}>
           {data.items.map((item) => (
-            <StockRow key={item.code} item={item} />
+            <StockRow key={item.code} item={item} ndWindow={ndWindow} />
           ))}
         </ol>
       )}
@@ -511,14 +545,18 @@ function StockRankTable({ tab }: { tab: StockRankTab }) {
   );
 }
 
-function StockRow({ item }: { item: RankItem }) {
+function StockRow({ item, ndWindow }: { item: RankItem; ndWindow: number }) {
   return (
     <li className={styles.stockRow}>
       <Link to={`/stocks/${item.code}`} className={styles.stockCode}>
         {item.code}
       </Link>
       <Link to={`/stocks/${item.code}`} className={styles.stockName}>
-        {item.name}
+        {/* 名称补不到时显示「—」, 不要留一个空格子 —— 空格子看起来像
+            「加载中」, 用户会一直等。标题里说明原因。 */}
+        {item.name || (
+          <span title="本地维表里没有这只标的的名称(新上市或同步缺失)">—</span>
+        )}
       </Link>
       <span className={`${styles.stockPrice} ${styles.right}`}>
         {item.price.toFixed(2)}
@@ -531,10 +569,28 @@ function StockRow({ item }: { item: RankItem }) {
         {item.change_pct >= 0 ? '+' : ''}
         {item.change_pct.toFixed(2)}%
       </span>
-      <span className={`${styles.right} ${styles.stockRatio}`}>
+      <span className={`${styles.right} ${styles.stockAmount}`} data-testid="stock-amount">
+        {formatAmount(item.amount)}
+      </span>
+      <span className={`${styles.right} ${styles.stockRatio}`} data-testid="stock-turnover">
         {item.turnover_pct === null || item.turnover_pct === undefined
           ? '—'
           : `${item.turnover_pct.toFixed(2)}%`}
+      </span>
+      <span
+        className={`${styles.right} ${styles.stockRatio} ${
+          (item.change_pct_nd ?? 0) > 0
+            ? styles.up
+            : (item.change_pct_nd ?? 0) < 0
+              ? styles.down
+              : ''
+        }`}
+        data-testid="stock-nd-change"
+        title={`${ndWindow}日涨跌幅`}
+      >
+        {item.change_pct_nd === null || item.change_pct_nd === undefined
+          ? '—'
+          : `${item.change_pct_nd >= 0 ? '+' : ''}${item.change_pct_nd.toFixed(2)}%`}
       </span>
     </li>
   );

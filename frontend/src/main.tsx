@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import App from './App';
+import ErrorBoundary from './components/ErrorBoundary';
 import './styles/globals.css';
 
 const queryClient = new QueryClient({
@@ -25,7 +26,10 @@ createRoot(container).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <App />
+        {/* 渲染期抛错 = 整棵树卸载 = 整页白屏。这里兜住最后一道。 */}
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

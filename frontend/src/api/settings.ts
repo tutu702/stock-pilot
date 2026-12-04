@@ -6,8 +6,8 @@
  *   POST  /settings/ai/test               → { ok, latency_ms }
  *   POST  /settings/risk-ack              → { risk_acknowledged_at }
  *
- * The PATCH input is split into the four canonical buckets the SPEC
- * names (account / preference / ai_config / data_source). Each leaf
+ * The PATCH input is split into the three canonical buckets the SPEC
+ * names (account / preference / ai_config). Each leaf
  * field is optional — only present keys are sent on the wire, which
  * matches the backend's `serde(default)` semantics.
  *
@@ -22,7 +22,6 @@ import { api } from './client';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type Language = 'zh-CN' | 'en-US';
-export type DataSourcePrimary = 'tickflow' | 'wind' | 'choice';
 
 export interface AccountSettings {
   nickname: string;
@@ -50,19 +49,10 @@ export interface AiConfigPublic {
   context_window: number | null;
 }
 
-export interface DataSourceSettings {
-  primary: DataSourcePrimary;
-  fallback: string | null;
-  rate_limit_rpm: number | null;
-  /** Last error timestamp exposed by the data-source worker (Issue #6). */
-  last_error_at?: string | null;
-}
-
 export interface SettingsDto {
   account: AccountSettings;
   preference: PreferenceSettings;
   ai_config: AiConfigPublic;
-  data_source: DataSourceSettings;
   /** ISO timestamp of risk acknowledgement; null until the user ticks. */
   risk_acknowledged_at: string | null;
 }
@@ -103,19 +93,10 @@ export interface AiConfigPatch {
   clear_context_window?: boolean;
 }
 
-export interface DataSourcePatch {
-  primary?: DataSourcePrimary;
-  fallback?: string | null;
-  clear_fallback?: boolean;
-  rate_limit_rpm?: number | null;
-  clear_rate_limit_rpm?: boolean;
-}
-
 export interface SettingsPatch {
   account?: AccountPatch;
   preference?: PreferencePatch;
   ai_config?: AiConfigPatch;
-  data_source?: DataSourcePatch;
 }
 
 export interface AiTestResult {
@@ -136,12 +117,6 @@ export const THEME_LABELS: Record<ThemeMode, string> = {
 export const LANGUAGE_LABELS: Record<Language, string> = {
   'zh-CN': '简体中文',
   'en-US': 'English',
-};
-
-export const DATA_SOURCE_LABELS: Record<DataSourcePrimary, string> = {
-  tickflow: 'TickFlow',
-  wind: 'Wind',
-  choice: 'Choice',
 };
 
 export const settingsApi = {

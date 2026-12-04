@@ -48,15 +48,30 @@ export function broadcastQuoteUpdate(update: QuoteUpdate): void {
 export const QUOTE_QUERY_KEY = (code: string) => ['stocks', code] as const;
 
 interface UseQuoteOptions {
-  /** Polling interval in ms; pass `false` to disable. Default 5000ms. */
+  /**
+   * Polling interval in ms; pass `false` to disable.
+   *
+   * 默认 15 秒 —— 全项目的行情轮询节奏是 **4 次/分钟**(技术方案里的
+   * 「行情实时性不用那么高」)。个股详情开着弹窗时也在轮询, 3 秒一次就是
+   * 每分钟 20 次 —— 一个人开两个页面就把 60 次/分钟的限流吃掉了。
+   */
   pollMs?: number | false;
 }
+
+/** 端点在报错时的轮询退避 —— 失败了就别按 4 次/分钟去捶它。
+ *
+ * ★ React Query 自己还会重试(`retry`), 所以「失败一次」在一次轮询里会
+ *   变成好几个请求。接口真的挂了(500/502)时, 15 秒一次 + 重试 = 每分钟
+ *   十几次请求 —— DevTools 里就是「大量频繁的请求」。失败后退到 60 秒,
+ *   页面照样能自愈, 但不再刷屏。
+ */
+export const ERROR_POLL_MS = 60_000;
 
 /** Fetch + live-patch a single stock quote. Returns the same shape as
  *  `useQuery` so callers can spread `{ data, isLoading, error }`. */
 export function useQuote(code: string | null | undefined, options: UseQuoteOptions = {}) {
   const queryClient = useQueryClient();
-  const { pollMs = 5000 } = options;
+  const { pollMs = 15_000 } = options;
   const liveRef = useRef<Quote | null>(null);
 
   const query = useQuery<QuoteEntry>({
@@ -66,10 +81,50 @@ export function useQuote(code: string | null | undefined, options: UseQuoteOptio
       return { detail, live: liveRef.current ?? detail.quote };
     },
     enabled: Boolean(code),
-    refetchInterval: pollMs,
-    refetchIntervalInBackground: false,
     staleTime: 1000,
   });
+
+  // 轮询: 自己管定时器, 并且 `cancelRefetch: false`。
+  //
+  // ★ React Query 默认的 `refetchInterval` 会在下一次轮询时**掐掉**上一次还在
+  //   飞的请求(`cancelRefetch: true`)。上游一慢(响应慢于轮询间隔), 每个请求
+  //   都被下一次掐掉 —— 页面永远拿不到数据, 只看到「加载失败」。
+  //   后台标签页不轮询(与原来的 `refetchIntervalInBackground: false` 同口径)。
+  //
+  // ★ 用「链式 setTimeout」而不是 `setInterval`: 下一轮在**上一轮结束后**
+  //   才排 —— 请求慢的时候不会叠成一堆(叠起来就是 DevTools 里那一串红叉)。
+  //   上一轮失败时改用 60 秒的退避间隔, 别去捶一个已经挂了的端点。
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+  const failedRef = useRef(false);
+  failedRef.current = query.isError;
+  useEffect(() => {
+    if (!code || pollMs === false) return;
+    let timer: number | null = null;
+    let cancelled = false;
+
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        // 后台标签页不轮询 —— 但要接着排下一轮, 别就此停下。
+        if (typeof document !== 'undefined' && document.hidden) {
+          schedule(delay);
+          return;
+        }
+        void refetchRef.current({ cancelRefetch: false }).then(
+          (result) =>
+            schedule(result?.isError || failedRef.current ? ERROR_POLL_MS : pollMs),
+          () => schedule(ERROR_POLL_MS),
+        );
+      }, delay);
+    };
+
+    schedule(pollMs);
+    return () => {
+      cancelled = true;
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [code, pollMs]);
 
   // Subscribe to live updates from the market sampler.
   useEffect(() => {

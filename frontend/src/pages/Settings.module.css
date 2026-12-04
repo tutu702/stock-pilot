@@ -121,6 +121,9 @@
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
+  /* 表单型 tab(模型配置 / 数据源)的框不要跟着屏幕拉满 —— 锁住内容列宽,
+     余量留在右边当留白。 */
+  max-width: var(--content-width-form);
 }
 
 .crumbs {
@@ -261,7 +264,7 @@
   background: var(--surface-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: var(--space-5);
+  padding: var(--space-6);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);

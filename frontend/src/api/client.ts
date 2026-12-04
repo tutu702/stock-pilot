@@ -82,7 +82,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const json = text ? safeJson(text) : null;
 
   if (!response.ok) {
-    const err = parseApiError(response.status, json);
+    // 把原始正文一并传过去 —— 非 JSON 的响应体说明请求没到业务层
+    // (反向代理自己回了 500), 那段文字是排查后端故障的第一手线索。
+    const err = parseApiError(response.status, json, text);
     // 401 → force a hard logout. The auth store is cleared so the next
     // request comes back anonymous, and the AppShell redirects to /login.
     if (response.status === 401 || err.code === 'auth.token_expired') {

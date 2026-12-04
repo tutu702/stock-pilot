@@ -30,8 +30,6 @@ import {
   ThemeMode,
   THEME_LABELS,
   LANGUAGE_LABELS,
-  DATA_SOURCE_LABELS,
-  DataSourcePrimary,
   settingsApi,
   validatePassword,
   validateRefreshInterval,
@@ -39,6 +37,7 @@ import {
 import { useSessionStore } from '../auth/store';
 import { useTheme } from '../hooks/useTheme';
 import AiConfigPanel from '../components/settings/AiConfigPanel';
+import DataSourcePanel from '../components/settings/DataSourcePanel';
 import styles from './Settings.module.css';
 
 type Tab = 'account' | 'preference' | 'ai' | 'data' | 'risk';
@@ -145,7 +144,7 @@ export default function SettingsPage() {
               <PreferenceTab settings={settings.data} onSaved={() => setNotice('偏好已保存')} />
             )}
             {active === 'data' && (
-              <DataTab settings={settings.data} onSaved={(m) => setNotice(m)} />
+              <DataSourcePanel onNotice={(m) => setNotice(m)} />
             )}
             {active === 'risk' && <RiskTab settings={settings.data} />}
           </>
@@ -861,92 +860,6 @@ function EditableField({
         )}
       </div>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Tab: 数据源
-// ---------------------------------------------------------------------------
-
-function DataTab({ settings, onSaved }: { settings: SettingsDto; onSaved: (m: string) => void }) {
-  const [primary, setPrimary] = useState<DataSourcePrimary>(settings.data_source.primary);
-  const [fallback, setFallback] = useState(settings.data_source.fallback ?? '');
-  const [rpm, setRpm] = useState<number>(settings.data_source.rate_limit_rpm ?? 60);
-  const queryClient = useQueryClient();
-
-  useEffect(() => {
-    setPrimary(settings.data_source.primary);
-    setFallback(settings.data_source.fallback ?? '');
-    setRpm(settings.data_source.rate_limit_rpm ?? 60);
-  }, [settings]);
-
-  const save = useMutation({
-    mutationFn: () =>
-      settingsApi.patch({
-        data_source: {
-          primary,
-          fallback: fallback || null,
-          rate_limit_rpm: rpm,
-        },
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] });
-      onSaved('数据源配置已保存');
-    },
-  });
-
-  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    save.mutate();
-  };
-
-  return (
-    <form onSubmit={onSubmit} className={styles.form} data-testid="settings-data">
-      <Field label="主数据源">
-        <select
-          value={primary}
-          onChange={(e) => setPrimary(e.target.value as DataSourcePrimary)}
-          className={styles.input}
-          data-testid="settings-data-primary"
-        >
-          {(Object.keys(DATA_SOURCE_LABELS) as DataSourcePrimary[]).map((k) => (
-            <option key={k} value={k}>
-              {DATA_SOURCE_LABELS[k]}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="备用数据源（可选）">
-        <input
-          type="text"
-          value={fallback}
-          onChange={(e) => setFallback(e.target.value)}
-          placeholder="留空则不使用备选"
-          className={styles.input}
-          data-testid="settings-data-fallback"
-        />
-      </Field>
-      <Field label="速率（次 / 分钟）">
-        <input
-          type="number"
-          min={1}
-          max={10_000}
-          value={rpm}
-          onChange={(e) => setRpm(Number(e.target.value))}
-          className={styles.input}
-          data-testid="settings-data-rpm"
-        />
-      </Field>
-      <div className={styles.staticRow}>
-        <span className={styles.staticLabel}>最近一次错误：</span>
-        <span className={styles.staticValue}>
-          {settings.data_source.last_error_at
-            ? new Date(settings.data_source.last_error_at).toLocaleString()
-            : '— 暂无错误'}
-        </span>
-      </div>
-      <SubmitRow saving={save.isPending} />
-    </form>
   );
 }
 

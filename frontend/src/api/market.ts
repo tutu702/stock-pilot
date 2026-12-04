@@ -23,7 +23,8 @@ export interface MarketStatus {
   session: MarketSession;
   server_time: string;
   last_data_update: string;
-  data_source: 'tickflow' | 'degraded';
+  /** 生效的数据源名（`tickflow` / `fuyao` / …），降级时是 `degraded`。 */
+  data_source: string;
   delay_seconds: number;
 }
 
@@ -55,19 +56,27 @@ export interface RankItem {
   name: string;
   price: number;
   change_pct: number;
+  /** 成交额(元) */
   amount: number;
-  /** The turnover rate in percent — `null` when the upstream omits it. */
+  /** 成交量(手) */
+  volume: number;
+  /** The turnover rate in percent — `null` when neither the upstream nor the
+   *  local share-capital table can produce it. */
   turnover_pct: number | null;
+  /** N 日涨跌幅(百分数) —— 由本地日线推导, 数据不足时为 `null`。 */
+  change_pct_nd: number | null;
   sparkline: number[];
 }
 
 export interface RankResponse {
-  type: 'gainers' | 'losers' | 'volume' | 'turnover';
+  type: 'gainers' | 'losers' | 'amount' | 'volume' | 'turnover';
   items: RankItem[];
   as_of: string;
+  /** N 日涨跌幅的窗口(交易日) —— 前端按它渲染列名。 */
+  nd_window?: number;
 }
 
-export type RankType = 'gainers' | 'losers' | 'volume' | 'turnover';
+export type RankType = 'gainers' | 'losers' | 'amount' | 'volume' | 'turnover';
 
 /** The stock leading a board. */
 export interface SectorLeader {

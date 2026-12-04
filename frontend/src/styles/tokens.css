@@ -149,6 +149,15 @@
   --min-supported-width: 1280px;
   --min-supported-height: 800px;
 
+  /* Settings content column — 模型配置 / 数据源 are dense form panels.
+     Past this width the boxes stretch to the monitor edge and the
+     controls drift away from each other, so the column is capped and
+     the leftover stays as breathing room on the right. */
+  --content-width-form: 1080px;
+  /* The dense box on the right of a two-column panel — 数据源 的
+     「能力状态」列表。Cap it so its rows don't span the whole screen. */
+  --content-width-side-panel: 460px;
+
   /* ── Text on a filled badge ───────────────────────────────────────── */
   /* The heat badge (情绪分) fills with --up / --down — the glyph stays
      light in both themes, so the fill must not change with the theme. */
@@ -162,6 +171,15 @@
   /* Every header / dialog action wears this height, so a ghost button and
      the primary button beside it line up. */
   --size-action-button: 32px;
+  /* The full-width primary action (e.g. 「保存并检测」) sits a notch taller
+     than the inline action buttons so it reads as the form's submit. */
+  --size-action-button-lg: 38px;
+  /* Icon plates: capability-card icon, detail-card badge, in-field icon
+     button, and the status dot used by the source cards. */
+  --size-icon-chip: 22px;
+  --size-icon-badge: 32px;
+  --size-icon-button: 24px;
+  --size-dot: 6px;
   --size-prompt-editor-height: 420px;
 
   /* ── Z-index scale ───────────────────────────────────────────────── */

@@ -54,6 +54,17 @@
   color: var(--body-text-muted);
 }
 
+/* 降级标记 —— 报价来自最后一次已知值, 不是实时价。 */
+.degradedBadge {
+  align-self: flex-end;
+  margin-top: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
 .changeRow {
   display: flex;
   gap: var(--space-3);
@@ -359,6 +370,13 @@
   align-items: center;
   gap: var(--space-3);
   color: var(--color-danger);
+}
+
+/* 失败原因可能很长 —— 别让它把弹窗撑破。 */
+.errorText {
+  max-width: 520px;
+  line-height: 1.5;
+  word-break: break-word;
 }
 
 .error button {

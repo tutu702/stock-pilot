@@ -32,11 +32,19 @@ import QuoteWindow from '../components/stock/QuoteWindow';
 import type { DateRange } from '../components/stock/DateRangePicker';
 import { useQuote } from '../hooks/useQuote';
 import { Fundamentals, stocksApi } from '../api/stocks';
+import { ApiError } from '../api/error';
 import { watchlistApi } from '../api/watchlist';
 import { useWatchlist } from '../lib/useSharedQueries';
 import styles from './Stock.module.css';
 
 type Tab = 'quote' | 'levels' | 'fundamentals' | 'news';
+
+/** 把查询异常变成一句人话。 */
+function errText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  if (e instanceof Error) return e.message;
+  return '未知错误';
+}
 
 /** `YYYY-MM-DD` of the day `months` months ago. */
 function monthsAgo(months: number): string {
@@ -80,7 +88,11 @@ export function StockDetailContent({
   // short enough for the candles to stay readable.
   const [range, setRange] = useState<DateRange>({ from: monthsAgo(6), to: '' });
 
-  const { quote, detail, isLoading, isError, refetch } = useQuote(code, { pollMs: 3000 });
+  const { quote, detail, isLoading, isError, error, refetch } = useQuote(code, {
+    // 4 次/分钟 —— 与全项目的行情轮询节奏一致(见 useQuote 的说明)。
+    // 3 秒一次 = 每分钟 20 次, 一个人开两个页面就把限流吃掉了。
+    pollMs: 15_000,
+  });
 
   // Watchlist toggle — based on `detail.is_watchlisted`. We don't try to
   // synthesise a separate mutation; we add or remove a single row keyed
@@ -122,7 +134,10 @@ export function StockDetailContent({
   if (isError) {
     return (
       <div className={styles.error}>
-        <p>股票数据加载失败</p>
+        {/* 失败原因要说出来 —— 「源没配」和「上游挂了」的处理方式完全不同。 */}
+        <p className={styles.errorText} title={errText(error)}>
+          股票数据加载失败：{errText(error)}
+        </p>
         <button type="button" onClick={() => refetch()}>重试</button>
         {onClose ? (
           <button type="button" onClick={onClose}>关闭</button>
@@ -146,10 +161,21 @@ export function StockDetailContent({
               <QuoteNumber value={quote?.price} change={quote?.change} mode="price" precision={2} />
               <QuoteNumber value={quote?.change} mode="change" />
               <QuoteNumber value={quote?.change_pct} mode="change-pct" precision={2} />
-              {quote?.turnover_pct !== undefined && (
+              {/* ★ 换手率后端给的是 `null`(Option → null), 不是 undefined ——
+                  用 `!= null` 判空。写成 `!== undefined` 的话 null 会被放行,
+                  紧接着 `null.toFixed(2)` 就把整个页面炸成白屏。 */}
+              {quote?.turnover_pct != null && (
                 <span className={styles.turnover}>换手 {quote.turnover_pct.toFixed(2)}%</span>
               )}
             </div>
+            {detail?.degraded && (
+              <span
+                className={styles.degradedBadge}
+                title="上游行情不可用 —— 显示的是最后一次已知报价"
+              >
+                数据滞后
+              </span>
+            )}
           </div>
         </div>
         <div className={styles.headerActions}>

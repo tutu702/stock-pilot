@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
 use crate::models::market::{
-    AdjFactorRow, Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint,
-    KlineResponse, MarketStats, MarketStatus, Quote, RankResponse,
+    AdjFactorBatch, AdjFactorRow, Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo,
+    IntradayPoint, KlineResponse, MarketStats, MarketStatus, Quote, RankResponse,
 };
 
 /// 数据集 —— 能力路由的最小粒度。
@@ -274,8 +274,13 @@ pub trait MarketSource: Send + Sync + 'static {
     /// before the event and the exchange reference price (> 1.0 for a
     /// cash dividend). Sources without the concept return an empty list —
     /// the capability matrix tells the UI which sources can serve it.
-    async fn adj_factors(&self, _symbols: &[String]) -> AppResult<Vec<AdjFactorRow>> {
-        Ok(Vec::new())
+    ///
+    /// ★ The batch carries the events the source **dropped** as well: a
+    ///   dropped event is a missing link in the cumulative chain, so the
+    ///   sync layer has to record it (`adj_factor_sync_log`) instead of
+    ///   letting the adjusted prices quietly come out wrong.
+    async fn adj_factors(&self, _symbols: &[String]) -> AppResult<AdjFactorBatch> {
+        Ok(AdjFactorBatch::default())
     }
 }
 

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
-use crate::models::market::{AdjFactorRow, DailyBarRow, InstrumentInfo, Quote, CST};
+use crate::models::market::{AdjFactorDrop, AdjFactorRow, DailyBarRow, InstrumentInfo, Quote, CST};
 
 /// 北京时区相对 UTC 的秒偏移(用于把北京零点戳换算成日期)。
 const SH_OFFSET_SECS: i64 = 8 * 3600;
@@ -189,14 +189,29 @@ pub fn derive_adj_factors(
     events: &[AdjEvent],
     closes: &BTreeMap<NaiveDate, f64>,
     limit: f64,
-) -> Vec<AdjFactorRow> {
+) -> (Vec<AdjFactorRow>, Vec<AdjFactorDrop>) {
     let mut out: Vec<AdjFactorRow> = Vec::new();
+    // ★ 被丢掉的事件必须**报回去**:丢掉一条 = 累积链少乘一段,
+    //   之后的复权价全错,而库里看起来「有数据」。
+    let mut dropped: Vec<AdjFactorDrop> = Vec::new();
     for ev in events {
+        let ex_date = ev.ex_date.format("%Y-%m-%d").to_string();
+
         // 除权日**前**最后一个有成交的收盘价。
         let Some(prev_close) = closes.range(..ev.ex_date).next_back().map(|(_, c)| *c) else {
+            dropped.push(AdjFactorDrop {
+                code: code.to_string(),
+                trade_date: ex_date,
+                reason: "no_prev_close".to_string(),
+            });
             continue;
         };
         let Some(ref_price) = ref_price(prev_close, ev) else {
+            dropped.push(AdjFactorDrop {
+                code: code.to_string(),
+                trade_date: ex_date,
+                reason: "no_reference_price".to_string(),
+            });
             continue;
         };
         let factor = prev_close / ref_price;
@@ -205,17 +220,22 @@ pub fn derive_adj_factors(
         if let Some((_, close)) = closes.range(ev.ex_date..).next() {
             let ret = close / ref_price - 1.0;
             if ret.abs() > limit + PRICE_LIMIT_TOLERANCE {
+                dropped.push(AdjFactorDrop {
+                    code: code.to_string(),
+                    trade_date: ex_date,
+                    reason: "limit_check_failed".to_string(),
+                });
                 continue;
             }
         }
 
         out.push(AdjFactorRow {
             code: code.to_string(),
-            trade_date: ev.ex_date.format("%Y-%m-%d").to_string(),
+            trade_date: ex_date,
             ex_factor: factor,
         });
     }
-    out
+    (out, dropped)
 }
 
 /// 涨跌停自检的容差(±2 个百分点)。
@@ -730,7 +750,8 @@ mod tests {
             allot: 0.0,
             allot_price: 0.0,
         }];
-        let rows = derive_adj_factors("600519", &events, &closes, 0.10);
+        let (rows, dropped) = derive_adj_factors("600519", &events, &closes, 0.10);
+        assert!(dropped.is_empty());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].code, "600519");
         assert_eq!(rows[0].trade_date, "2026-08-28");
@@ -750,7 +771,11 @@ mod tests {
             allot: 0.0,
             allot_price: 0.0,
         }];
-        assert!(derive_adj_factors("600519", &events, &closes, 0.10).is_empty());
+        let (rows, dropped) = derive_adj_factors("600519", &events, &closes, 0.10);
+        assert!(rows.is_empty());
+        // ★ 丢掉的事件必须报回去(而不是静默消失)。
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].reason, "limit_check_failed");
     }
 
     #[test]
@@ -765,7 +790,10 @@ mod tests {
             allot: 0.0,
             allot_price: 0.0,
         }];
-        assert!(derive_adj_factors("600519", &events, &closes, 0.10).is_empty());
+        let (rows, dropped) = derive_adj_factors("600519", &events, &closes, 0.10);
+        assert!(rows.is_empty());
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].reason, "no_prev_close");
     }
 
     #[test]
@@ -783,9 +811,12 @@ mod tests {
         }];
         // 没有分红送转 → ref == 前收盘 → 复权后涨跌幅就是 15%。
         assert_eq!(
-            derive_adj_factors("300433", &events, &closes, 0.20).len(),
+            derive_adj_factors("300433", &events, &closes, 0.20).0.len(),
             1
         );
-        assert!(derive_adj_factors("600519", &events, &closes, 0.10).is_empty());
+        let (rows, dropped) = derive_adj_factors("600519", &events, &closes, 0.10);
+        assert!(rows.is_empty());
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].reason, "limit_check_failed");
     }
 }

@@ -114,6 +114,90 @@ export interface StrategyDetail extends PoolStrategy {
   composite_children: CompositeChild[] | null;
 }
 
+/** The carrier's source + its fingerprint. */
+export interface StrategyCode {
+  id: string;
+  code: string;
+  code_sha256: string | null;
+  execution_backend: string;
+  required_features: string[];
+}
+
+/** One problem of the static check. */
+export interface StrategyCodeError {
+  code: string;
+  message: string;
+  /** The 1-based line — null when the problem is about the file. */
+  line: number | null;
+}
+
+/** The declarations the static check read out of the source. */
+export interface StrategyMeta {
+  id: string;
+  name: string;
+  description?: string;
+  asset_types: string[];
+  timeframes: string[];
+  tags?: string[];
+  category?: string;
+  research_only?: boolean;
+  params: ParamSpec[];
+  basic_filter: BasicFilter;
+  scoring: Record<string, number>;
+  scoring_directions: Record<string, ScoreDirection>;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  max_hold_days?: number | null;
+  lookback_days?: number | null;
+  required_features: string[];
+  execution_backend: string;
+}
+
+/** The result of the static check. */
+export interface StrategyValidateResult {
+  ok: boolean;
+  meta: StrategyMeta | null;
+  deps: string[];
+  required_features: string[];
+  execution_backend: string;
+  warmup_bars: number;
+  errors: StrategyCodeError[];
+  warnings: string[];
+}
+
+/** The result of the dry run. */
+export interface StrategyDryRunResult {
+  ok: boolean;
+  elapsed_ms: number;
+  matched_rows: number;
+  required_features: string[];
+  warnings: string[];
+  error: { code: string; message: string } | null;
+}
+
+/** The result of the save. */
+export interface StrategySaveResult {
+  slug: string;
+  code_path: string;
+  code_sha256: string;
+  execution_backend: string;
+  revision: number | null;
+  warnings: string[];
+}
+
+/** The contract the editor shows. */
+export interface StrategyPolicy {
+  policy: {
+    allowed_imports: string[];
+    forbidden_modules: string[];
+    forbidden_calls: string[];
+  };
+  constants: Array<{ name: string; meaning: string }>;
+  columns: string[];
+  entry_points: string[];
+  prefixed_columns: Record<string, string>;
+}
+
 /** One matched instrument. */
 export interface StrategyRow {
   code: string;
@@ -221,6 +305,39 @@ export interface RunAllResponse {
   errors: Array<{ strategy_id: string; error: string }>;
 }
 
+/**
+ * The body of the `factor -> strategy` endpoint (方案 §11.3).
+ *
+ * The direction is required when the factor's own direction is unknown.
+ */
+export interface FromFactorRequest {
+  factor_id: string;
+  direction?: 'high' | 'low';
+  /** How many names to rank — the strategy's own parameter. */
+  top_rank?: number;
+}
+
+/**
+ * What the `factor -> strategy` endpoint produced.
+ *
+ * The `mapping` array spells out how the plan's parameters landed in
+ * this engine — the frontend shows it verbatim, because the difference
+ * matters (there is no score threshold here; the gate is the *rank*).
+ */
+export interface FromFactorResponse {
+  slug: string;
+  code_path: string;
+  code_sha256: string;
+  execution_backend: string;
+  factor_id: string;
+  label: string;
+  direction: string;
+  /** The run defaults this strategy is meant to run with. */
+  run_defaults: { limit: number; max_holdings: number };
+  mapping: string[];
+  warnings: string[];
+}
+
 /** The response of the star endpoints. */
 export interface StarResponse {
   strategy_id: string;
@@ -296,6 +413,10 @@ export const strategyApi = {
   duplicate: (id: string) =>
     api.post<PoolStrategy>(`/strategies/${encodeURIComponent(id)}/duplicate`, {}),
 
+  /** Generate a `rank by this factor` strategy (方案 §11.3). */
+  fromFactor: (body: FromFactorRequest) =>
+    api.post<FromFactorResponse>('/strategies/from-factor', body),
+
   run: (body: RunRequest) => api.post<RunResult>('/strategies/run', body),
 
   runAll: (body: RunAllRequest) =>
@@ -324,6 +445,30 @@ export const strategyApi = {
     api.delete<void>(`/strategies/config/${encodeURIComponent(id)}`),
 
   reload: () => api.post<{ total: number }>('/strategies/reload', {}),
+
+  // ── The .py carrier (方案 §10.2) ──
+  /** The carrier's source. */
+  getCode: (id: string) =>
+    api.get<StrategyCode>(`/strategies/${encodeURIComponent(id)}/code`),
+
+  /** The contract the editor shows（契约常量表 + 白名单 + 可用字段）。 */
+  policy: () => api.get<StrategyPolicy>('/strategies/policy'),
+
+  /** The static check —— 第一道 AST 闸门（Rust 侧）。 */
+  validateCode: (body: { code: string; filename?: string }) =>
+    api.post<StrategyValidateResult>('/strategies/validate', body),
+
+  /** The write / verify / roll back write（§7.6 的落盘链路）。 */
+  saveCode: (body: {
+    slug: string;
+    code: string;
+    source?: string;
+    params?: Record<string, number | string>;
+  }) => api.post<StrategySaveResult>('/strategies/code/save', body),
+
+  /** The dynamic check —— 干跑一次（§7.6 的第 6 道闸）。 */
+  dryRun: (body: { code: string; params?: Record<string, number | string> }) =>
+    api.post<StrategyDryRunResult>('/strategies/dry-run', body),
 
   syncData: () =>
     api.post<{ instruments: number; profiles: number; bars: number }>(

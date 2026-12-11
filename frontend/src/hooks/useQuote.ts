@@ -21,6 +21,7 @@ import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { Quote, stocksApi, StockDetail } from '../api/stocks';
+import { toBareCode } from '../lib/board';
 
 /** Shape we hold in the query cache. */
 export interface QuoteEntry {
@@ -129,9 +130,13 @@ export function useQuote(code: string | null | undefined, options: UseQuoteOptio
   // Subscribe to live updates from the market sampler.
   useEffect(() => {
     if (!code) return;
+    // ★ 比较前先归一 —— 后端推的是**项目符号**(`SZ300433`), 而页面上的
+    //   code 常常是**裸码**(`300433`)。不归一就永远比不相等: 实时推送
+    //   静默失效, 页面只剩轮询能更新报价。
+    const target = toBareCode(code);
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<QuoteUpdate>).detail;
-      if (detail.code !== code) return;
+      if (toBareCode(detail.code) !== target) return;
       liveRef.current = detail.quote;
       queryClient.setQueryData<QuoteEntry>(QUOTE_QUERY_KEY(code), (prev) =>
         prev ? { ...prev, live: detail.quote } : prev,

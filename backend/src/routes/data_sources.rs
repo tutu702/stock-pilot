@@ -219,7 +219,7 @@ async fn pull_rows(
         }
         Dataset::Indices => source.indices().await?.iter().map(to_value).collect(),
         Dataset::Kline => source
-            .kline(&code, "day", None, None)
+            .kline(&code, crate::services::kline::PERIOD_DAY, None, None)
             .await?
             .bars
             .iter()
@@ -236,6 +236,7 @@ async fn pull_rows(
         Dataset::AdjFactor => source
             .adj_factors(std::slice::from_ref(&code))
             .await?
+            .rows
             .iter()
             .map(to_value)
             .collect(),

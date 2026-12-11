@@ -16,16 +16,24 @@
 //! * [`data`] — daily bars and instrument profiles
 //! * [`engine`] — the run flow
 
+pub mod ai_gen;
 pub mod cache;
+pub mod code;
 pub mod data;
 pub mod engine;
 pub mod eval;
 pub mod factors;
 pub mod filters;
+pub mod generate;
+pub mod loader;
 pub mod overrides;
+pub mod panel;
 pub mod pool;
+pub mod publish;
+pub mod pyparse;
 pub mod registry;
 pub mod scoring;
+pub mod signal;
 pub mod types;
 
 pub use types::{

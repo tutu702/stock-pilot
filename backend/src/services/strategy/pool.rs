@@ -31,6 +31,8 @@ pub struct PoolRow {
     pub definition: Value,
     pub tags: Vec<String>,
     pub author: String,
+    /// The .py carrier of this strategy, when it has one (§7.0).
+    pub code_path: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -95,11 +97,13 @@ pub async fn load_rows(db: &PgPool, user_id: Uuid) -> AppResult<Vec<PoolRow>> {
         Value,
         Vec<String>,
         String,
+        Option<String>,
         DateTime<Utc>,
         DateTime<Utc>,
     )> = sqlx::query_as(
         "SELECT s.id, s.owner_id, s.slug, s.name, s.description, s.type, s.is_public,
-                s.definition, s.tags, COALESCE(u.nickname, ''), s.created_at, s.updated_at
+                s.definition, s.tags, COALESCE(u.nickname, ''), s.code_path,
+                s.created_at, s.updated_at
          FROM strategy s
          LEFT JOIN users u ON u.id = s.owner_id
          WHERE s.owner_id = $1 OR s.is_public = TRUE
@@ -124,6 +128,7 @@ pub async fn load_rows(db: &PgPool, user_id: Uuid) -> AppResult<Vec<PoolRow>> {
                 definition,
                 tags,
                 author,
+                code_path,
                 created_at,
                 updated_at,
             )| PoolRow {
@@ -137,6 +142,7 @@ pub async fn load_rows(db: &PgPool, user_id: Uuid) -> AppResult<Vec<PoolRow>> {
                 definition,
                 tags,
                 author,
+                code_path,
                 created_at,
                 updated_at,
             },
@@ -160,10 +166,34 @@ pub fn to_definition(row: &PoolRow) -> Result<StrategyDefinition, String> {
 
 /// The pool rows as engine entries. Rows that fail to parse are reported
 /// as load errors instead of breaking the registry.
-pub fn to_registered(rows: Vec<PoolRow>) -> (Vec<RegisteredStrategy>, Vec<LoadError>) {
+pub fn to_registered(
+    rows: Vec<PoolRow>,
+    strategy_root: &std::path::Path,
+) -> (Vec<RegisteredStrategy>, Vec<LoadError>) {
     let mut out = Vec::new();
     let mut errors = Vec::new();
     for row in rows {
+        // A row with a .py carrier is served by the **file** registry -- the
+        // file is the source of truth (§7.0), the row only points at it.
+        if let Some(path) = &row.code_path {
+            if !path.is_empty() {
+                // ★ `code_path` is **relative to STRATEGY_DIR** (方案 §9.1)
+                //   —— the existence check has to resolve it against the
+                //   strategy root. Resolving it against the process CWD
+                //   silently reports「载体文件不存在」for every row whose
+                //   path is relative, and the strategy then vanishes from
+                //   the pool.
+                let full = strategy_root.join(path);
+                if full.exists() {
+                    continue;
+                }
+                errors.push(LoadError {
+                    file: format!("strategy:{}", row.strategy_id()),
+                    error: format!("载体文件不存在: {}", full.display()),
+                });
+                continue;
+            }
+        }
         match to_definition(&row) {
             Ok(def) => out.push(RegisteredStrategy {
                 def,
@@ -217,9 +247,10 @@ pub async fn build_list(
     db: &PgPool,
     file_registry: &super::registry::Registry,
     user_id: Uuid,
+    strategy_root: &std::path::Path,
 ) -> AppResult<(Vec<PoolItem>, Vec<LoadError>)> {
     let rows = load_rows(db, user_id).await?;
-    let (db_strategies, mut load_errors) = to_registered(rows.clone());
+    let (db_strategies, mut load_errors) = to_registered(rows.clone(), strategy_root);
 
     let counts = star_counts(db).await?;
     let starred = starred_ids(db, user_id).await?;
@@ -414,6 +445,7 @@ pub async fn create(
         definition: row.6,
         tags: row.7,
         author: String::new(),
+        code_path: None,
         created_at: row.8,
         updated_at: row.9,
     };
@@ -460,9 +492,26 @@ pub async fn update(db: &PgPool, user_id: Uuid, id: &str, input: &PoolInput) -> 
         definition: row.6,
         tags: row.7,
         author: String::new(),
+        code_path: None,
         created_at: row.8,
         updated_at: row.9,
     })
+}
+
+/// The carrier file of a strategy the user owns.
+///
+/// Read **before** the delete -- the row is gone afterwards.
+pub async fn code_path_of(db: &PgPool, user_id: Uuid, id: &str) -> AppResult<Option<String>> {
+    let path: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT code_path FROM strategy
+          WHERE (slug = $1 OR id::text = $1) AND owner_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("read strategy code path: {e}")))?;
+    Ok(path.and_then(|(value,)| value))
 }
 
 /// Delete a strategy the user owns.

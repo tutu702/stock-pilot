@@ -44,8 +44,9 @@ pub use crate::adapters::provider::MarketSource;
 use crate::error::{AppError, AppResult};
 
 use crate::models::market::{
-    AdjFactorRow, Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint,
-    KlineBar, KlineResponse, MarketSession, MarketStats, MarketStatus, Quote, RankResponse, CST,
+    AdjFactorBatch, AdjFactorRow, Board, DailyBarRow, Financials, IndexQuote, InstrumentInfo,
+    IntradayPoint, KlineBar, KlineResponse, MarketSession, MarketStats, MarketStatus, Quote,
+    RankResponse, CST,
 };
 
 /// Single tickflow HTTP timeout — kept tight (8s) so a hung upstream
@@ -1240,9 +1241,9 @@ impl MarketSource for TickflowClient {
     ///
     /// 返回的是**单事件比值**(除权前收盘 / 交易所参考价), 不是累积链 ——
     /// 累积由消费方按事件顺序相乘得到。
-    async fn adj_factors(&self, symbols: &[String]) -> AppResult<Vec<AdjFactorRow>> {
+    async fn adj_factors(&self, symbols: &[String]) -> AppResult<AdjFactorBatch> {
         if symbols.is_empty() {
-            return Ok(Vec::new());
+            return Ok(AdjFactorBatch::default());
         }
         let sdk_symbols: Vec<String> = symbols.iter().map(|s| to_sdk_symbol(s)).collect();
         let sdk_refs = &sdk_symbols;
@@ -1279,7 +1280,12 @@ impl MarketSource for TickflowClient {
             }
         }
         out.sort_by(|a, b| a.code.cmp(&b.code).then(a.trade_date.cmp(&b.trade_date)));
-        Ok(out)
+        // The SDK endpoint hands back what it has — it does not tell us
+        // about events it could not resolve, so the drop list stays empty.
+        Ok(AdjFactorBatch {
+            rows: out,
+            dropped: Vec::new(),
+        })
     }
 }
 

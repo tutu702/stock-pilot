@@ -146,8 +146,13 @@
   --shell-width-collapsed: 60px;
   --topbar-height: 56px;
   --content-max-width: 1440px;
-  --min-supported-width: 1280px;
-  --min-supported-height: 800px;
+  /* 硬地板 —— 低于它 ResolutionGate 直接拦掉(TS 侧的 MIN_W / MIN_H 与此一致)。
+     设计基线仍是 1280×800: 页面按 720 / 900 / 960 / 1100px 逐级适配, 窄窗口下
+     侧边栏还会自动收起 —— 所以基线**不是**可用性下限, 别把它当门槛用。 */
+  --min-supported-width: 720px;
+  --min-supported-height: 480px;
+  --design-baseline-width: 1280px;
+  --design-baseline-height: 800px;
 
   /* Settings content column — 模型配置 / 数据源 are dense form panels.
      Past this width the boxes stretch to the monitor edge and the
@@ -157,6 +162,18 @@
   /* The dense box on the right of a two-column panel — 数据源 的
      「能力状态」列表。Cap it so its rows don't span the whole screen. */
   --content-width-side-panel: 460px;
+
+  /* ── Code (the strategy editor's highlighter) ──────────────────────── */
+  /* ★ The editor's colours live here too —— the component CSS only
+     references them (AGENTS.md §5: 新增颜色先加 token). These are
+     **code** colours, not price colours: the A-share red-up/green-down
+     rule does not apply to them. */
+  --code-keyword: #7c3aed;
+  --code-string: #0e7490;
+  --code-comment: #64748b;
+  --code-number: #b45309;
+  --code-decorator: #c2410c;
+  --code-definition: #1849cc;
 
   /* ── Text on a filled badge ───────────────────────────────────────── */
   /* The heat badge (情绪分) fills with --up / --down — the glyph stays

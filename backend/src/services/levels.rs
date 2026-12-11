@@ -121,7 +121,14 @@ impl<'a> LevelsService<'a> {
             days
         };
         let kline = kline
-            .compute(code, "day", None, None, None, redis.as_deref_mut())
+            .compute(
+                code,
+                crate::services::kline::PERIOD_DAY,
+                None,
+                None,
+                None,
+                redis.as_deref_mut(),
+            )
             .await?;
         let bars: Vec<KlineBar> = kline.bars.into_iter().rev().take(window).rev().collect();
         let bars = filter_by_date(bars, from, to);

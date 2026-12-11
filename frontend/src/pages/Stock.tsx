@@ -35,6 +35,8 @@ import { Fundamentals, stocksApi } from '../api/stocks';
 import { ApiError } from '../api/error';
 import { watchlistApi } from '../api/watchlist';
 import { useWatchlist } from '../lib/useSharedQueries';
+import { toBareCode } from '../lib/board';
+import { stockAttachmentParam } from '../lib/stockAttachment';
 import styles from './Stock.module.css';
 
 type Tab = 'quote' | 'levels' | 'fundamentals' | 'news';
@@ -124,8 +126,14 @@ export function StockDetailContent({
   });
 
   function aiSearch() {
-    const attachment = encodeURIComponent(JSON.stringify({ type: 'stock', code }));
-    navigate(`/home?attach=${attachment}`);
+    // ★ 工作台是**首页**(路由表里的 index 路由)—— 没有 `/home` 这条路由,
+    //   跳过去只会落到 catch-all 的 404 页。
+    const attachment = stockAttachmentParam({
+      type: 'stock',
+      code: toBareCode(code),
+      name: detail?.name ?? '',
+    });
+    navigate(`/?attach=${attachment}`);
   }
 
   if (isLoading && !detail) {

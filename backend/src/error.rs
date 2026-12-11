@@ -40,8 +40,92 @@ pub enum AppError {
     #[error("数值越界")]
     ValidationOutOfRange,
 
+    /// K 线周期不在白名单里(`1m`/`5m`/`15m`/`30m`/`1h`/`day`/`week`/`month`)。
+    ///
+    /// ★ 单独一个错误码 —— 之前这种错报的是 `validation.required`
+    ///   「必填字段缺失」, 跟周期没关系, 看到的人根本猜不到是哪一环。
+    #[error("K 线周期不合法：{0}")]
+    ValidationInvalidPeriod(String),
+
     #[error("策略配置不合法：{0}")]
     ValidationStrategyConfig(String),
+
+    /// The price basis is not one of the three (§8.3.2: raw / hfq / qfq).
+    ///
+    /// ★ 单独一个错误码 —— 拼错一个字母**静默**变成别的口径，比报错坏得多。
+    #[error("价格口径不合法：{0}")]
+    ValidationPriceBasis(String),
+
+    /// 表达式编译失败 —— `validation.expression`（400）。
+    ///
+    /// ★ 表达式编译失败**属��用户的输入问题**，不是服务端故障：
+    ///   400 + 结构化的错误列表（`{code,message,position,len}`）。
+    #[error("表达式不合法：{0}")]
+    ValidationExpression(String),
+
+    /// 策略 `.py` 源码不合法 —— `validation.strategy_code`（400）。
+    ///
+    /// 覆盖语法错误、安全白名单拒绝、入口与后端不一致。
+    #[error("策略代码不合法：{0}")]
+    ValidationStrategyCode(String),
+
+    /// 策略 `META` 不合法 —— `validation.strategy_meta`（400）。
+    ///
+    /// `META` 必须是**纯字面量** dict，且 `id` / `name` / `asset_types`
+    /// 等必填字段完整（见 方案 §7.0 的文件契约）。
+    #[error("策略元数据不合法：{0}")]
+    ValidationStrategyMeta(String),
+
+    // --- factor.* (400 / 409) ----------------------------------------------
+    /// 表达式引用不存在的列或因子（400）。
+    #[error("因子引用不存在：{0}")]
+    FactorUnknown(String),
+
+    /// 引用非 Active 的用户因子（400）。
+    #[error("因子未激活：{0}")]
+    FactorNotActive(String),
+
+    /// `scoring` 用了未检验方向的因子（400）。
+    #[error("因子方向未知：{0}")]
+    FactorDirectionUnknown(String),
+
+    /// 表达式编译失败（400）—— 响应体带 `errors[{code,message,position}]`。
+    #[error("因子公式不合法：{0}")]
+    FactorFormula(String),
+
+    /// 批量检验超上限（400）—— 因子数 / 标的数 / 交易日数（方案 §6.6）。
+    ///
+    /// ★ 这是**请求规模**问题，不是数据问题："再同步一次"解决不了，
+    ///   必须让用户缩小区间或分批跑。
+    #[error("批量检验超限：{0}")]
+    ValidationTooLarge(String),
+
+    /// 因子依赖成环（400）。
+    #[error("因子依赖成环：{0}")]
+    FactorCircular(String),
+
+    /// 删除被引用的用户因子（409）。
+    #[error("因子被引用：{0}")]
+    FactorReferenced(String),
+
+    // --- signal.* (400) ---------------------------------------------------
+    /// 策略引用了**不存在**的信号（400）。
+    ///
+    /// ★ 作用域是「内置信号 + 策略归属人的信号」—— 公开策略引用了别人
+    ///   的私有信号时，别人打开它只会拿到这条错误（§7.1）。
+    #[error("信号不存在：{0}")]
+    SignalUnknown(String),
+
+    /// 策略引用了**已停用**的信号（400）。
+    ///
+    /// ★ 引用一条停用信号等于悄悄少了一个条件 —— 结果不可信，
+    ///   所以这里**拒绝**，不静默忽略（§7.2「拒绝而非降级」）。
+    #[error("信号已停用：{0}")]
+    SignalDisabled(String),
+
+    /// 策略引用了**已归档**的信号（400）。
+    #[error("信号已归档：{0}")]
+    SignalArchived(String),
 
     #[error("提示词过长：最多 {0} 字符")]
     ValidationPromptTooLong(usize),
@@ -51,6 +135,13 @@ pub enum AppError {
 
     #[error("本地暂无行情数据，请先同步行情")]
     StrategyNoMarketData,
+
+    /// 数据**没同步全** —— 区间内的 bars 不完整、或除权链缺了一段。
+    ///
+    /// ★ 409 而不是 500:这是"再同步一次/换个区间"能解决的,不是服务炸了。
+    ///   方案 §8.3 的"缺覆盖 → 明确报错,不静默用不复权价"就落在这里。
+    #[error("数据不完整：{0}")]
+    DataInsufficient(String),
 
     // --- auth.* (400 / 401 / 409 / 423) -------------------------------------
     #[error("邮箱或密码错误")]
@@ -120,6 +211,12 @@ pub enum AppError {
     #[error("分组不存在")]
     NotFoundGroup,
 
+    #[error("因子不存在")]
+    NotFoundFactor,
+
+    #[error("信号不存在")]
+    NotFoundSignal,
+
     #[error("数据源不存在")]
     NotFoundDataSource,
 
@@ -142,6 +239,12 @@ pub enum AppError {
     // --- upstream.* (429 / 502 / 504) ---------------------------------------
     #[error("行情服务不可用")]
     UpstreamTickflow,
+
+    /// 策略 Python 运行时不可用 / 超时 —— `upstream.strategy_runtime`（502）。
+    ///
+    /// 策略运行时失败**不降级成空结果** —— 否则用户会认为策略跑通了。
+    #[error("策略运行时不可用：{0}")]
+    UpstreamStrategyRuntime(String),
 
     #[error("LLM 请求超时")]
     UpstreamLlmTimeout,
@@ -172,10 +275,27 @@ impl AppError {
             Self::ValidationWeakPassword => "validation.weak_password",
             Self::ValidationRequired => "validation.required",
             Self::ValidationOutOfRange => "validation.out_of_range",
+            Self::ValidationInvalidPeriod(_) => "validation.invalid_period",
+            Self::ValidationPriceBasis(_) => "validation.price_basis",
             Self::ValidationStrategyConfig(_) => "validation.strategy_config",
+            Self::ValidationExpression(_) => "validation.expression",
+            Self::ValidationStrategyCode(_) => "validation.strategy_code",
+            Self::ValidationStrategyMeta(_) => "validation.strategy_meta",
+
+            Self::FactorUnknown(_) => "factor.unknown",
+            Self::FactorNotActive(_) => "factor.not_active",
+            Self::FactorDirectionUnknown(_) => "factor.direction_unknown",
+            Self::FactorFormula(_) => "factor.formula",
+            Self::ValidationTooLarge(_) => "validation.too_large",
+            Self::FactorCircular(_) => "factor.circular",
+            Self::FactorReferenced(_) => "factor.referenced",
+            Self::SignalUnknown(_) => "signal.unknown",
+            Self::SignalDisabled(_) => "signal.disabled",
+            Self::SignalArchived(_) => "signal.archived",
             Self::ValidationPromptTooLong(_) => "validation.prompt_too_long",
             Self::StrategyLoadFailed(_) => "strategy.load_failed",
             Self::StrategyNoMarketData => "strategy.no_market_data",
+            Self::DataInsufficient(_) => "data.insufficient",
 
             Self::AuthInvalidCredentials => "auth.invalid_credentials",
             Self::AuthEmailNotRegistered => "auth.email_not_registered",
@@ -200,6 +320,8 @@ impl AppError {
             Self::NotFoundSymbol => "not_found.symbol",
             Self::NotFoundSomeSymbols(_) => "not_found.some_symbols",
             Self::NotFoundGroup => "not_found.group",
+            Self::NotFoundFactor => "not_found.factor",
+            Self::NotFoundSignal => "not_found.signal",
             Self::NotFoundDataSource => "not_found.data_source",
 
             Self::ConflictDuplicate => "conflict.duplicate",
@@ -210,6 +332,7 @@ impl AppError {
             Self::ImportUnrecognized => "import.unrecognized",
 
             Self::UpstreamTickflow => "upstream.tickflow",
+            Self::UpstreamStrategyRuntime(_) => "upstream.strategy_runtime",
             Self::UpstreamLlmTimeout => "upstream.llm_timeout",
             Self::UpstreamLlmRateLimit => "upstream.llm_rate_limit",
             Self::UpstreamLlmError => "upstream.llm_error",
@@ -228,7 +351,21 @@ impl AppError {
             | Self::ValidationWeakPassword
             | Self::ValidationRequired
             | Self::ValidationOutOfRange
+            | Self::ValidationInvalidPeriod(_)
+            | Self::ValidationPriceBasis(_)
             | Self::ValidationStrategyConfig(_)
+            | Self::ValidationExpression(_)
+            | Self::ValidationStrategyCode(_)
+            | Self::ValidationStrategyMeta(_)
+            | Self::FactorUnknown(_)
+            | Self::FactorNotActive(_)
+            | Self::FactorDirectionUnknown(_)
+            | Self::FactorFormula(_)
+            | Self::FactorCircular(_)
+            | Self::SignalUnknown(_)
+            | Self::SignalDisabled(_)
+            | Self::SignalArchived(_)
+            | Self::ValidationTooLarge(_)
             | Self::ValidationPromptTooLong(_)
             | Self::StrategyLoadFailed(_)
             | Self::StrategyNoMarketData
@@ -255,6 +392,8 @@ impl AppError {
             | Self::NotFoundTask
             | Self::NotFoundSymbol
             | Self::NotFoundGroup
+            | Self::NotFoundFactor
+            | Self::NotFoundSignal
             | Self::NotFoundDataSource => StatusCode::NOT_FOUND,
             Self::NotFoundSomeSymbols(_) => StatusCode::NOT_FOUND,
 
@@ -266,7 +405,9 @@ impl AppError {
             // 409
             Self::AuthEmailRegistered
             | Self::ConflictDuplicate
-            | Self::ConflictAlreadyInWatchlist => StatusCode::CONFLICT,
+            | Self::ConflictAlreadyInWatchlist
+            | Self::FactorReferenced(_)
+            | Self::DataInsufficient(_) => StatusCode::CONFLICT,
 
             // 423
             Self::AuthAccountLocked => StatusCode::LOCKED,
@@ -276,6 +417,7 @@ impl AppError {
 
             // 502
             Self::UpstreamTickflow | Self::UpstreamLlmError => StatusCode::BAD_GATEWAY,
+            Self::UpstreamStrategyRuntime(_) => StatusCode::BAD_GATEWAY,
             Self::UpstreamDataSource(_) => StatusCode::BAD_GATEWAY,
 
             // 503 — 服务在, 但暂时不可用(数据源没配好)。
@@ -361,8 +503,18 @@ mod tests {
                 400,
             ),
             (
+                AppError::ValidationInvalidPeriod("daily".into()),
+                "validation.invalid_period",
+                400,
+            ),
+            (
                 AppError::ValidationStrategyConfig("bad".into()),
                 "validation.strategy_config",
+                400,
+            ),
+            (
+                AppError::ValidationPriceBasis("qfqq".into()),
+                "validation.price_basis",
                 400,
             ),
             (
@@ -411,6 +563,10 @@ mod tests {
                 404,
             ),
             (AppError::NotFoundTask, "not_found.task", 404),
+            (AppError::NotFoundSignal, "not_found.signal", 404),
+            (AppError::SignalUnknown("x".into()), "signal.unknown", 400),
+            (AppError::SignalDisabled("x".into()), "signal.disabled", 400),
+            (AppError::SignalArchived("x".into()), "signal.archived", 400),
             (AppError::ConflictDuplicate, "conflict.duplicate", 409),
             (
                 AppError::DataSourceNotConfigured("boom".into()),
@@ -447,6 +603,59 @@ mod tests {
                 400,
             ),
             (AppError::NotFoundDataSource, "not_found.data_source", 404),
+            (AppError::NotFoundFactor, "not_found.factor", 404),
+            (
+                AppError::ValidationExpression("E002".into()),
+                "validation.expression",
+                400,
+            ),
+            (
+                AppError::ValidationStrategyCode("E001".into()),
+                "validation.strategy_code",
+                400,
+            ),
+            (
+                AppError::ValidationStrategyMeta("META".into()),
+                "validation.strategy_meta",
+                400,
+            ),
+            (AppError::FactorUnknown("x".into()), "factor.unknown", 400),
+            (
+                AppError::FactorNotActive("x".into()),
+                "factor.not_active",
+                400,
+            ),
+            (
+                AppError::FactorDirectionUnknown("x".into()),
+                "factor.direction_unknown",
+                400,
+            ),
+            (
+                AppError::FactorFormula("E002".into()),
+                "factor.formula",
+                400,
+            ),
+            (AppError::FactorCircular("x".into()), "factor.circular", 400),
+            (
+                AppError::ValidationTooLarge("96 factors".into()),
+                "validation.too_large",
+                400,
+            ),
+            (
+                AppError::FactorReferenced("x".into()),
+                "factor.referenced",
+                409,
+            ),
+            (
+                AppError::UpstreamStrategyRuntime("timeout".into()),
+                "upstream.strategy_runtime",
+                502,
+            ),
+            (
+                AppError::DataInsufficient("missing adj_factor".into()),
+                "data.insufficient",
+                409,
+            ),
             (AppError::Internal("boom".into()), "internal", 500),
         ];
 
@@ -459,8 +668,8 @@ mod tests {
                 err
             );
         }
-        // 36 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
-        assert_eq!(cases.len(), 36);
+        // 55 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
+        assert_eq!(cases.len(), 55);
     }
 
     #[test]

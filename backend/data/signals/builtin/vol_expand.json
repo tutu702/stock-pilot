@@ -1,0 +1,6 @@
+{
+  "id": "vol_expand",
+  "name": "量能放大",
+  "kind": "entry",
+  "expression": "vol_ratio_5_20 > 1.5"
+}

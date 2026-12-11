@@ -1,0 +1,6 @@
+{
+  "id": "high_breakout",
+  "name": "创 20 日新高",
+  "kind": "entry",
+  "expression": "high_break20 > 0"
+}

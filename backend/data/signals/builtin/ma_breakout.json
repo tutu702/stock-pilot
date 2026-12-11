@@ -1,0 +1,6 @@
+{
+  "id": "ma_breakout",
+  "name": "站上 20 日均线",
+  "kind": "entry",
+  "expression": "close > ma20"
+}

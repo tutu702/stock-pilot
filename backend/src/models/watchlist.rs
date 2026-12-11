@@ -345,63 +345,37 @@ pub struct SymbolMetrics {
 }
 
 impl SymbolMetrics {
-    /// Compute limit-up price by board rules. A-share price-limit rules:
-    ///   - Main board (60/00 prefix): +10%
-    ///   - ChiNext (30 prefix) / STAR (68 prefix): +20%
-    ///   - Beijing Stock Exchange (43/83/87 prefix): +30%
-    ///   - ST stock (name contains ST): +5%
-    ///   - ETF / index have no price limit → None
+    /// Compute the limit-up price by board rules.
+    ///
+    /// ★ **本仓库曾有两套涨跌停实现**（`models/codes.rs::limit_pct` 与
+    ///   `models/watchlist.rs::limit_ratio`），两套口径会给出不同的涨停价。
+    ///   现在**唯一权威**是 `services::backtest::rules`（方案 §8.3.1）——
+    ///   板块分档、ST 判定、新股窗口与半进位全在那一处。
+    ///
+    ///   ★ **ST 不许从名称推断**：只认 `instrument_profile.is_st`。
+    ///   名字里带 ST 是过去的快照，改名与摘帽都会让它失真 —— 而失真
+    ///   直接体现为「涨停价算错」。
     pub fn compute_limit_up_price(
         symbol: &str,
-        name: &str,
+        is_st: bool,
+        trade_date: chrono::NaiveDate,
         prev_close: Option<f64>,
     ) -> Option<f64> {
-        let pc = prev_close?;
-        if pc <= 0.0 {
-            return None;
-        }
-        let ratio = limit_ratio(symbol, name)?;
-        // Limit-up price formula: prev_close * (1 + ratio), rounded to the cent
-        let raw = pc * (1.0 + ratio);
-        Some((raw * 100.0).round() / 100.0)
+        crate::services::backtest::rules::limit_up_price_for(symbol, is_st, trade_date, prev_close)
     }
 
-    /// Compute the limit-DOWN price by board rules — the mirror image of
+    /// Compute the limit-DOWN price — the mirror image of
     /// [`Self::compute_limit_up_price`].
     pub fn compute_limit_down_price(
         symbol: &str,
-        name: &str,
+        is_st: bool,
+        trade_date: chrono::NaiveDate,
         prev_close: Option<f64>,
     ) -> Option<f64> {
-        let pc = prev_close?;
-        if pc <= 0.0 {
-            return None;
-        }
-        let ratio = limit_ratio(symbol, name)?;
-        let raw = pc * (1.0 - ratio);
-        Some((raw * 100.0).round() / 100.0)
+        crate::services::backtest::rules::limit_down_price_for(
+            symbol, is_st, trade_date, prev_close,
+        )
     }
-}
-
-/// The daily price-limit ratio of a board — `None` for ETF / index (no
-/// price limit) and for a non-positive previous close.
-pub fn limit_ratio(symbol: &str, name: &str) -> Option<f64> {
-    let asset_type = AssetType::from_symbol(symbol);
-    // ETF/index have no price limit
-    if asset_type == AssetType::Etf || asset_type == AssetType::Index {
-        return None;
-    }
-    let ratio: f64 = if name.to_uppercase().contains("ST") {
-        0.05
-    } else {
-        let code = symbol.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        match code.chars().take(2).collect::<String>().as_str() {
-            "30" | "68" => 0.20,        // ChiNext / STAR
-            "43" | "83" | "87" => 0.30, // Beijing Stock Exchange
-            _ => 0.10,                  // Main board / SME
-        }
-    };
-    Some(ratio)
 }
 
 // ---------------------------------------------------------------------------
@@ -539,59 +513,91 @@ mod tests {
     }
 
     // ─── SymbolMetrics limit-up price rules ─────────────────────────────
+    //
+    // ★ ST 由 `is_st` 标志决定 —— **不从名称推断**（方案 §8.3.1）。
+    //   下面的 `st_comes_from_the_flag_not_from_the_name` 是这条的哨兵。
+
+    /// 一个远离 ST 改价日与新股窗口的交易日。
+    fn ordinary_day() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2024, 6, 3).unwrap()
+    }
 
     #[test]
     fn limit_up_price_main_board_10pct() {
-        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", Some(1660.0));
+        let p =
+            SymbolMetrics::compute_limit_up_price("SH600519", false, ordinary_day(), Some(1660.0));
         assert_eq!(p, Some(1826.0)); // 1660 * 1.10 = 1826
     }
 
     #[test]
     fn limit_up_price_chinext_20pct() {
-        let p = SymbolMetrics::compute_limit_up_price("SZ300750", "宁德时代", Some(200.0));
+        let p =
+            SymbolMetrics::compute_limit_up_price("SZ300750", false, ordinary_day(), Some(200.0));
         assert_eq!(p, Some(240.0)); // 200 * 1.20 = 240
     }
 
     #[test]
     fn limit_up_price_star_20pct() {
-        let p = SymbolMetrics::compute_limit_up_price("SH688981", "中芯国际", Some(50.0));
+        let p =
+            SymbolMetrics::compute_limit_up_price("SH688981", false, ordinary_day(), Some(50.0));
         assert_eq!(p, Some(60.0)); // 50 * 1.20 = 60
     }
 
     #[test]
     fn limit_up_price_bj_30pct() {
-        let p = SymbolMetrics::compute_limit_up_price("BJ830001", "测试", Some(10.0));
+        let p =
+            SymbolMetrics::compute_limit_up_price("BJ830001", false, ordinary_day(), Some(10.0));
         assert_eq!(p, Some(13.0)); // 10 * 1.30 = 13
     }
 
     #[test]
-    fn limit_up_price_st_5pct() {
-        // ST stocks use +5% regardless of board
-        let p = SymbolMetrics::compute_limit_up_price("SH600519", "ST 茅台", Some(100.0));
+    fn limit_up_price_st_5pct_before_the_unification() {
+        // 2026-07-06 之前：主板 ST ±5%
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", true, day, Some(100.0));
         assert_eq!(p, Some(105.0)); // 100 * 1.05 = 105
     }
 
     #[test]
+    fn limit_up_price_st_is_10pct_after_the_unification() {
+        // 2026-07-06 起：主板 ST 与主板同为 ±10%
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", true, day, Some(100.0));
+        assert_eq!(p, Some(110.0));
+    }
+
+    #[test]
+    fn st_comes_from_the_flag_not_from_the_name() {
+        // ★ 名称里的 "ST" 不再有任何分量 —— 只有一个布尔标志说了算。
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+        let named_st = SymbolMetrics::compute_limit_up_price("SH600519", false, day, Some(100.0));
+        assert_eq!(named_st, Some(110.0), "名称带 ST 不该改变涨停价");
+        let flagged = SymbolMetrics::compute_limit_up_price("SH600519", true, day, Some(100.0));
+        assert_eq!(flagged, Some(105.0), "标志位才决定 ST 的 ±5%");
+    }
+
+    #[test]
     fn limit_up_price_etf_returns_none() {
-        let p = SymbolMetrics::compute_limit_up_price("SH510170", "ETF", Some(1.0));
+        let p = SymbolMetrics::compute_limit_up_price("SH510170", false, ordinary_day(), Some(1.0));
         assert_eq!(p, None);
     }
 
     #[test]
     fn limit_up_price_missing_prev_close_returns_none() {
-        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", None);
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", false, ordinary_day(), None);
         assert_eq!(p, None);
     }
 
     #[test]
     fn limit_up_price_zero_prev_close_returns_none() {
-        let p = SymbolMetrics::compute_limit_up_price("SH600519", "贵州茅台", Some(0.0));
+        let p = SymbolMetrics::compute_limit_up_price("SH600519", false, ordinary_day(), Some(0.0));
         assert_eq!(p, None);
     }
 
     #[test]
     fn limit_up_price_rounds_to_cent() {
-        let p = SymbolMetrics::compute_limit_up_price("SH600000", "浦发", Some(100.0));
+        let p =
+            SymbolMetrics::compute_limit_up_price("SH600000", false, ordinary_day(), Some(100.0));
         assert_eq!(p, Some(110.0));
     }
 

@@ -168,3 +168,231 @@ async fn a_panicking_handler_becomes_a_json_error_envelope() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(body.starts_with('{'), "错误必须是 JSON 信封: {body}");
 }
+
+// ============================================================================
+// 嵌套路由的前缀 —— 「多套了一层」就 404
+// ============================================================================
+//
+// 用户实测:`GET /api/v1/messages/unread-count` → 404。
+// 根因:这几个子路由在 `api_v1` 里是 `nest("/messages")` 挂载的, 但路由
+// **自己又写了一遍前缀** ⇒ 实际路径变成 `/api/v1/messages/messages/...`。
+// 同样的写法还有 `/news` 与 `/backtest` —— 三个模块的接口**全是 404**。
+//
+// 探针用「路由不接受的 method」去戳: 路径匹配上了 → 405; 没匹配上 → 落到
+// fallback 的 501。两者都不进 handler, 所以不需要数据库。
+
+/// 子路由里的路径必须是**相对**的 —— 绝对路径(`/messages/...`)会跟
+/// `nest("/messages")` 叠成 `/api/v1/messages/messages/...` → 前端 404。
+///
+/// 探针用「路由不接受的 method」去戳子路由: 命中 ⇒ 405; 没命中 ⇒ 落到
+/// fallback 的 501。两者都不进 handler, 所以不需要数据库。
+///
+/// ★ 只查「相对路径命中」就够 —— 写成绝对路径时相对路径**一定不命中**,
+///   用例立刻失败。(反向的断言不成立: 单段的绝对路径会被 `/:id` 兜住。)
+async fn assert_relative_paths(router: axum::Router<AppState>, method: &str, relative: &str) {
+    let app = router
+        .with_state(AppState::dummy())
+        .fallback(any(|| async { StatusCode::NOT_IMPLEMENTED }));
+    let status = probe(app, method, relative).await;
+    assert_eq!(
+        status,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "{method} {relative} 没有命中路由 (得到 {status}) —— 子路由的路径必须是相对的"
+    );
+}
+
+/// 真实的 `/api/v1` 装配下的路径状态码。
+///
+/// 没带 token ⇒ 命中路由的话认证中间件回 401; 没命中 ⇒ 404。
+async fn api_v1_status(method: &str, uri: &str) -> StatusCode {
+    let app = build_router(AppState::dummy());
+    probe(app, method, uri).await
+}
+
+#[tokio::test]
+async fn every_messages_endpoint_resolves_to_a_route() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("POST", "/", "/messages"),
+        ("POST", "/unread-count", "/messages/unread-count"),
+        ("GET", "/read-all", "/messages/read-all"),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::messages::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+
+    // 装配后的完整路径 —— 前端就是按这个调的。
+    for uri in [
+        "/api/v1/messages",
+        "/api/v1/messages/unread-count",
+        "/api/v1/messages/read-all",
+    ] {
+        let status = api_v1_status("GET", uri).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} 没有命中路由 (得到 {status}) —— 前端按这个路径调, 404 就是前缀多套了一层"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_news_endpoint_resolves_to_a_route() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("POST", "/", "/news"),
+        ("DELETE", "/subscriptions", "/news/subscriptions"),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::news::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+}
+
+/// The .py carrier's endpoints (方案 §10.2).
+#[tokio::test]
+async fn every_strategy_code_endpoint_resolves_to_a_route() {
+    // Each path is probed with a method the route does **not** accept, so
+    // the probe never reaches a handler (and needs no database).
+    let cases: &[(&str, &str, &str)] = &[
+        ("DELETE", "/", "/strategies"),
+        ("POST", "/:id/code", "/strategies/:id/code"),
+        ("GET", "/validate", "/strategies/validate"),
+        // ★ 静态段：~policy~ 不能被 ~:id~ 吃掉（它是策略 id 的话
+        //   就会查一条不存在的策略）。
+        ("POST", "/policy", "/strategies/policy"),
+        // ★ 静态段：~from-factor~ 同理（方案 §11.3 的「因子 → 策略」）。
+        ("GET", "/from-factor", "/strategies/from-factor"),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::strategy::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+
+    for uri in [
+        "/api/v1/strategies/abc/code",
+        "/api/v1/strategies/validate",
+        "/api/v1/strategies/code/save",
+        "/api/v1/strategies/dry-run",
+        "/api/v1/strategies/policy",
+        "/api/v1/strategies/from-factor",
+    ] {
+        let status = api_v1_status("GET", uri).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::METHOD_NOT_ALLOWED,
+            "{uri} did not resolve to a route (got {status})"
+        );
+    }
+}
+
+/// The signal library's endpoints (方案 §10.3).
+#[tokio::test]
+async fn every_signal_endpoint_resolves_to_a_route() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("DELETE", "/", "/signals"),
+        ("POST", "/:id", "/signals/:id"),
+        ("PUT", "/:id/archive", "/signals/:id/archive"),
+        ("PUT", "/:id/unarchive", "/signals/:id/unarchive"),
+        // ★ 静态段：~options~ / ~validate~ 不能被 ~:id~ 吃掉（它们是
+        //   信号库的事实源，被当成信号 id 就会查一条不存在的信号）。
+        ("POST", "/options", "/signals/options"),
+        ("GET", "/validate", "/signals/validate"),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::signals::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+
+    for uri in [
+        "/api/v1/signals",
+        "/api/v1/signals/options",
+        "/api/v1/signals/validate",
+        "/api/v1/signals/abc",
+        "/api/v1/signals/abc/archive",
+    ] {
+        let status = api_v1_status("GET", uri).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::METHOD_NOT_ALLOWED,
+            "{uri} did not resolve to a route (got {status})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_backtest_endpoint_resolves_to_a_route() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("DELETE", "/", "/backtest"),
+        ("POST", "/strategies", "/backtest/strategies"),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::backtest::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+}
+
+/// The M7 endpoints — 参数优化与滚动样本外（方案 §8.10）。
+///
+/// ★ 这条用例同时验证 **router 建得起来**：matchit 在「/optimize/:id」
+///   与「/:id/report」同层并存时会 panic —— 建路由就炸了。
+#[tokio::test]
+async fn every_optimization_endpoint_resolves_to_a_route() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("DELETE", "/optimize", "/backtest/optimize"),
+        ("DELETE", "/optimize/:id", "/backtest/optimize/abc"),
+        (
+            "DELETE",
+            "/optimize/:id/export.csv",
+            "/backtest/optimize/abc/export.csv",
+        ),
+        ("DELETE", "/walk-forward", "/backtest/walk-forward"),
+        ("DELETE", "/walk-forward/:id", "/backtest/walk-forward/abc"),
+        (
+            "DELETE",
+            "/walk-forward/:id/export.csv",
+            "/backtest/walk-forward/abc/export.csv",
+        ),
+    ];
+    for (method, relative, _absolute) in cases {
+        assert_relative_paths(
+            stock_pilot::routes::backtest::router(AppState::dummy()),
+            method,
+            relative,
+        )
+        .await;
+    }
+
+    // 装配后的完整路径 —— 前端就是按这个调的。
+    for uri in [
+        "/api/v1/backtest/optimize",
+        "/api/v1/backtest/optimize/abc",
+        "/api/v1/backtest/optimize/abc/export.csv",
+        "/api/v1/backtest/walk-forward",
+        "/api/v1/backtest/walk-forward/abc",
+        "/api/v1/backtest/walk-forward/abc/export.csv",
+    ] {
+        let status = api_v1_status("GET", uri).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::METHOD_NOT_ALLOWED,
+            "{uri} did not resolve to a route (got {status})"
+        );
+    }
+}

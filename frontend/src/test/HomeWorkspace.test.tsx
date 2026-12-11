@@ -187,6 +187,20 @@ function makeWrapper() {
   );
 }
 
+/** 带 `?attach=` 的入口 —— 个股详情页「问 AI」跳过来的样子。 */
+function makeWrapperWithAttach(attach: string) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[`/?attach=${encodeURIComponent(attach)}`]}>
+        {children}
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
 describe('Home 工作台', () => {
   it('页头只有大盘复盘与个股分析两个场景', () => {
     render(<HomePage />, { wrapper: makeWrapper() });
@@ -218,6 +232,23 @@ describe('Home 工作台', () => {
 
     expect(screen.getByTestId('analysis-view')).toBeTruthy();
     expect(screen.queryByTestId('recap-view')).toBeNull();
+  });
+
+  it('「问 AI」带来的附件: 直接进个股分析场景并选中那只票', async () => {
+    // ★ 个股详情页的「问 AI」会带着 `?attach=` 跳到工作台。附件在的时候
+    //   必须直接切到「个股分析」场景, 并把那只票选中 —— 否则用户点了
+    //   「问 AI」还得自己再搜一遍。
+    render(<HomePage />, {
+      wrapper: makeWrapperWithAttach(
+        JSON.stringify({ type: 'stock', code: '300851', name: '琏升科技' }),
+      ),
+    });
+
+    expect(screen.getByTestId('analysis-view')).toBeTruthy();
+    expect(screen.queryByTestId('recap-view')).toBeNull();
+    const chip = await screen.findByTestId('analysis-picked');
+    expect(chip.textContent).toContain('琏升科技');
+    expect(chip.textContent).toContain('300851');
   });
 
   it('复盘视图的开始界面给出引导空态与历史栏', async () => {

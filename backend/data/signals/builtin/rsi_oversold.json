@@ -1,0 +1,6 @@
+{
+  "id": "rsi_oversold",
+  "name": "RSI(14) 超卖",
+  "kind": "entry",
+  "expression": "rsi14 < 30"
+}

@@ -168,6 +168,170 @@
   border-radius: var(--radius-md, 8px);
 }
 
+/* ── Evidence chain (方案 §8.7) ─────────────────────────────────────────
+   前视审计的红条是**硬约定**：一条被藏起来的前视警报等于没有警报。
+   配色走 token（--color-danger / --color-down），不写死色值。 */
+
+.evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+  font-size: 12px;
+  color: var(--body-text);
+}
+
+.evidenceDanger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-danger-bg);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  color: var(--body-text);
+}
+
+.evidenceReason {
+  font-family: var(--font-mono);
+  opacity: 0.85;
+}
+
+.evidenceOk {
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-down-bg);
+  border: 1px solid var(--color-down);
+  border-radius: var(--radius-sm);
+}
+
+.evidenceTableWrap {
+  overflow-x: auto;
+}
+
+.evidenceTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.evidenceTable th,
+.evidenceTable td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.evidenceTitle {
+  font-weight: 600;
+  margin-bottom: var(--space-1);
+}
+
+.evidenceList {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+}
+
+.evidenceMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  color: var(--body-text-muted);
+  font-family: var(--font-mono);
+}
+
+/* ── Chart axes + tooltip (方案 §11.4) ─────────────────────────────────
+   一条没有刻度的曲线没法读：「涨了多少」与「什么时候涨的」是
+   回测结果的第一眼信息。 */
+
+.axisLabel {
+  fill: var(--body-text-muted);
+  font-size: 10px;
+}
+
+.chartAxis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 var(--space-1) var(--space-2);
+  color: var(--body-text-muted);
+  font-size: 11px;
+}
+
+.chartTooltip {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--body-text);
+  font-size: 12px;
+}
+
+.copyNotice {
+  grid-column: 1 / -1;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-primary-500);
+  border-radius: var(--radius-sm);
+  color: var(--body-text);
+  font-size: 13px;
+}
+
+/* ── Run history (方案 §11.4) ─────────────────────────────────────────── */
+
+.history {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+}
+
+.historyHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.historyPager {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.historyEmpty {
+  color: var(--body-text-muted);
+  font-size: 13px;
+}
+
+.historyActive td {
+  background: var(--color-info-bg);
+}
+
+.linkBtn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary-600);
+  cursor: pointer;
+  font: inherit;
+}
+
+.linkBtn:hover {
+  text-decoration: underline;
+}
+
 /* ── Progress (while task runs) ────────────────────────────────────── */
 
 .progressPanel {
@@ -438,5 +602,120 @@
   background: transparent;
   cursor: pointer;
   font-size: 18px;
+  color: var(--body-text-muted);
+}
+
+/* ── M7 入口（参数优化 / 滚动样本外）────────────────────────────────── */
+
+.modeLinks {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.modeLink {
+  font-size: 13px;
+  color: var(--color-primary-500);
+  text-decoration: none;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.modeLink:hover {
+  background: var(--color-info-bg);
+}
+
+.kindBadge {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-primary-500);
+  color: var(--body-text);
+}
+
+.anchorRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* ── The report tabs (方案 §11.3) ───────────────────────────────────── */
+
+.tabBar {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border-color);
+  flex-wrap: wrap;
+}
+
+.tabBtn {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--body-text-muted);
+  padding: var(--space-2) var(--space-3);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tabBtn:hover {
+  color: var(--body-text);
+}
+
+.tabBtnActive {
+  color: var(--color-primary-600);
+  border-bottom-color: var(--color-primary-500);
+  font-weight: 600;
+}
+
+.tabPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* ── The table head + pager (成交明细的全量分页) ────────────────────── */
+
+.tableHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.tableHead h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pagerLabel {
+  font-size: 12px;
+  color: var(--body-text-muted);
+  font-family: monospace;
+}
+
+.emptyHint {
+  font-size: 12px;
+  color: var(--body-text-muted);
+  margin: 0 0 var(--space-2);
+}
+
+.skippedList {
+  margin: var(--space-3) 0 0;
+  padding-left: var(--space-4);
+  font-size: 12px;
   color: var(--body-text-muted);
 }

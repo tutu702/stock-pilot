@@ -26,8 +26,9 @@ use crate::adapters::provider::{Dataset, KeyProbe, MarketSource};
 use crate::adapters::tickflow::{INDEX_NAMES, INDEX_SYMBOLS};
 use crate::error::{AppError, AppResult};
 use crate::models::market::{
-    AdjFactorRow, DailyBarRow, Financials, IndexQuote, InstrumentInfo, IntradayPoint,
-    KlineResponse, MarketSession, MarketStats, MarketStatus, Quote, RankResponse, CST,
+    AdjFactorBatch, AdjFactorDrop, AdjFactorRow, DailyBarRow, Financials, IndexQuote,
+    InstrumentInfo, IntradayPoint, KlineResponse, MarketSession, MarketStats, MarketStatus, Quote,
+    RankResponse, CST,
 };
 
 use super::client::{FuyaoClient, FuyaoError, StatementKind};
@@ -548,12 +549,15 @@ impl MarketSource for FuyaoProvider {
     ///
     /// 单事件比值与 TickFlow 的 `/v1/klines/ex-factors` 同口径 —— 累积链由消费方
     /// 按事件顺序相乘得到。
-    async fn adj_factors(&self, symbols: &[String]) -> AppResult<Vec<AdjFactorRow>> {
+    async fn adj_factors(&self, symbols: &[String]) -> AppResult<AdjFactorBatch> {
         if symbols.is_empty() {
-            return Ok(Vec::new());
+            return Ok(AdjFactorBatch::default());
         }
         let today = chrono::Utc::now().with_timezone(&CST).date_naive();
         let mut out: Vec<AdjFactorRow> = Vec::new();
+        // 推不出比值的事件(缺前收盘 / 缺参考价 / 涨跌停自检不过)——
+        // 报回去,由同步层记账;静默丢掉会让累积链少乘一段。
+        let mut dropped: Vec<AdjFactorDrop> = Vec::new();
 
         for sym in symbols {
             let thscode = self.to_thscode(sym);
@@ -599,11 +603,13 @@ impl MarketSource for FuyaoProvider {
 
             let bare = mapping::bare_code(&thscode).unwrap_or_else(|| sym.clone());
             let limit = crate::models::codes::limit_pct(&bare) / 100.0;
-            out.extend(mapping::derive_adj_factors(&bare, &events, &closes, limit));
+            let (rows, skips) = mapping::derive_adj_factors(&bare, &events, &closes, limit);
+            out.extend(rows);
+            dropped.extend(skips);
         }
 
         out.sort_by(|a, b| a.code.cmp(&b.code).then(a.trade_date.cmp(&b.trade_date)));
-        Ok(out)
+        Ok(AdjFactorBatch { rows: out, dropped })
     }
 
     /// 指数行情。

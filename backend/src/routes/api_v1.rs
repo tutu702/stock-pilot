@@ -13,12 +13,14 @@ use serde_json::{json, Value};
 use super::auth as auth_routes;
 use super::backtest as backtest_routes;
 use super::data_sources as data_sources_routes;
+use super::factor as factor_routes;
 use super::instruments as instruments_routes;
 use super::market as market_routes;
 use super::messages as messages_routes;
 use super::news as news_routes;
 use super::recap as recap_routes;
 use super::settings as settings_routes;
+use super::signals as signals_routes;
 use super::stock_analysis as stock_analysis_routes;
 use super::stocks as stock_routes;
 use super::strategy as strategy_routes;
@@ -54,6 +56,8 @@ pub fn router(state: AppState) -> Router<AppState> {
     let stock_analysis_router: Router<AppState> = stock_analysis_routes::router(state.clone());
     let data_sources_router: Router<AppState> = data_sources_routes::router(state.clone());
     let ws_router: Router<AppState> = ws_routes::router(state.clone());
+    let factor_router: Router<AppState> = factor_routes::router(state.clone());
+    let signals_router: Router<AppState> = signals_routes::router(state.clone());
 
     let public = Router::new()
         .route("/health", get(health))
@@ -68,6 +72,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/market", market_router)
         .nest("/watchlist", watchlist_router)
         .nest("/strategies", strategy_router)
+        .nest("/factors", factor_router)
+        // 信号库（方案 §7.1 / §10.3）—— 挂在 /signals 下。
+        .nest("/signals", signals_router)
         .nest("/backtest", backtest_router)
         .nest("/news", news_router)
         .nest("/messages", messages_router)

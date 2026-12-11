@@ -1,0 +1,394 @@
+/**
+ * 参数优化 / 滚动样本外（方案 §8.10）—— 页面样式。
+ *
+ * 全部走 token（--space-* / --radius-* / --color-*），不写死色值与像素。
+ * A 股配色：--color-up 红涨 / --color-down 绿跌（frontend/src/styles/tokens.css 是
+ * 唯一来源）。
+ */
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(320px, 380px) 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .page {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Left: the configuration ───────────────────────────────────────── */
+
+.config {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+  padding: var(--space-4);
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+
+.sectionTitle {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--body-text-muted);
+  margin: 0;
+}
+
+.modeRow {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.modeButton,
+.modeActive {
+  flex: 1;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  cursor: pointer;
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.modeActive {
+  border-color: var(--color-primary-500);
+  background: var(--color-primary-500);
+  color: #fff;
+}
+
+.fieldRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.label {
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.input,
+.select {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--color-primary-500);
+}
+
+.twoCol {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-2);
+}
+
+.gridRow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-2);
+}
+
+.gridName {
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.paramHint {
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.runBtn {
+  appearance: none;
+  border: 1px solid var(--color-primary-500);
+  background: var(--color-primary-500);
+  color: #fff;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.runBtn:hover:not(:disabled) {
+  background: var(--color-primary-600);
+}
+
+.runBtn:disabled {
+  background: var(--color-n-300);
+  border-color: var(--color-n-300);
+  cursor: not-allowed;
+}
+
+.error {
+  color: var(--color-danger);
+  font-size: 12px;
+  padding: var(--space-2);
+  background: var(--color-danger-bg);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-danger);
+}
+
+/* ── Right: the result ─────────────────────────────────────────────── */
+
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.empty {
+  padding: var(--space-12);
+  text-align: center;
+  color: var(--body-text-muted);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-primary-500);
+  border-radius: var(--radius-md, 8px);
+}
+
+.previewTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--body-text);
+}
+
+.previewWindows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.previewWindow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  color: var(--body-text);
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.progressBar {
+  height: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-n-200, var(--border-color));
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--color-primary-500);
+}
+
+.progressText {
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.notice {
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-warning-bg);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  color: var(--body-text);
+  font-size: 13px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+}
+
+.cardLabel {
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.cardValue {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--body-text);
+}
+
+.cardSignature {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--body-text);
+  word-break: break-all;
+}
+
+.cardHint {
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
+.badgeOk,
+.badgeWarn,
+.badgeFlat {
+  display: inline-block;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.badgeOk {
+  background: var(--color-down-bg);
+  color: var(--color-down-strong);
+  border: 1px solid var(--color-down);
+}
+
+.badgeWarn {
+  background: var(--color-warning-bg);
+  color: var(--body-text);
+  border: 1px solid var(--color-warning);
+}
+
+.badgeFlat {
+  background: var(--surface-bg);
+  color: var(--body-text-muted);
+  border: 1px solid var(--border-color);
+}
+
+.warnBadge {
+  margin-left: var(--space-2);
+  padding: 1px var(--space-1);
+  font-size: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+  border: 1px solid var(--color-warning);
+  color: var(--body-text);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.linkBtn {
+  appearance: none;
+  border: 1px solid var(--color-primary-500);
+  background: var(--surface-bg);
+  color: var(--color-primary-500);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.linkBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.limitations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+  font-size: 12px;
+  color: var(--body-text);
+}
+
+.limitationsTitle {
+  font-weight: 600;
+}
+
+.limitationsList {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+}
+
+.tableWrap {
+  overflow-x: auto;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th,
+.table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table th {
+  color: var(--body-text-muted);
+  font-weight: 500;
+}
+
+.signatureCell {
+  font-family: var(--font-mono);
+}
+
+.championRow td {
+  background: var(--color-info-bg);
+}

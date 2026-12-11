@@ -72,7 +72,9 @@ export async function openSSE(
     } catch {
       payload = null;
     }
-    throw parseApiError(response.status, payload);
+    // 把原始正文一并传过去 —— 非 JSON 的正文说明请求没到业务层
+    // (反向代理自己回了 500), 那段文字是排查后端故障的第一手线索。
+    throw parseApiError(response.status, payload, text);
   }
 
   return response;

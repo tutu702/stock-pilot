@@ -20,6 +20,29 @@ export type RebalanceFrequency = 'daily' | 'weekly' | 'monthly';
 export type WeightMethod = 'equal' | 'signal';
 export type BacktestStatus = 'queued' | 'running' | 'success' | 'failed' | 'cancelled';
 
+/**
+ * The price basis of the **signal** side（方案 §8.3.2）.
+ *
+ * ★ 信号（因子 / 掩码）用复权连续价，**撮合与费用一律用原始价**。
+ * ★ 默认 qfq（前复权）：除权日的价格跳空是**假的**，不复权的信号会把
+ *   那一下当成真的崩盘。
+ */
+export type PriceBasis = 'qfq' | 'hfq' | 'raw';
+
+/**
+ * The kind of a task —— backtest / optimize / walk_forward（方案 §8.10）。
+ *
+ * ★ 三个 kind **共用** backtest_tasks 队列；前端据此分流：优化任务的
+ *   「结果」不是回测报告，而是网格结果（去 /optimize/:id 看）。
+ */
+export type BacktestTaskKind = 'backtest' | 'optimize' | 'walk_forward';
+
+/** How a run refers to its strategy — `{kind: 'file' | 'db', id}`. */
+export interface StrategyRef {
+  kind: 'file' | 'db';
+  id: string;
+}
+
 export interface BacktestCost {
   commission: string;
   stamp_tax: string;
@@ -27,7 +50,19 @@ export interface BacktestCost {
 }
 
 export interface BacktestRequest {
-  strategy_id: string;
+  /**
+   * The DB strategy id — **optional**: a file strategy has no row in the
+   * `strategy` table, so it is referenced by `strategy_ref` instead
+   * (方案 §8.9 的「修复 ③」).
+   */
+  strategy_id?: string | null;
+  /** The strategy reference — `{kind: 'file' | 'db', id}`. */
+  strategy_ref?: StrategyRef;
+  /**
+   * The codes the run tests. Empty = the user's watchlist.
+   * (The old implementation hard-coded five tickers.)
+   */
+  universe?: string[];
   params: Record<string, number | string>;
   start_date: string;
   end_date: string;
@@ -39,19 +74,100 @@ export interface BacktestRequest {
   max_position_pct: string;
   stop_loss_pct: string;
   take_profit_pct: string;
+  /**
+   * The trailing stop — a fraction of the running high. "0" = off.
+   *
+   * ★ 走引擎的 trail 单（方案 §8.3.1）：引擎要的是**绝对价差**，比例
+   *   由胶水按参考位换算 —— 参考位抬高后还要重算。
+   */
+  trailing_stop_pct: string;
+  /** The maximum holding period in trading days. 0 = off. */
+  max_hold_days: number;
   max_holdings: number;
+  /**
+   * The price basis of the **signal** side（§8.3.2）—— qfq / hfq / raw。
+   */
+  price_basis: PriceBasis;
+  /**
+   * The qfq anchor —— 缺省 = 区间末日（§8.2）.
+   *
+   * ★ 换锚点就是换价：同一批 bars 在不同锚点下的前复权价不同。
+   */
+  price_anchor_date?: string | null;
 }
 
 export interface BacktestTask {
   id: string;
   status: BacktestStatus;
+  /** The kind of the task —— backtest / optimize / walk_forward（§8.10）。 */
+  kind: BacktestTaskKind;
   progress: number;
   created_at: string;
   finished_at?: string | null;
-  strategy_id: string;
+  /** The DB strategy — `null` for a file strategy. */
+  strategy_id: string | null;
+  /** The strategy reference — `{kind: 'file' | 'db', id}`. */
+  strategy_ref?: StrategyRef | null;
   params: Record<string, number | string>;
   start_date: string;
   end_date: string;
+  /**
+   * The run fingerprint —— 「这个结果是怎么来的」（方案 §8.2）.
+   *
+   * ★ It covers the strategy code, the parameters, the dataset
+   *   revisions, the window and the engine config — **same
+   *   `lock_hash` ⇒ same run**.
+   */
+  lock_hash?: string | null;
+  /** The failure reason of a failed task (backend: BacktestTaskDto.error). */
+  error?: string | null;
+}
+
+/** One checkpoint of the lookahead audit (方案 §8.7). */
+export interface LookaheadCheckpoint {
+  date: string;
+  /** The truncated rerun left the pre-checkpoint equity untouched. */
+  truncated_match: boolean;
+  /** The perturbed rerun left the pre-checkpoint equity untouched. */
+  perturbed_stable: boolean;
+  /** The perturbation actually changed the post-checkpoint equity. */
+  perturbed_effective: boolean;
+  /** Two identical runs gave identical results. */
+  repeat_match: boolean;
+  max_rel_diff: number;
+  passed: boolean;
+}
+
+/** The three-checkpoint lookahead audit (方案 §8.7). */
+export interface LookaheadAudit {
+  checkpoints: LookaheadCheckpoint[];
+  rtol: number;
+  passed: boolean;
+  skipped: boolean;
+  skip_reason?: string | null;
+  failures: string[];
+  deterministic: boolean;
+}
+
+/**
+ * The evidence chain (方案 §8.7).
+ *
+ * ★ `limitations` is a **hard contract** — the frontend renders it as
+ *   a permanent notice. Hiding it would make a run look sounder than
+ *   it is.
+ */
+export interface BacktestEvidence {
+  engine_version?: string;
+  semantics_version?: string;
+  lock_hash?: string;
+  lookahead_audit?: LookaheadAudit;
+  limitations?: string[];
+  entries?: number;
+  exits?: number;
+  dates?: number;
+  symbols?: string[];
+  no_reference_price_days?: number;
+  cross_check?: string;
 }
 
 export interface BacktestMetrics {
@@ -64,6 +180,51 @@ export interface BacktestMetrics {
   avg_holding_days: number;
   benchmark_total_return: string;
   alpha: string;
+  /**
+   * The Monte-Carlo drawdown percentiles (自助法，种子写死 ⇒ 可复现).
+   *
+   * ★ 历史结果没有这两个字段 → 可选。
+   */
+  mc_dd_p50?: string;
+  mc_dd_p95?: string;
+}
+
+/** One instrument's breakdown —— 「分标的」tab。 */
+export interface BacktestSymbolSummary {
+  code: string;
+  trades: number;
+  wins: number;
+  win_rate: number;
+  pnl: number;
+  avg_holding_days: number;
+}
+
+/** One factor's attribution —— 「因子归因」tab。 */
+export interface BacktestAttributionFactor {
+  factor: string;
+  /** The mean value on the entry day of the winning trades. */
+  win_mean: string | null;
+  /** The mean value on the entry day of the losing trades. */
+  loss_mean: string | null;
+  /** `win_mean − loss_mean`. */
+  delta: string | null;
+  /** How many round trips carried a value for this factor. */
+  samples: number;
+}
+
+/**
+ * The factor attribution —— 盈利单与亏损单的**入场信号日**因子均值对比
+ * （方案 §3.8 / §11.3）。
+ *
+ * ★ `undefined` = **没算**（历史结果没有这列）—— 与「归因结果为空」
+ *   是两件事，前端要分开显示。
+ */
+export interface BacktestAttribution {
+  factors: BacktestAttributionFactor[];
+  wins: number;
+  losses: number;
+  /** What could not be attributed —— 逐条显示，别吞掉。 */
+  skipped: string[];
 }
 
 export interface EquityPoint {
@@ -81,6 +242,13 @@ export interface TradeRow {
   qty: number;
   pnl: string;
   commission: string;
+  /**
+   * Why the position was closed —— `Signal` / `StopLoss` /
+   * `TakeProfit` / `TrailingStop` / `MaxHold`.
+   *
+   * ★ 空 = 引擎没给（历史结果没有这个字段）。
+   */
+  exit_reason?: string;
 }
 
 export interface BacktestReport {
@@ -89,9 +257,15 @@ export interface BacktestReport {
   holdings_summary: {
     by_industry: Record<string, string>;
     by_holding_days: Record<string, number>;
+    /** The per-instrument breakdown —— 「分标的」tab。 */
+    by_symbol?: BacktestSymbolSummary[];
   };
   trades: TradeRow[];
   heatmap: Record<string, Record<string, string>>;
+  /** The factor attribution —— 「因子归因」tab。 */
+  attribution?: BacktestAttribution;
+  /** The evidence chain — audit, limitations, engine version (§8.7). */
+  evidence?: BacktestEvidence;
 }
 
 export interface BacktestResultEnvelope {
@@ -129,11 +303,13 @@ export interface BacktestStrategy {
   type: string;
   params_schema: Record<string, BacktestParamSchema>;
   /**
-   * `legacy` — the backtest engine understands the strategy.
-   * `engine` — the strategy comes from the file-based engine; the
-   * backtest cannot run it yet.
+   * How the run refers to this strategy.
+   *
+   * ★ `file` — the `.py` carrier's id; `db` — the `strategy` table's
+   *   uuid. **Both are runnable** (方案 §8.9 的「修复 ③」) — the old
+   *   `format: 'legacy' | 'engine'` flag disabled the file strategies.
    */
-  format: string;
+  ref: StrategyRef;
 }
 
 export const backtestApi = {
@@ -203,7 +379,7 @@ const MAX_MAX_HOLDINGS = 100;
 const MIN_MAX_HOLDINGS = 1;
 
 export function validateBacktest(body: BacktestRequest): ValidationResult {
-  if (!body.strategy_id) {
+  if (!body.strategy_id && !body.strategy_ref) {
     return { ok: false, field: 'strategy_id', reason: 'required' };
   }
   if (!body.start_date || !body.end_date) {
@@ -270,6 +446,11 @@ export function validateBacktest(body: BacktestRequest): ValidationResult {
   if (!body.benchmark) {
     return { ok: false, field: 'benchmark', reason: 'required' };
   }
+  // price_basis —— 三档写死（§8.3.2）。拼错一个字母**静默**变成别的
+  // 口径，比报错坏得多。
+  if (!['qfq', 'hfq', 'raw'].includes(body.price_basis)) {
+    return { ok: false, field: 'price_basis', reason: 'must be qfq | hfq | raw' };
+  }
   return { ok: true };
 }
 
@@ -286,5 +467,9 @@ export const BACKTEST_DEFAULTS: Omit<BacktestRequest, 'strategy_id' | 'params'> 
   max_position_pct: '0.10',
   stop_loss_pct: '0.08',
   take_profit_pct: '0.30',
+  trailing_stop_pct: '0',
+  max_hold_days: 0,
   max_holdings: 20,
+  price_basis: 'qfq',
+  price_anchor_date: null,
 };

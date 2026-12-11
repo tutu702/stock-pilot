@@ -141,6 +141,13 @@ CREATE TABLE strategy (
     params_schema   jsonb           NOT NULL DEFAULT '[]'::jsonb,
     version         varchar(16)     NOT NULL DEFAULT '0.1.0',
     tags            text[]          NOT NULL DEFAULT '{}',
+    -- ★ The carrier is a .py file (方案 §7.0) -- the path is relative to
+    --   STRATEGY_DIR, the sha256 is the content address of that file.
+    code_path       varchar(255),
+    code_sha256     varchar(64),
+    execution_backend varchar(16)    NOT NULL DEFAULT 'polars_expr'
+                        CHECK (execution_backend IN ('polars_expr','python_history_legacy',
+                                                    'matrix_native','composite','minute_filter')),
     created_at      timestamptz     NOT NULL DEFAULT now(),
     updated_at      timestamptz     NOT NULL DEFAULT now()
 );
@@ -154,6 +161,21 @@ CREATE INDEX idx_strategy_recent    ON strategy (updated_at DESC);
 CREATE TRIGGER strategy_touch
     BEFORE UPDATE ON strategy
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- The .py source history -- a save leaves the old version behind so the
+-- backtest evidence chain can retrieve "the definition at that time"
+-- (方案 §7.6 / §9.1).
+CREATE TABLE strategy_code_revisions (
+    id          bigserial   PRIMARY KEY,
+    strategy_id uuid        NOT NULL REFERENCES strategy (id) ON DELETE CASCADE,
+    version     int         NOT NULL,
+    code_sha256 varchar(64) NOT NULL,
+    code        text        NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_strategy_code_revisions
+    ON strategy_code_revisions (strategy_id, version DESC);
 
 -- ---------- strategy_star --------------------------------------------------
 
@@ -176,7 +198,11 @@ CREATE INDEX idx_strategy_star_strategy ON strategy_star (strategy_id);
 CREATE TABLE backtest_tasks (
     id              uuid            PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id         uuid            NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    strategy_id     uuid            NOT NULL REFERENCES strategy (id) ON DELETE RESTRICT,
+    -- ★ 可空：文件注册表里的 builtin 策略在 strategy 表里**没有行**（方案 §8.9
+    --   的「修复 ③」）。FK 保留 —— NULL 不触发外键约束，DB 策略照旧受约束。
+    strategy_id     uuid            REFERENCES strategy (id) ON DELETE RESTRICT,
+    -- 策略引用：{kind: "file"| "db", id}。文件策略的 id 是 .py 的 META.id。
+    strategy_ref    jsonb,
     params          jsonb           NOT NULL,
     cost            jsonb           NOT NULL,  -- { commission, stamp_tax, slippage }
     start_date      date            NOT NULL,
@@ -194,6 +220,20 @@ CREATE TABLE backtest_tasks (
     progress        int             NOT NULL DEFAULT 0
         CHECK (progress BETWEEN 0 AND 100),
     error           text,
+    -- 稳定的错误码（前端按 code 分支处理，不解析文案）
+    error_code      varchar(48),
+    -- 取消请求标志：worker 在下一个检查点看到它就停下（方案 §8.6）
+    cancel_requested boolean        NOT NULL DEFAULT false,
+    -- 引擎标识与运行指纹：证据链的入口（方案 §8.2 / §8.7）
+    engine_id       varchar(32)     NOT NULL DEFAULT 'akquant',
+    lock_hash       varchar(64),
+    -- 任务种类：backtest（普通回测）/ optimize（参数优化）/ walk_forward（滚动样本外）
+    -- —— 方案 §8.10：三者**共用**这张表当队列，靠 kind 区分；**结果的去向不同**：
+    -- 普通回测落 backtest_reports，优化结果只存内存（TTL 5 分钟）+ 导出 CSV。
+    kind            varchar(16)     NOT NULL DEFAULT 'backtest'
+        CHECK (kind IN ('backtest', 'optimize', 'walk_forward')),
+    -- 优化 / 样本外的任务规格（网格、目标、折）—— 「搜了什么」必须可查。
+    optimize_spec   jsonb,
     created_at      timestamptz     NOT NULL DEFAULT now(),
     started_at      timestamptz,
     finished_at     timestamptz,
@@ -216,6 +256,20 @@ CREATE TABLE backtest_reports (
     holdings_summary  jsonb         NOT NULL DEFAULT '{}'::jsonb,
     trades            jsonb         NOT NULL DEFAULT '[]'::jsonb,
     heatmap           jsonb         NOT NULL DEFAULT '{}'::jsonb,
+    -- 因子归因（方案 §3.8 / §11.3）：盈利单与亏损单的**入场信号日**
+    --   因子均值对比。数据来自入场候选快照 —— 面板里已有的因子列，
+    --   **零额外计算**。NULL = 没算（历史结果没有），不是「算出来是空的」。
+    attribution       jsonb,
+    -- 「这个结果是怎么来的」必须可用一条 SQL 查回（方案 §8.2 / §8.7）：
+    --   spec_json = 解析后的 RunSpec（所有默认值已填全、所有数据版本已固定）
+    --   evidence_json = 证据链（数据代次 / 策略代码指纹 / 引擎版本 / 交叉校验）
+    spec_json         jsonb,
+    evidence_json     jsonb,
+    -- 语义版本（方案 §8.2）：换撮合实现或换任一侧 Polars 必须换它。
+    -- 形如 `sp.cn.daily.v1+polars0.49.1-rust+polars1.x-python` —— 48 字符，
+    -- 所以列宽给 64（varchar(32) 装不下，会在落库时炸）。
+    semantics_version varchar(64),
+    engine_id         varchar(32)   NOT NULL DEFAULT 'akquant',
     created_at        timestamptz   NOT NULL DEFAULT now()
 );
 
@@ -523,6 +577,11 @@ CREATE TABLE daily_metrics (
     low_60d             numeric(12,4),
     limit_up            boolean         NOT NULL DEFAULT false,
     limit_down          boolean         NOT NULL DEFAULT false,
+    -- 涨跌停**价格**（AKQuant 的 enforce_price_limit 从 bar 的额外数值列读价格，
+    -- 不是布尔）。上面的 limit_up / limit_down 是「是否触及」的布尔，两列语义不同、
+    -- 不能混用 —— 名字带 _price 正是为了避免同名不同义（方案 §8.3.2）。
+    limit_up_price      numeric(12,4),
+    limit_down_price    numeric(12,4),
     -- 曾触及涨停价但收盘未封住
     broken_limit_up     boolean         NOT NULL DEFAULT false,
     consecutive_limit_ups int           NOT NULL DEFAULT 0,
@@ -563,3 +622,177 @@ CREATE TABLE stock_analysis_reports (
 );
 
 CREATE INDEX idx_stock_analysis_reports_user ON stock_analysis_reports (user_id, created_at DESC);
+
+-- ============================================================================
+-- 010: 复权与数据代次 (M1 数据地基)
+-- 复权事件按**事件行**存;累积因子由消费方连乘后写回。
+-- ============================================================================
+
+-- ---------- adj_factor — 除权事件 + 后复权累积因子 ------------------------
+-- provider 契约给的是**单事件比值** ex_factor(models/market.rs 的 AdjFactorRow;
+-- tickflow.rs / fuyao/provider.rs 均注明"单事件比值,非累积,累积链由消费方
+-- 按事件顺序相乘")。所以本表**按事件行存**,并同时物化 cum_factor(后复权累积,
+-- 与锚点无关)。code 是 **bare ticker**(600519),不是 SH600519。
+CREATE TABLE adj_factor (
+    code        varchar(8)     NOT NULL,
+    trade_date  date           NOT NULL,
+    ex_factor   numeric(20,10) NOT NULL,
+    cum_factor  numeric(20,10) NOT NULL,
+    source      varchar(32)    NOT NULL DEFAULT 'tickflow',
+    updated_at  timestamptz    NOT NULL DEFAULT now(),
+    PRIMARY KEY (code, trade_date)
+);
+
+CREATE INDEX idx_adj_factor_date ON adj_factor (trade_date);
+
+-- 回填审计:provider 会**静默丢弃**推不出的事件(fuyao/mapping.rs:187 的 continue:
+-- 无前收盘 / 超出板限自检)。丢事件 != 缺行 —— 累积链少乘一段,qfq 价错但库里
+-- 看起来有数据。
+CREATE TABLE adj_factor_sync_log (
+    id              bigserial   PRIMARY KEY,
+    code            varchar(8)  NOT NULL,
+    events_total    int         NOT NULL,
+    events_emitted  int         NOT NULL,
+    events_dropped  int         NOT NULL,
+    dropped_reasons jsonb       NOT NULL DEFAULT '[]'::jsonb,
+    source          varchar(32) NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_adj_factor_sync_log_code
+    ON adj_factor_sync_log (code, created_at DESC);
+
+-- ---------- dataset_revision — 数据代次 (缓存键 / 单飞键 / lock_hash) ------
+-- daily_bars 与 daily_metrics 都**没有 updated_at**,全仓也没有 revision/etag
+-- 机制,而内容寻址缓存键、单飞键、DataLock、"数据代次变化 -> 结果作废"全部
+-- 依赖它。只能由写侧显式 bump(触发器做不到:这两张表没有可用的时间戳列)。
+CREATE TABLE dataset_revision (
+    table_name  varchar(32) PRIMARY KEY,
+    revision    bigint      NOT NULL DEFAULT 1,
+    bumped_at   timestamptz NOT NULL DEFAULT now(),
+    bumped_by   varchar(64) NOT NULL DEFAULT ''
+);
+
+INSERT INTO dataset_revision (table_name) VALUES ('daily_bars'), ('daily_metrics'), ('adj_factor')
+    ON CONFLICT (table_name) DO NOTHING;
+
+-- ============================================================================
+-- 011: 用户因子 (M3 表达式内核)
+-- 内置目录因子不进表(base/virtual 只在代码里)；用户因子一律 custom/composite。
+-- formula_text 是 Polars 表达式子集的文本(§6.4)，lang 目前只有 polars。
+-- ============================================================================
+
+CREATE TABLE factor_defs (
+    user_id        uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id      varchar(48)  NOT NULL,          -- uf_* / cf_*
+    version        int          NOT NULL DEFAULT 1, -- 定义代次(公式变更 +1)
+    label          varchar(64)  NOT NULL,
+    group_key      varchar(32)  NOT NULL,
+    kind           varchar(16)  NOT NULL DEFAULT 'custom'
+                       CHECK (kind IN ('composite','custom')),
+    formula_text   text         NOT NULL,
+    lang           varchar(8)   NOT NULL DEFAULT 'polars' CHECK (lang = 'polars'),
+    direction      varchar(8)   NOT NULL DEFAULT 'unknown'
+                       CHECK (direction IN ('high','low','unknown')),
+    unit           varchar(16)  NOT NULL DEFAULT 'none',
+    status         varchar(16)  NOT NULL DEFAULT 'draft'
+                       CHECK (status IN ('draft','active','watch','retired')),
+    asset_types    text[]       NOT NULL DEFAULT '{stock}',
+    dependencies   text[]       NOT NULL DEFAULT '{}',   -- 引用的列/因子(注册期推导)
+    warmup_bars    int          NOT NULL DEFAULT 1,
+    pit            varchar(16)  NOT NULL DEFAULT 'none' CHECK (pit IN ('none','announce')),
+    components     jsonb,                             -- 复合因子成员与权重
+    tags           text[]       NOT NULL DEFAULT '{}',
+    archived_at    timestamptz,
+    created_at     timestamptz  NOT NULL DEFAULT now(),
+    updated_at     timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, factor_id)
+);
+
+CREATE INDEX idx_factor_defs_status ON factor_defs (user_id, status);
+
+-- 因子定义的历史版本 —— 公式变更留痕，回测证据链要能取回「当时那份定义」。
+CREATE TABLE factor_def_revisions (
+    id          bigserial   PRIMARY KEY,
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id   varchar(48) NOT NULL,
+    version     int         NOT NULL,
+    definition  jsonb       NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_factor_def_revisions
+    ON factor_def_revisions (user_id, factor_id, version DESC);
+
+-- ---------- factor_reports — 因子检验结论（结论落库，因子值不落库） --------
+-- §9.1：payload 里放 ic / groups / long_short / significance / verdict /
+-- **ic_neutralized（恒 null，本轮不实现中性化）**；limitations 承载口径分歧
+-- （nw_lag: 1、horizon、executable_short: false）。
+CREATE TABLE factor_reports (
+    id             uuid        PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id        uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id      varchar(48) NOT NULL,
+    factor_version int         NOT NULL DEFAULT 1,
+    asset_type     varchar(8)  NOT NULL DEFAULT 'stock',
+    start_date     date        NOT NULL,
+    end_date       date        NOT NULL,
+    horizon        int         NOT NULL DEFAULT 1,
+    rebalance      varchar(8)  NOT NULL DEFAULT 'daily',
+    n_groups       smallint    NOT NULL DEFAULT 5,
+    weighting      varchar(8)  NOT NULL DEFAULT 'equal',
+    payload        jsonb       NOT NULL,
+    fingerprint    varchar(64) NOT NULL,
+    limitations    text[]      NOT NULL DEFAULT '{}',
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_factor_reports_user
+    ON factor_reports (user_id, factor_id, created_at DESC);
+
+-- ---------- factor_report_tasks — 因子检验的异步任务队列（§10.1） -------
+-- 状态机 / 进度 / 错误码与回测任务**同构**，前端两处轮询逻辑可以共用。
+-- ★ 与 backtest_tasks 分表的原因见 services/factor/task.rs 的模块注释：
+--   backtest_tasks 的列是回测专属的（strategy_id NOT NULL 等），改成可空
+--   属于 M5 的接线范围。
+CREATE TABLE factor_report_tasks (
+    id          uuid        PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind        varchar(32) NOT NULL DEFAULT 'factor_report',
+    status      varchar(16) NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued','running','success','failed','cancelled')),
+    progress    int         NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+    request     jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    result      jsonb,
+    error_code  varchar(48),
+    error       text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    started_at  timestamptz,
+    finished_at timestamptz
+);
+CREATE INDEX idx_factor_report_tasks_user
+    ON factor_report_tasks (user_id, created_at DESC);
+CREATE INDEX idx_factor_report_tasks_status
+    ON factor_report_tasks (status) WHERE status IN ('queued', 'running');
+
+-- ---------- signal_defs — 信号库（方案 §7.1）--------------------------------
+-- 信号是**系统级资产**：定义是 §6.4 的 Polars 表达式文本，由 services/expr/
+-- 编译、在面板上求值成 csg_* 列后随面板下发给 Python 侧。策略 .py 只
+-- **引用信号 id**（ENTRY_SIGNALS / EXIT_SIGNALS），不自己实现信号逻辑。
+--
+-- ★ 用户作用域隔离：(user_id, signal_id) 唯一 —— 同名信号在不同用户下
+--   互不可见。内置信号**不进表**（data/signals/builtin/*.json），它们
+--   对所有用户可见，且其 id 是保留字（用户信号不许与内置重名）。
+CREATE TABLE signal_defs (
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    signal_id   varchar(48) NOT NULL,
+    label       varchar(64) NOT NULL,
+    kind        varchar(16) NOT NULL DEFAULT 'both'
+                    CHECK (kind IN ('entry','exit','both')),
+    enabled     boolean     NOT NULL DEFAULT true,
+    expression  text        NOT NULL,
+    archived_at timestamptz,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, signal_id)
+);
+
+CREATE INDEX idx_signal_defs_user ON signal_defs (user_id, updated_at DESC);

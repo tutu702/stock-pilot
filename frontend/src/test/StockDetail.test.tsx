@@ -7,7 +7,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -16,6 +16,13 @@ import { ApiError } from '../api/error';
 import { stocksApi } from '../api/stocks';
 import { watchlistApi } from '../api/watchlist';
 import { StockDetailContent } from '../pages/Stock';
+
+const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
+
+vi.mock('react-router-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router-dom')>();
+  return { ...actual, useNavigate: () => navigateMock };
+});
 
 vi.mock('../api/stocks', () => ({
   stocksApi: {
@@ -154,5 +161,23 @@ describe('StockDetailContent', () => {
     });
     // 没有换手率就不显示那一段 —— 而不是把整个页面炸掉。
     expect(screen.queryByText(/换手/)).not.toBeInTheDocument();
+  });
+
+  it('「问 AI」跳到工作台(首页路由)并带上这只票', async () => {
+    // ★ 工作台是**首页**(路由表里的 index 路由)—— 没有 `/home` 这条路由,
+    //   跳过去只会落到 catch-all 的 404 页(用户实测)。
+    vi.mocked(stocksApi.detail).mockResolvedValue(DETAIL);
+    render(<StockDetailContent code="300285" onClose={() => {}} />, {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(screen.getByText('国瓷材料')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('问 AI'));
+
+    expect(navigateMock).toHaveBeenCalledTimes(1);
+    const target = navigateMock.mock.calls[0][0] as string;
+    expect(target.startsWith('/?attach=')).toBe(true);
+    const payload = JSON.parse(decodeURIComponent(target.slice('/?attach='.length)));
+    expect(payload).toEqual({ type: 'stock', code: '300285', name: '国瓷材料' });
   });
 });

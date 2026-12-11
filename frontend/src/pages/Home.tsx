@@ -15,11 +15,13 @@
  * 报告正文是 SSE 流式 + 前端打字机实时出字，不读缓存。
  */
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import HeaderBar from '../components/HeaderBar';
 import RecapView from '../components/home/RecapView';
 import StockAnalysisView from '../components/home/StockAnalysisView';
+import { parseStockAttachment } from '../lib/stockAttachment';
 import styles from './Home.module.css';
 
 type Scene = 'market' | 'stock';
@@ -30,7 +32,19 @@ const SCENES: { id: Scene; label: string }[] = [
 ];
 
 export default function HomePage() {
-  const [scene, setScene] = useState<Scene>('market');
+  const [params] = useSearchParams();
+  // 「问 AI」带来的附件(`?attach=<json>`)—— 个股详情页点「问 AI」会跳到
+  // 这里并带上这只票。
+  const attach = useMemo(
+    () => parseStockAttachment(params.get('attach')),
+    [params],
+  );
+  const [scene, setScene] = useState<Scene>(attach ? 'stock' : 'market');
+
+  // 附件变了(又点了一次「问 AI」)→ 跟着切到个股分析场景。
+  useEffect(() => {
+    if (attach) setScene('stock');
+  }, [attach]);
 
   return (
     <div className={styles.page} data-testid="home-page">
@@ -60,7 +74,11 @@ export default function HomePage() {
       />
 
       <div className={styles.main}>
-        {scene === 'market' ? <RecapView /> : <StockAnalysisView />}
+        {scene === 'market' ? (
+          <RecapView />
+        ) : (
+          <StockAnalysisView initial={attach} />
+        )}
       </div>
     </div>
   );

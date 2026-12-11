@@ -5,10 +5,80 @@
 //! module executes user-supplied code — the engine evaluates the tree
 //! against values produced by the factor registry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Which entry point a `.py` strategy declares (方案 §7.0).
+///
+/// ★ The carrier is a **`.py` file** — the JSON condition tree is the
+///   legacy backend and is kept only for the strategies that have not been
+///   migrated yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionBackend {
+    /// The default backend — `filter(df, params) -> pl.Expr`.
+    #[default]
+    PolarsExpr,
+    /// `filter_history(df, params) -> pl.DataFrame`.
+    PythonHistoryLegacy,
+    /// The dense-matrix backend — **not supported this round**.
+    MatrixNative,
+    /// A declarative composite — no entry point at all.
+    Composite,
+    /// The minute backend — **not supported this round**.
+    MinuteFilter,
+}
+
+impl ExecutionBackend {
+    /// The wire form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PolarsExpr => "polars_expr",
+            Self::PythonHistoryLegacy => "python_history_legacy",
+            Self::MatrixNative => "matrix_native",
+            Self::Composite => "composite",
+            Self::MinuteFilter => "minute_filter",
+        }
+    }
+
+    /// Parse the wire form.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "polars_expr" => Some(Self::PolarsExpr),
+            "python_history_legacy" => Some(Self::PythonHistoryLegacy),
+            "matrix_native" => Some(Self::MatrixNative),
+            "composite" => Some(Self::Composite),
+            "minute_filter" => Some(Self::MinuteFilter),
+            _ => None,
+        }
+    }
+
+    /// The entry point the backend must declare — `None` for the backends
+    /// that declare no code at all.
+    pub fn required_entry_point(self) -> Option<&'static str> {
+        match self {
+            Self::PolarsExpr => Some("filter"),
+            Self::PythonHistoryLegacy => Some("filter_history"),
+            Self::MinuteFilter => Some("filter_minute_history"),
+            Self::MatrixNative | Self::Composite => None,
+        }
+    }
+
+    /// Whether this backend is implemented in this round (§7.0).
+    pub fn is_supported(self) -> bool {
+        matches!(
+            self,
+            Self::PolarsExpr | Self::PythonHistoryLegacy | Self::Composite
+        )
+    }
+
+    /// The default — the expression backend.
+    pub fn default_backend() -> Self {
+        Self::PolarsExpr
+    }
+}
 
 /// Free-form parameter bag. Keys are parameter ids declared by the
 /// strategy; values are JSON scalars.
@@ -485,6 +555,8 @@ pub struct StrategyDefinition {
     #[serde(default)]
     pub stop_loss: Option<f64>,
     #[serde(default)]
+    pub take_profit: Option<f64>,
+    #[serde(default)]
     pub max_hold_days: Option<i64>,
     #[serde(default)]
     pub lookback_days: Option<usize>,
@@ -492,6 +564,28 @@ pub struct StrategyDefinition {
     pub scoring: BTreeMap<String, f64>,
     #[serde(default)]
     pub scoring_directions: BTreeMap<String, ScoreDirection>,
+    /// Which backend evaluates the strategy (§7.0).
+    #[serde(default)]
+    pub execution_backend: ExecutionBackend,
+    /// The sha256 of the `.py` source — the content address of the strategy.
+    #[serde(default)]
+    pub code_sha256: Option<String>,
+    /// The path of the `.py` source — the carrier (§7.0).
+    #[serde(default)]
+    pub code_path: Option<std::path::PathBuf>,
+    /// The columns the strategy needs (§7.0 `REQUIRED_FEATURES`).
+    #[serde(default)]
+    pub required_features: BTreeSet<String>,
+    /// The **entry signals** the strategy references (§7.1).
+    ///
+    /// ★ 与策略自身的条件是 **AND**（命中全部声明的入场信号才算入场）。
+    ///   信号的表达式在 Rust 侧编译与求值 —— 策略不自己实现信号逻辑。
+    #[serde(default)]
+    pub entry_signals: Vec<String>,
+    /// The **exit signals** the strategy references (§7.1) —— 与策略自身
+    /// 的出场条件是 **OR**（任一命中就算出场）。
+    #[serde(default)]
+    pub exit_signals: Vec<String>,
 }
 
 impl StrategyDefinition {

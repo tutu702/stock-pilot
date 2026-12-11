@@ -29,8 +29,15 @@ use crate::models::market::{KlineBar, KlineIndicators, KlineResponse, CST};
 use crate::services::data_source::DataSourceResolver;
 use crate::services::indicators;
 
+/// 日线周期 id —— **调用方一律用这个常量**, 不要自己写字面量。
+///
+/// ★ 本项目内部把日线叫 `day`(前端页签也是 `day`)。写成 `daily` 的话,
+///   `validate_period` 会判它非法 —— 而且报的是「必填字段缺失」, 跟周期
+///   根本不沾边, 排查时完全看不出是哪一环。
+pub const PERIOD_DAY: &str = "day";
+
 /// All valid kline periods. Mirrors the frontend's `KlinePeriod` union.
-const VALID_PERIODS: &[&str] = &["1m", "5m", "15m", "30m", "1h", "day", "week", "month"];
+pub const VALID_PERIODS: &[&str] = &["1m", "5m", "15m", "30m", "1h", PERIOD_DAY, "week", "month"];
 
 /// Periods that must be intra-day only (Issue #9 AC §3).
 const MINUTE_PERIODS: &[&str] = &["1m", "5m", "15m", "30m", "1h"];
@@ -157,7 +164,7 @@ fn validate_period(p: &str) -> AppResult<()> {
     if VALID_PERIODS.contains(&p) {
         Ok(())
     } else {
-        Err(AppError::ValidationRequired)
+        Err(AppError::ValidationInvalidPeriod(p.to_string()))
     }
 }
 
@@ -420,7 +427,9 @@ mod tests {
             metrics,
         };
         let res = svc.compute(&code(), "2y", None, None, None, None).await;
-        assert!(matches!(res, Err(AppError::ValidationRequired)));
+        // 周期非法要说清楚是**周期**非法 —— 「必填字段缺失」跟它毫无关系,
+        // 看到的人根本猜不到是哪一环(见 `AppError::ValidationInvalidPeriod`)。
+        assert!(matches!(res, Err(AppError::ValidationInvalidPeriod(p)) if p == "2y"));
     }
 
     #[tokio::test]

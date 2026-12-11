@@ -255,8 +255,22 @@ fn build_fundamentals_json(f: &crate::models::market::Fundamentals) -> String {
     .to_string()
 }
 
-/// Assemble everything the analysis needs from the local + upstream data.
-pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<AnalysisInput> {
+/// 「马上能发」的那部分输入 —— meta(关键价位摘要)只需要这些。
+///
+/// ★ 财务数据**不在**这里: 它要打好几趟上游(利润表/资产负债表/现金流),
+///   慢得很, 而 meta 根本不用它。拆开是为了让第一帧尽快下发
+///   (见 `analyze_stock_stream`)。
+pub struct AnalysisCore {
+    pub code: String,
+    pub name: String,
+    pub asset_type: String,
+    pub close: Option<f64>,
+    pub kline_json: String,
+    pub levels: std::collections::BTreeMap<String, Vec<PriceLevel>>,
+}
+
+/// 组装「马上能发」的部分 —— K 线 + 关键价位 + 名称。
+pub async fn assemble_core(state: &AppState, code: &Code) -> AppResult<AnalysisCore> {
     use crate::services::kline::KlineService;
     use crate::services::stocks;
 
@@ -267,8 +281,18 @@ pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<Analysis
         resolver: &state.data_sources,
         metrics: state.kline_metrics.clone(),
     };
+    // ★ 日线周期的 id 是 `day` —— 写 `daily` 会被周期白名单判非法,
+    //   而那个错误报的是「必填字段缺失」, 跟周期毫无关系(整个个股分析
+    //   就是栽在这里)。统一用 `kline::PERIOD_DAY` 常量。
     let kline = kline_svc
-        .compute(code, "daily", None, None, shares, redis.as_mut())
+        .compute(
+            code,
+            crate::services::kline::PERIOD_DAY,
+            None,
+            None,
+            shares,
+            redis.as_mut(),
+        )
         .await?;
     if kline.bars.is_empty() {
         return Err(crate::error::AppError::StrategyNoMarketData);
@@ -278,12 +302,18 @@ pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<Analysis
     let bars = &kline.bars;
     let window = bars.len().min(KLINE_WINDOW);
     let recent = &bars[bars.len() - window..];
-    let turnovers: Vec<Option<f64>> =
-        kline.indicators.turnover[kline.indicators.turnover.len() - window..].to_vec();
+    // 指标向量与 K 线一一对应 —— 但缓存里的旧数据可能对不齐, 别拿它去切片
+    // (越界 = 渲染/请求期 panic)。
+    let ind_len = kline.indicators.turnover.len().min(bars.len());
+    let turnovers: Vec<Option<f64>> = if ind_len >= window {
+        kline.indicators.turnover[ind_len - window..].to_vec()
+    } else {
+        Vec::new()
+    };
     let turnover_values: Vec<f64> = turnovers.iter().filter_map(|v| *v).collect();
     let levels = compute_levels(recent, Some(turnover_values.as_slice()));
 
-    // 3) Fundamentals — index / ETF have none by nature.
+    // 3) 标的类型与名称。
     let asset_type: String =
         sqlx::query_scalar("SELECT asset_type FROM instrument_profile WHERE code = $1")
             .bind(&code.bare)
@@ -292,13 +322,47 @@ pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<Analysis
             .ok()
             .flatten()
             .unwrap_or_else(|| "stock".to_string());
+    // 名称 —— 内存维表(`stock_basic`)优先, 内存检索服务(`instrument_profile`
+    // + `stock_basic`)兜底。数据源换成扶摇之后老表可能是空的, 只查
+    // `stock_basic` 会让报告里的股票名是空的。
     let name = state
         .profiles
         .get(&code.bare)
         .map(|p| p.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            state
+                .instruments
+                .by_code
+                .get(&code.bare)
+                .and_then(|idx| state.instruments.all.get(*idx))
+                .map(|hit| hit.name.clone())
+        })
         .unwrap_or_default();
 
-    let fundamentals_json = if asset_type == "index" || asset_type == "etf" {
+    let close = kline.bars.last().map(|b| b.close);
+    let kline_json = build_kline_json(&kline.bars, &kline.indicators);
+
+    Ok(AnalysisCore {
+        code: code.bare.clone(),
+        name,
+        asset_type,
+        close,
+        kline_json,
+        levels,
+    })
+}
+
+/// 财务数据 —— 指数/ETF 天生没有; 上游拿不到就留空(报告里写明「接入中」)。
+///
+/// ★ 这一步要打好几趟上游, 慢 —— 所以它跑在**推流之后**, 不挡第一帧。
+pub async fn assemble_fundamentals(
+    state: &AppState,
+    code: &Code,
+    asset_type: &str,
+) -> Option<String> {
+    use crate::services::stocks;
+    if asset_type == "index" || asset_type == "etf" {
         None
     } else {
         let mut redis = state.redis.clone();
@@ -314,20 +378,50 @@ pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<Analysis
                 None
             }
         }
-    };
+    }
+}
 
-    let close = kline.bars.last().map(|b| b.close);
-    let kline_json = build_kline_json(recent, &kline.indicators);
-
+/// Assemble everything the analysis needs from the local + upstream data.
+pub async fn assemble_input(state: &AppState, code: &Code) -> AppResult<AnalysisInput> {
+    let core = assemble_core(state, code).await?;
+    let fundamentals_json = assemble_fundamentals(state, code, &core.asset_type).await;
     Ok(AnalysisInput {
-        code: code.bare.clone(),
-        name,
-        asset_type,
-        close,
-        kline_json,
-        levels,
+        code: core.code,
+        name: core.name,
+        asset_type: core.asset_type,
+        close: core.close,
+        kline_json: core.kline_json,
+        levels: core.levels,
         fundamentals_json,
     })
+}
+
+/// 跑一个 future, 期间定期发心跳帧。
+///
+/// ★ 「等财务数据 + 等模型握手」这段可能十几秒没有新帧 —— 代理的空闲超时
+///   (nginx 默认 60s)会掐掉连接, 前端只看到一个裸 network error。
+///   心跳让连接活着, 用户看到的是「分析中…」而不是「网络错误」。
+async fn with_heartbeat<T, F>(tx: &mpsc::Sender<SseFrame<'static>>, fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send,
+{
+    let period = std::time::Duration::from_secs(crate::services::ai_stream::HEARTBEAT_SECONDS);
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            out = &mut fut => return out,
+            _ = ticker.tick() => {
+                let _ = tx
+                    .send(SseFrame {
+                        event: "ping",
+                        data: json!({}),
+                    })
+                    .await;
+            }
+        }
+    }
 }
 
 /// Stream one stock analysis.
@@ -340,10 +434,35 @@ pub async fn analyze_stock_stream(
     code: &Code,
     focus: &str,
 ) -> AppResult<mpsc::Receiver<SseFrame<'static>>> {
-    let input = assemble_input(state, code).await?;
+    // ① 凭据 —— 缺 Key 当场回错(不进流), 免得前端等一个空流。
     let creds = load_ai_creds(state, user_id).await?;
+    // 这只票现在「有人在看」—— 采样器会持续刷新它并推进实时总线。
+    // 个股分析页已经不轮询个股详情接口了, 页面的实时价就靠这条推送。
+    crate::jobs::market_sampler::track_hot(&state.hot_codes, &code.bare);
+    // ② 「马上能发」的部分 —— K 线 + 关键价位。
+    let core = assemble_core(state, code).await?;
 
-    let messages = build_messages(&input, focus);
+    let meta = json!({
+        "code": core.code,
+        "name": core.name,
+        "summary": summarize_levels(&core.levels, core.close),
+        "close": core.close,
+        "levels": core.levels,
+        "asset_type": core.asset_type,
+    });
+
+    let (out_tx, out_rx) = mpsc::channel::<SseFrame<'static>>(32);
+
+    // ③ 后台任务 —— **第一帧先走**, 再去连模型。
+    //
+    // ★ 之前是「先连模型、等出字、再把 meta 一起发」—— 前端要等到模型
+    //   出第一个字才看到任何东西, 用户盯着空白面板好几秒。
+    //   现在 meta 立刻下发(关键价位摘要马上可见), 财务数据与模型连接
+    //   都在后台跑 —— 后端一有推送, 前端就出字。
+    let llm = state.llm.clone();
+    let state_for_task = state.clone();
+    let code_for_task = code.clone();
+    let focus = focus.to_string();
     let options = ChatOptions {
         base_url: creds.base_url.clone(),
         model: creds.model.clone(),
@@ -352,30 +471,55 @@ pub async fn analyze_stock_stream(
         system_prompt: None,
         tools: None,
     };
-    let provider_rx = state
-        .llm
-        .chat_stream(&messages, &options, &creds.api_key)
-        .await?;
-
-    let meta = json!({
-        "code": input.code,
-        "name": input.name,
-        "summary": summarize_levels(&input.levels, input.close),
-        "close": input.close,
-        "levels": input.levels,
-        "asset_type": input.asset_type,
-    });
-
-    let (out_tx, out_rx) = mpsc::channel::<SseFrame<'static>>(32);
-    let pump_rx = spawn_sse_pump(provider_rx, map_text_event);
     tokio::spawn(async move {
+        // 第一帧 —— 关键价位摘要, 立刻可见。
         let _ = out_tx
             .send(SseFrame {
                 event: "analysis.meta",
                 data: meta,
             })
             .await;
-        let mut pump_rx = pump_rx;
+
+        // ④ 财务数据 —— 上游慢, 但它只进 prompt, 不影响上面的第一帧。
+        //    这段(以及连模型的握手)可能十几秒没有新帧 —— 期间发心跳,
+        //    否则代理的空闲超时会掐掉连接, 前端只看到一个裸 network error。
+        let fundamentals_json = with_heartbeat(&out_tx, async {
+            assemble_fundamentals(&state_for_task, &code_for_task, &core.asset_type).await
+        })
+        .await;
+        let input = AnalysisInput {
+            code: core.code.clone(),
+            name: core.name.clone(),
+            asset_type: core.asset_type.clone(),
+            close: core.close,
+            kline_json: core.kline_json.clone(),
+            levels: core.levels.clone(),
+            fundamentals_json,
+        };
+        let messages = build_messages(&input, &focus);
+
+        // ⑤ 连模型。连不上/报错 → 一条 error 帧(前端照常显示原因)。
+        let provider_rx = match with_heartbeat(
+            &out_tx,
+            llm.chat_stream(&messages, &options, &creds.api_key),
+        )
+        .await
+        {
+            Ok(rx) => rx,
+            Err(e) => {
+                tracing::warn!(error = %e, "个股分析: 模型连接失败");
+                let _ = out_tx
+                    .send(SseFrame {
+                        event: "error",
+                        data: json!({ "code": e.code(), "message": e.to_string() }),
+                    })
+                    .await;
+                return;
+            }
+        };
+
+        // ⑥ 模型出字 → 逐帧推给前端(前端有打字机效果)。
+        let mut pump_rx = spawn_sse_pump(provider_rx, map_text_event);
         while let Some(frame) = pump_rx.recv().await {
             if out_tx.send(frame).await.is_err() {
                 break;
@@ -390,4 +534,38 @@ pub async fn analyze_stock_stream(
     });
 
     Ok(out_rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 个股分析用的 K 线周期必须在白名单里。
+    ///
+    /// ★ 这里之前写的是 `"daily"` —— 本项目的日线 id 是 `day`。周期校验
+    ///   判它非法, 而那个错误报的是「必填字段缺失」, 跟周期毫无关系:
+    ///   **AI 个股分析一点就挂**, 而且看不出是哪一环。
+    ///
+    /// 这条用例把那条链路钉住 —— 失败也必须是**别的**错(没有行情数据 /
+    /// 上游不可用), 绝不能是周期非法。
+    #[tokio::test]
+    async fn the_analysis_period_is_accepted_by_the_kline_service() {
+        let state = crate::state::AppState::dummy();
+        let code = crate::models::codes::normalize("300433").expect("valid code");
+        let err = match assemble_input(&state, &code).await {
+            Ok(_) => panic!("没有行情数据 —— 应当报错, 但不能是周期非法"),
+            Err(e) => e,
+        };
+        assert!(
+            !matches!(err, crate::error::AppError::ValidationInvalidPeriod(_)),
+            "K 线周期写错了: {err}"
+        );
+    }
+
+    /// 白名单里没有 `daily` —— 免得有人又把它当成年线 id 用。
+    #[test]
+    fn daily_is_not_a_valid_kline_period() {
+        assert!(!crate::services::kline::VALID_PERIODS.contains(&"daily"));
+        assert!(crate::services::kline::VALID_PERIODS.contains(&crate::services::kline::PERIOD_DAY));
+    }
 }

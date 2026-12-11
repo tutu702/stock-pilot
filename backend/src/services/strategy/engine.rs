@@ -176,18 +176,20 @@ pub async fn prepare(
 pub async fn run(
     db: &PgPool,
     registry: &Registry,
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
     user_id: Uuid,
     req: &RunRequest,
 ) -> AppResult<RunOutcome> {
     let prepared = prepare(db, registry, user_id, req).await?;
     let market =
         data::load_window(db, prepared.as_of, prepared.bars, &prepared.def.asset_types).await?;
-    run_with_market(db, user_id, req, &prepared, &market).await
+    run_with_market(db, runtime, user_id, req, &prepared, &market).await
 }
 
 /// Run one strategy against an already loaded market.
 pub async fn run_with_market(
     db: &PgPool,
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
     user_id: Uuid,
     req: &RunRequest,
     prepared: &Prepared,
@@ -197,7 +199,18 @@ pub async fn run_with_market(
     let def = &prepared.def;
     let config = &prepared.config;
 
-    let candidates = scan(market, def, config);
+    // A \`.py\` carrier has no legacy condition tree — its entry mask comes
+    // from the Python runtime (§7.9.7).
+    // ★ 信号在 Rust 侧解析并编译（方案 §7.1）—— 引用了不存在的信号
+    //   直接报错，**不**当成「没有信号」继续跑。
+    let signals = super::signal::resolve_for(db, def).await?;
+    let mask = if def.code_sha256.is_some() {
+        Some(evaluate_python_mask(runtime, market, def, &config.params, &signals).await?)
+    } else {
+        None
+    };
+
+    let candidates = scan(market, def, config, mask.as_ref())?;
     let total = candidates.len();
 
     let values: Vec<BTreeMap<String, Option<f64>>> =
@@ -274,6 +287,7 @@ pub struct RunAllError {
 pub async fn run_all(
     db: &PgPool,
     registry: &Registry,
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
     user_id: Uuid,
     asset_type: Option<&str>,
     timeframe: Option<&str>,
@@ -321,7 +335,7 @@ pub async fn run_all(
     let market = data::load_window(db, as_of, bars, &asset_types).await?;
 
     for (req, p) in prepared {
-        match run_with_market(db, user_id, &req, &p, &market).await {
+        match run_with_market(db, runtime, user_id, &req, &p, &market).await {
             Ok(outcome) => {
                 last_date = Some(outcome.as_of);
                 results.insert(
@@ -389,7 +403,23 @@ fn scan(
     market: &data::MarketData,
     def: &StrategyDefinition,
     config: &EffectiveConfig,
-) -> Vec<Candidate> {
+    mask: Option<&BTreeMap<String, bool>>,
+) -> AppResult<Vec<Candidate>> {
+    // A `.py` strategy carries **no** legacy condition tree — its entry mask
+    // comes from the Python sidecar (§7.9). A **missing** mask must fail
+    // loudly: silently matching every candidate would turn "no signal" into
+    // "every stock is a buy".
+    //
+    // ★ The check is on the **mask**, not on `def.entry`. A `.py` strategy
+    //   never has `def.entry` — so checking that field rejects the
+    //   strategy **even when the sidecar already produced the mask**, and
+    //   the screener's whole `.py` path is dead.
+    if def.code_sha256.is_some() && mask.is_none() {
+        return Err(AppError::UpstreamStrategyRuntime(format!(
+            "策略 {} 是 .py 载体,entry 掩码必须由 Python 运行时提供",
+            def.id
+        )));
+    }
     let items: Vec<(&String, &data::SymbolSeries)> = market.series.iter().collect();
     let filter = config.basic_filter.clone();
     let entry = def
@@ -397,7 +427,7 @@ fn scan(
         .as_ref()
         .map(|c| super::types::substitute_params(c, &config.params));
 
-    items
+    let candidates: Vec<Candidate> = items
         .par_iter()
         .filter_map(|(code, series)| {
             let profile = market.profiles.get(*code)?;
@@ -427,9 +457,18 @@ fn scan(
                     float_cap: facts.float_cap,
                 },
             );
-            let outcome = match &entry {
-                Some(cond) => evaluate(cond, &ctx),
-                None => EvalOutcome {
+            // The \`.py\` carrier's mask comes from the Python runtime; the
+            // legacy carrier evaluates its condition tree in Rust.
+            let outcome = match (mask, &entry) {
+                (Some(mask), _) => {
+                    let matched = mask.get(*code).copied().unwrap_or(false);
+                    EvalOutcome {
+                        matched,
+                        ..Default::default()
+                    }
+                }
+                (None, Some(cond)) => evaluate(cond, &ctx),
+                (None, None) => EvalOutcome {
                     matched: true,
                     ..Default::default()
                 },
@@ -455,7 +494,229 @@ fn scan(
                 factors,
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Ok(candidates)
+}
+
+/// The entry mask of a \`.py\` strategy -- computed by the Python runtime.
+///
+/// The panel is a **long panel** (one row per symbol and date, 方案
+/// §7.9.7): the backtest needs the mask of **every** day, and the screener
+/// takes the last bar of it. The factors are materialised **on the Rust
+/// side** (§7.2 第五条) -- the strategy only reads columns.
+pub async fn evaluate_python_daily_mask(
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
+    market: &data::MarketData,
+    def: &StrategyDefinition,
+    params: &Params,
+    signals: &super::signal::SignalSet,
+) -> AppResult<(super::panel::LongPanel, BTreeMap<String, Vec<bool>>)> {
+    let (panel, entry, _exit) =
+        evaluate_python_masks(runtime, market, def, params, signals).await?;
+    Ok((panel, entry))
+}
+
+/// The entry **and** exit masks of a `.py` strategy.
+///
+/// ★ 回测需要**两条**掩码：入场（进候选集合）与出场（显式下单卖出）。
+///   出场不能靠「不进候选」表达 —— `liquidate_unmentioned=False` 的语义
+///   是「没入选的持仓不动」，那样卖单根本不会发出去（方案 §8.4.1）。
+pub async fn evaluate_python_masks(
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
+    market: &data::MarketData,
+    def: &StrategyDefinition,
+    params: &Params,
+    signals: &super::signal::SignalSet,
+) -> AppResult<(
+    super::panel::LongPanel,
+    BTreeMap<String, Vec<bool>>,
+    Option<BTreeMap<String, Vec<bool>>>,
+)> {
+    // ★ 信号的依赖列进面板（方案 §7.1）—— 少了它们，信号的表达式会缺列。
+    let mut panel = super::panel::build_long_panel(market, def, params, &signals.columns());
+    if panel.is_empty() {
+        return Err(AppError::UpstreamStrategyRuntime(format!(
+            "策略 {} 没有可求值的面板",
+            def.id
+        )));
+    }
+    let code = read_strategy_code(def)
+        .ok_or_else(|| AppError::UpstreamStrategyRuntime(format!("策略 {} 缺少源码", def.id)))?;
+    // ── The signals —— Rust 侧求值（方案 §7.1）─────────────────────────
+    // 信号在 **Rust 侧**算（表达式是 §6.4 的 Polars 文本），求值成
+    // `csg_*` 列随面板下发给 Python 侧；组合语义也在这一层落地：
+    // 入场 AND、出场 OR。
+    //
+    // ★ 顺序是**契约**：求值 + 挂列必须发生在**组装请求之前** ——
+    //   `MaskRequest.columns` 是一份快照，事后挂上去的列不会自己进去。
+    //   列没进去时，策略读 `pl.col("csg_x")` 拿到的是 ColumnNotFound，
+    //   报出来的是 502，看不出是「面板没带列」还是「策略写错了」。
+    let series = super::signal::evaluate(&panel, &signals.all())?;
+    super::signal::attach_columns(&mut panel, &series);
+    let request = crate::adapters::strategy_runtime::MaskRequest {
+        code,
+        params: params.clone(),
+        // The row keys are for diagnostics only -- the runtime answers with
+        // a positional mask.
+        symbols: panel
+            .rows
+            .iter()
+            .map(|row| format!("{}|{}", row.symbol, row.date))
+            .collect(),
+        columns: panel.columns.clone(),
+        // The panel is a **date/symbol/<column>** long table (the plan's
+        // §7.2) — the date is an engine-provided column: a strategy that
+        // does cross-sectional work (rank over the date) needs it.
+        dates: panel
+            .rows
+            .iter()
+            .map(|row| row.date.format("%Y-%m-%d").to_string())
+            .collect(),
+        entry: entry_point_of(def),
+        exit: exit_point_of(def),
+    };
+    // ★ 契约自检：`csg_*` 列**必须**在请求的面板里，且**值**与面板一致
+    //   （§7.1 第一条硬约定）。
+    //
+    //   比对**值**而不是只比「有没有这一列」：策略里写
+    //   `pl.col("csg_x")` 会让 loader 把 `csg_x` 记进 `REQUIRED_FEATURES`，
+    //   于是面板里**本来就有一列全 null 的 `csg_x`** —— 只查「在不在」
+    //   查不出「挂上去的实值有没有进请求」。挂列发生在快照**之后**时，
+    //   请求里是快照（null），面板里是实值，两者一比就露馅。
+    for signal in signals.all() {
+        let column = super::signal::column_name(&signal.id);
+        let sent = request.columns.get(&column);
+        let computed = panel.columns.get(&column);
+        match (sent, computed) {
+            (Some(a), Some(b)) if a == b => {}
+            _ => {
+                return Err(AppError::UpstreamStrategyRuntime(format!(
+                    "信号 {} 的列 {} 没有随面板下发给策略运行时",
+                    signal.id, column
+                )));
+            }
+        }
+    }
+    let entry_refs: Vec<&super::signal::CompiledSignal> = signals.entry.iter().collect();
+    let exit_refs: Vec<&super::signal::CompiledSignal> = signals.exit.iter().collect();
+    let entry_signals = super::signal::entry_mask(&panel, &series, &entry_refs)?;
+    let exit_signals = super::signal::exit_mask(&panel, &series, &exit_refs)?;
+
+    let outcome = runtime.evaluate(&request).await?;
+    if outcome.entry_mask.len() != panel.len() {
+        return Err(AppError::UpstreamStrategyRuntime(format!(
+            "策略 {} 的掩码长度与面板不一致",
+            def.id
+        )));
+    }
+    let per_symbol = panel.per_symbol_mask(&outcome.entry_mask);
+    let exit_mask = match outcome.exit_mask {
+        Some(mask) if mask.len() == panel.len() => Some(panel.per_symbol_mask(&mask)),
+        Some(_) => {
+            // The exit mask's length must match the panel — a mismatch means
+            // the runtime evaluated a different panel. Refuse, don't guess.
+            return Err(AppError::UpstreamStrategyRuntime(format!(
+                "策略 {} 的出场掩码长度与面板不一致",
+                def.id
+            )));
+        }
+        None => None,
+    };
+
+    // ★ **组合语义**（方案 §7.1）：入场 = 策略条件 **AND** 全部声明的
+    //   入场信号；出场 = 策略条件 **OR** 任一出场信号。
+    //   策略没有 `filter_exit` 时，出场掩码**只**来自信号。
+    let entry = if signals.entry.is_empty() {
+        per_symbol
+    } else {
+        merge_masks(&per_symbol, &entry_signals, true)?
+    };
+    let exit = match (exit_mask, signals.exit.is_empty()) {
+        (Some(python), true) => Some(python),
+        (Some(python), false) => Some(merge_masks(&python, &exit_signals, false)?),
+        (None, true) => None,
+        (None, false) => Some(exit_signals),
+    };
+    Ok((panel, entry, exit))
+}
+
+/// 两个「每只票一条序列」的掩码的合成 —— **AND** 或 **OR**。
+///
+/// ★ 标的集合与长度必须**完全一致**：不一致说明有一侧算的是另一张面板，
+///   那种情况下合并出来的掩码是错的 —— 报错，不猜。
+fn merge_masks(
+    left: &BTreeMap<String, Vec<bool>>,
+    right: &BTreeMap<String, Vec<bool>>,
+    both: bool,
+) -> AppResult<BTreeMap<String, Vec<bool>>> {
+    let mut out: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+    for (symbol, l) in left {
+        let Some(r) = right.get(symbol) else {
+            return Err(AppError::UpstreamStrategyRuntime(format!(
+                "信号掩码与策略掩码的标的集合不一致: {symbol}"
+            )));
+        };
+        if l.len() != r.len() {
+            return Err(AppError::UpstreamStrategyRuntime(format!(
+                "信号掩码与策略掩码的长度不一致: {symbol}"
+            )));
+        }
+        let merged: Vec<bool> = l
+            .iter()
+            .zip(r.iter())
+            .map(|(a, b)| if both { *a && *b } else { *a || *b })
+            .collect();
+        out.insert(symbol.clone(), merged);
+    }
+    Ok(out)
+}
+
+/// The snapshot mask of a \`.py\` strategy -- the last bar of every
+/// instrument. This is what the screener filters on.
+async fn evaluate_python_mask(
+    runtime: &dyn crate::adapters::strategy_runtime::StrategyRuntime,
+    market: &data::MarketData,
+    def: &StrategyDefinition,
+    params: &Params,
+    signals: &super::signal::SignalSet,
+) -> AppResult<BTreeMap<String, bool>> {
+    let (panel, per_symbol) =
+        evaluate_python_daily_mask(runtime, market, def, params, signals).await?;
+    let mut out = BTreeMap::new();
+    for (symbol, series) in per_symbol {
+        let hit = series.last().copied().unwrap_or(false);
+        out.insert(symbol, hit);
+    }
+    // The panel's row order is the authority -- an instrument without a
+    // row is not selected.
+    for row in &panel.rows {
+        out.entry(row.symbol.clone()).or_insert(false);
+    }
+    Ok(out)
+}
+
+/// The entry point the strategy declares -- the expression backend by default.
+fn entry_point_of(def: &StrategyDefinition) -> String {
+    match def.execution_backend {
+        crate::services::strategy::types::ExecutionBackend::PythonHistoryLegacy => {
+            "filter_history".to_string()
+        }
+        _ => "filter".to_string(),
+    }
+}
+
+/// The optional exit entry point.
+fn exit_point_of(def: &StrategyDefinition) -> Option<String> {
+    match def.execution_backend {
+        crate::services::strategy::types::ExecutionBackend::PythonHistoryLegacy => None,
+        _ => Some("filter_exit".to_string()),
+    }
+}
+
+/// The source of a \`.py\` strategy -- read from the registry's file.
+fn read_strategy_code(def: &StrategyDefinition) -> Option<String> {
+    let path = def.code_path.as_ref()?;
+    std::fs::read_to_string(path).ok()
 }
 
 /// Order the scored rows.
@@ -526,10 +787,17 @@ mod tests {
             entry: None,
             exit: None,
             stop_loss: None,
+            take_profit: None,
             max_hold_days: None,
             lookback_days: None,
             scoring: BTreeMap::from([("rsi14".to_string(), 1.0)]),
             scoring_directions: BTreeMap::from([("rsi14".to_string(), ScoreDirection::Low)]),
+            execution_backend: Default::default(),
+            code_sha256: None,
+            code_path: None,
+            required_features: Default::default(),
+            entry_signals: Vec::new(),
+            exit_signals: Vec::new(),
         }
     }
 
@@ -595,5 +863,140 @@ mod tests {
     fn as_of_must_be_a_date() {
         assert!(parse_as_of("2024-01-02").is_ok());
         assert!(parse_as_of("not-a-date").is_err());
+    }
+
+    // ── csg_* 列必须随面板下发给 Python 侧（方案 §7.1 第一条硬约定）──
+
+    /// A runtime that keeps the request it was handed.
+    struct RecordingRuntime {
+        seen: std::sync::Mutex<Option<crate::adapters::strategy_runtime::MaskRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::adapters::strategy_runtime::StrategyRuntime for RecordingRuntime {
+        async fn evaluate(
+            &self,
+            request: &crate::adapters::strategy_runtime::MaskRequest,
+        ) -> AppResult<crate::adapters::strategy_runtime::MaskOutcome> {
+            let rows = request
+                .columns
+                .values()
+                .next()
+                .map(|v| v.len())
+                .unwrap_or(0);
+            *self.seen.lock().expect("lock") = Some(request.clone());
+            Ok(crate::adapters::strategy_runtime::MaskOutcome {
+                ok: true,
+                entry_mask: vec![true; rows],
+                exit_mask: None,
+                warnings: Vec::new(),
+                errors: Vec::new(),
+            })
+        }
+
+        async fn probe(
+            &self,
+            _request: &crate::adapters::strategy_runtime::ProbeRequest,
+        ) -> AppResult<crate::adapters::strategy_runtime::ProbeOutcome> {
+            Err(AppError::Internal("the probe is not used here".into()))
+        }
+    }
+
+    fn bar(close: f64) -> super::super::factors::Bar {
+        super::super::factors::Bar {
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1000.0,
+            amount: close * 1000.0,
+            turnover_pct: Some(1.0),
+        }
+    }
+
+    fn market() -> data::MarketData {
+        let dates = vec![
+            NaiveDate::from_ymd_opt(2024, 1, 2).expect("date"),
+            NaiveDate::from_ymd_opt(2024, 1, 3).expect("date"),
+        ];
+        let series = data::SymbolSeries {
+            code: "600000".into(),
+            bars: vec![bar(20.0), bar(5.0)],
+            dates,
+        };
+        let profile = data::InstrumentProfile {
+            code: "600000".into(),
+            name: "测试".into(),
+            asset_type: "stock".into(),
+            total_shares: Some(1_000.0),
+            float_shares: Some(1_000.0),
+            is_st: false,
+            pe_ttm: None,
+            pb: None,
+        };
+        data::MarketData {
+            as_of: NaiveDate::from_ymd_opt(2024, 1, 3).expect("date"),
+            profiles: [("600000".to_string(), profile)].into_iter().collect(),
+            series: [("600000".to_string(), series)].into_iter().collect(),
+        }
+    }
+
+    /// 编译一条信号 —— 表达式用的是面板的**列**（§7.1）。
+    fn signal(id: &str) -> super::super::signal::CompiledSignal {
+        let ctx = super::super::signal::compile_context();
+        let outcome = crate::services::expr::compile("close > 10", &ctx);
+        let compiled = outcome.compiled.expect("the expression compiles");
+        super::super::signal::CompiledSignal {
+            id: id.into(),
+            kind: crate::models::signal::SignalKind::Entry,
+            expression: "close > 10".into(),
+            compiled,
+        }
+    }
+
+    /// ★ 回归：csg_* 列必须**带着实值**进到 Python 侧的请求里。
+    ///
+    /// 这一条钉的是**顺序**：求值 + 挂列必须发生在组装请求**之前**。
+    /// 挂晚了，请求里拿到的就是快照 —— 策略读到的是 null，掩码静默变空。
+    #[tokio::test]
+    async fn the_signal_columns_reach_the_strategy_runtime() {
+        let dir = std::env::temp_dir().join(format!("stock-pilot-csg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let carrier = dir.join("demo.py");
+        std::fs::write(&carrier, "META = {\"id\": \"demo\", \"name\": \"demo\"}\n").expect("write");
+
+        let mut d = def();
+        d.code_path = Some(carrier.clone());
+        d.required_features = ["close".to_string(), "csg_s1".to_string()].into();
+        d.entry_signals = vec!["s1".into()];
+
+        let signals = super::super::signal::SignalSet {
+            entry: vec![signal("s1")],
+            exit: Vec::new(),
+        };
+        let runtime = RecordingRuntime {
+            seen: std::sync::Mutex::new(None),
+        };
+
+        let outcome = evaluate_python_masks(&runtime, &market(), &d, &Params::new(), &signals)
+            .await
+            .expect("the masks are evaluated");
+        assert_eq!(outcome.0.len(), 2, "the panel has one row per bar");
+
+        let seen = runtime
+            .seen
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("recorded");
+        let column = seen.columns.get("csg_s1").expect("csg_s1 is on the panel");
+        // close = 20 -> 命中；close = 5 -> 不命中。
+        assert_eq!(
+            column,
+            &vec![Some(1.0), Some(0.0)],
+            "the signal values must travel with the panel"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

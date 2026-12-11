@@ -139,6 +139,8 @@ pub struct StockService<'a> {
     /// 行情源解析器 —— 每个能力按 Dataset 解析生效源。
     pub resolver: &'a DataSourceResolver,
     pub db: &'a PgPool,
+    /// 「有人在看」的登记表 —— 看过一只票, 采样器就顺手刷新它。
+    pub hot: &'a crate::jobs::market_sampler::HotCodes,
 }
 
 impl<'a> StockService<'a> {
@@ -149,6 +151,9 @@ impl<'a> StockService<'a> {
         user_id: Uuid,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<StockDetail> {
+        // 这只票现在「有人在看」—— 采样器会持续刷新它并推进实时总线,
+        // 前端不用再轮询个股详情接口也能拿到实时价。
+        crate::jobs::market_sampler::track_hot(self.hot, &code.bare);
         let profile = self.profile(code).await?;
         let (quote, degraded) = self.quote_with_refill(&code.symbol, redis).await?;
         let is_watchlisted = self.watchlisted(user_id, code).await?;
@@ -476,6 +481,7 @@ pub fn make_service<'a>(state: &'a crate::state::AppState) -> StockService<'a> {
         quotes: &state.quotes,
         resolver: &state.data_sources,
         db: &state.db,
+        hot: &state.hot_codes,
     }
 }
 

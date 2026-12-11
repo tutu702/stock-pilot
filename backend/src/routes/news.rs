@@ -22,17 +22,16 @@ use crate::services::news as svc;
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
+    // ★ 路径是**相对**的 —— 这个路由在 `api_v1` 里被 `nest("/news")` 挂载。
+    //   写绝对路径会变成 `/api/v1/news/news/...` → 前端 404。
     Router::new()
-        .route("/news", get(list_handler))
-        .route("/news/:id", get(detail_handler))
+        .route("/", get(list_handler))
+        .route("/:id", get(detail_handler))
         .route(
-            "/news/subscriptions",
+            "/subscriptions",
             post(create_subscription_handler).get(list_subscriptions_handler),
         )
-        .route(
-            "/news/subscriptions/:id",
-            delete(delete_subscription_handler),
-        )
+        .route("/subscriptions/:id", delete(delete_subscription_handler))
         .with_state(state)
 }
 

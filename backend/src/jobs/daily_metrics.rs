@@ -4,8 +4,13 @@
 //! （复盘与看板共用的口径）：均线、量比、60 日高低、换手率、涨跌停标记与
 //! 连板计数。
 //!
-//! 涨跌停价**复用** `models::watchlist::SymbolMetrics` 的板块规则，不在这里
-//! 另写一套 —— 两处口径必须一致。
+//! 涨跌停价**复用** `services::backtest::rules` 的板块规则，不在这里
+//! 另写一套 —— 两处口径必须一致（方案 §8.3.1 的「唯一权威」）。
+//!
+//! ★ 本表同时落**价格**列（`limit_up_price` / `limit_down_price`）——
+//!   AKQuant 的涨跌停拦截从 bar 的额外**数值**列读价格，而这里的
+//!   `limit_up` / `limit_down` 是**布尔**（「是否触及」）。两列语义不同、
+//!   不能混用（方案 §8.3.2）。
 
 use std::collections::HashMap;
 
@@ -13,7 +18,7 @@ use chrono::NaiveDate;
 use sqlx::PgPool;
 
 use crate::error::{AppError, AppResult};
-use crate::models::watchlist::SymbolMetrics;
+use crate::services::backtest::rules;
 
 /// 计算窗口保留的交易日数量。MA60 与 60 日高低都需要 60 根，多留一些
 /// 以覆盖「60 日新低」的定义。
@@ -55,6 +60,10 @@ struct MetricRow {
     low_60d: Option<f64>,
     limit_up: bool,
     limit_down: bool,
+    /// 涨停**价格**（不是布尔）—— AKQuant 的涨跌停拦截要的是价格。
+    limit_up_price: Option<f64>,
+    /// 跌停**价格**。
+    limit_down_price: Option<f64>,
     broken_limit_up: bool,
     consecutive_limit_ups: i32,
 }
@@ -72,12 +81,19 @@ fn sma(closes: &[f64], n: usize) -> Option<f64> {
 fn compute_for_code(
     code: &str,
     symbol: &str,
-    name: &str,
+    is_st: bool,
+    listing_date: Option<NaiveDate>,
     float_shares: Option<f64>,
     bars: &[RawBar],
 ) -> Vec<MetricRow> {
     let mut out = Vec::with_capacity(bars.len());
     let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+
+    // The first bar on or after the listing day — the new-share window's
+    // trading-day index is measured from it. `None` means「上市日不可知」
+    // → the window is 0 and the ordinary limit applies (方案 §8.3.1).
+    let listing_index =
+        listing_date.and_then(|listing| bars.iter().position(|b| b.date >= listing));
 
     for (i, bar) in bars.iter().enumerate() {
         let prev_close = if i == 0 {
@@ -121,8 +137,12 @@ fn compute_for_code(
             .filter(|f| *f > 0.0)
             .map(|f| bar.volume as f64 * 100.0 / f * 100.0);
 
-        let limit_up_price = SymbolMetrics::compute_limit_up_price(symbol, name, prev_close);
-        let limit_down_price = SymbolMetrics::compute_limit_down_price(symbol, name, prev_close);
+        // The trading-day index since the listing — the new-share window
+        // needs it (0 = the listing day).
+        let trading_day_index = listing_index.map(|first| i.saturating_sub(first));
+        let ratio = rules::limit_ratio(symbol, is_st, listing_date, bar.date, trading_day_index);
+        let limit_up_price = ratio.and_then(|r| rules::limit_up_price(prev_close, r));
+        let limit_down_price = ratio.and_then(|r| rules::limit_down_price(prev_close, r));
         // A 0.01 tolerance: the exchange rounds the limit price to the cent.
         let limit_up = limit_up_price
             .map(|p| bar.close >= p - 0.005)
@@ -143,7 +163,7 @@ fn compute_for_code(
                 } else {
                     Some(bars[j - 1].close)
                 };
-                let p = SymbolMetrics::compute_limit_up_price(symbol, name, prev);
+                let p = rules::limit_up_price(prev, ratio.unwrap_or(0.10));
                 match p {
                     Some(p) if bars[j].close >= p - 0.005 => consecutive += 1,
                     _ => break,
@@ -171,6 +191,8 @@ fn compute_for_code(
             low_60d,
             limit_up,
             limit_down,
+            limit_up_price,
+            limit_down_price,
             broken_limit_up,
             consecutive_limit_ups: consecutive,
         });
@@ -220,17 +242,21 @@ pub async fn rebuild_daily_metrics(db: &PgPool) -> AppResult<u64> {
     #[derive(sqlx::FromRow)]
     struct ProfileRow {
         code: String,
-        name: String,
         float_shares: Option<f64>,
+        /// ★ ST 判定只认这个标志 —— **不从名称推断**（方案 §8.3.1）。
+        is_st: bool,
+        /// The listing date — the new-share window is measured from it.
+        listing_date: Option<NaiveDate>,
     }
-    let profiles: Vec<ProfileRow> =
-        sqlx::query_as("SELECT code, name, float_shares::float8 FROM instrument_profile")
-            .fetch_all(db)
-            .await
-            .map_err(|e| AppError::Internal(format!("daily_metrics: load profiles: {e}")))?;
-    let profile_map: HashMap<String, (String, Option<f64>)> = profiles
+    let profiles: Vec<ProfileRow> = sqlx::query_as(
+        "SELECT code, float_shares::float8, is_st, listing_date FROM instrument_profile",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("daily_metrics: load profiles: {e}")))?;
+    let profile_map: HashMap<String, (Option<f64>, bool, Option<NaiveDate>)> = profiles
         .into_iter()
-        .map(|p| (p.code, (p.name, p.float_shares)))
+        .map(|p| (p.code, (p.float_shares, p.is_st, p.listing_date)))
         .collect();
 
     // Group the bars per instrument, preserving the chronological order.
@@ -251,15 +277,37 @@ pub async fn rebuild_daily_metrics(db: &PgPool) -> AppResult<u64> {
     let mut metrics: Vec<MetricRow> = Vec::new();
     for (code, mut bars) in grouped {
         bars.sort_by_key(|b| b.date);
-        let (name, float_shares) = profile_map
+        let (float_shares, is_st, listing_date) = profile_map
             .get(&code)
             .cloned()
-            .unwrap_or_else(|| (String::new(), None));
+            .unwrap_or((None, false, None));
         let symbol = format!("{}{}", crate::models::codes::exchange_of(&code), code);
-        metrics.extend(compute_for_code(&code, &symbol, &name, float_shares, &bars));
+        metrics.extend(compute_for_code(
+            &code,
+            &symbol,
+            is_st,
+            listing_date,
+            float_shares,
+            &bars,
+        ));
     }
 
     let written = upsert_metrics(db, &metrics).await?;
+
+    // The metric table changed → its data generation changed. The cache
+    // keys and the single-flight keys are built on top of it (方案 §9.1)。
+    if written > 0 {
+        if let Err(e) = crate::repositories::dataset_revision::bump(
+            db,
+            crate::repositories::dataset_revision::DAILY_METRICS,
+            "daily_metrics",
+        )
+        .await
+        {
+            tracing::warn!(err = %e, "bumping the daily_metrics revision failed");
+        }
+    }
+
     Ok(written)
 }
 
@@ -286,6 +334,9 @@ async fn upsert_metrics(db: &PgPool, rows: &[MetricRow]) -> AppResult<u64> {
         let lows60: Vec<Option<f64>> = chunk.iter().map(|r| r.low_60d).collect();
         let limit_ups: Vec<bool> = chunk.iter().map(|r| r.limit_up).collect();
         let limit_downs: Vec<bool> = chunk.iter().map(|r| r.limit_down).collect();
+        let limit_up_prices: Vec<Option<f64>> = chunk.iter().map(|r| r.limit_up_price).collect();
+        let limit_down_prices: Vec<Option<f64>> =
+            chunk.iter().map(|r| r.limit_down_price).collect();
         let broken: Vec<bool> = chunk.iter().map(|r| r.broken_limit_up).collect();
         let consecutives: Vec<i32> = chunk.iter().map(|r| r.consecutive_limit_ups).collect();
 
@@ -293,14 +344,16 @@ async fn upsert_metrics(db: &PgPool, rows: &[MetricRow]) -> AppResult<u64> {
             "INSERT INTO daily_metrics (
                 code, trade_date, open, high, low, close, prev_close, volume, amount,
                 change_pct, turnover_pct, ma5, ma20, ma60, vol_ratio_5d,
-                high_60d, low_60d, limit_up, limit_down, broken_limit_up,
+                high_60d, low_60d, limit_up, limit_down,
+                limit_up_price, limit_down_price, broken_limit_up,
                 consecutive_limit_ups)
              SELECT * FROM UNNEST(
                 $1::varchar[], $2::date[], $3::float8[], $4::float8[], $5::float8[],
                 $6::float8[], $7::float8[], $8::bigint[], $9::float8[],
                 $10::float8[], $11::float8[], $12::float8[], $13::float8[], $14::float8[],
                 $15::float8[], $16::float8[], $17::float8[],
-                $18::bool[], $19::bool[], $20::bool[], $21::int[])
+                $18::bool[], $19::bool[],
+                $20::float8[], $21::float8[], $22::bool[], $23::int[])
              ON CONFLICT (code, trade_date) DO UPDATE SET
                 open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
                 close = EXCLUDED.close, prev_close = EXCLUDED.prev_close,
@@ -310,6 +363,8 @@ async fn upsert_metrics(db: &PgPool, rows: &[MetricRow]) -> AppResult<u64> {
                 vol_ratio_5d = EXCLUDED.vol_ratio_5d,
                 high_60d = EXCLUDED.high_60d, low_60d = EXCLUDED.low_60d,
                 limit_up = EXCLUDED.limit_up, limit_down = EXCLUDED.limit_down,
+                limit_up_price = EXCLUDED.limit_up_price,
+                limit_down_price = EXCLUDED.limit_down_price,
                 broken_limit_up = EXCLUDED.broken_limit_up,
                 consecutive_limit_ups = EXCLUDED.consecutive_limit_ups",
         )
@@ -332,6 +387,8 @@ async fn upsert_metrics(db: &PgPool, rows: &[MetricRow]) -> AppResult<u64> {
         .bind(&lows60)
         .bind(&limit_ups)
         .bind(&limit_downs)
+        .bind(&limit_up_prices)
+        .bind(&limit_down_prices)
         .bind(&broken)
         .bind(&consecutives)
         .execute(db)
@@ -376,7 +433,8 @@ mod tests {
         let rows = compute_for_code(
             "600000",
             "SH600000",
-            "浦发银行",
+            false,
+            None,
             None,
             &[
                 bar(d(1), 10.0, 10.0, 10.0, 1000),
@@ -395,7 +453,8 @@ mod tests {
         let rows = compute_for_code(
             "600000",
             "SH600000",
-            "浦发银行",
+            false,
+            None,
             None,
             &[
                 bar(d(1), 10.0, 10.0, 10.0, 1000),
@@ -412,7 +471,8 @@ mod tests {
         let rows = compute_for_code(
             "600000",
             "SH600000",
-            "浦发银行",
+            false,
+            None,
             None,
             &[
                 bar(d(1), 10.0, 10.0, 10.0, 1000),
@@ -429,7 +489,8 @@ mod tests {
         let rows = compute_for_code(
             "600000",
             "SH600000",
-            "浦发银行",
+            false,
+            None,
             None,
             &[
                 bar(d(1), 10.0, 10.0, 10.0, 1000),
@@ -444,10 +505,10 @@ mod tests {
     #[test]
     fn the_turnover_rate_needs_the_free_float() {
         let bars = [bar(d(1), 10.0, 10.0, 10.0, 1000)];
-        let without = compute_for_code("600000", "SH600000", "浦发银行", None, &bars);
+        let without = compute_for_code("600000", "SH600000", false, None, None, &bars);
         assert_eq!(without[0].turnover_pct, None);
         // 1000 手 = 100 000 股; free float 1 000 000 股 → 10%.
-        let with = compute_for_code("600000", "SH600000", "浦发银行", Some(1_000_000.0), &bars);
+        let with = compute_for_code("600000", "SH600000", false, None, Some(1_000_000.0), &bars);
         let turnover = with[0].turnover_pct.expect("turnover");
         assert!((turnover - 10.0).abs() < 1e-6);
     }

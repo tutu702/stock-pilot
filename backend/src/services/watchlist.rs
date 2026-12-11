@@ -131,7 +131,12 @@ impl<'a> WatchlistService<'a> {
             });
         }
 
-        // 3) Parallel join: O(1) quote lookup via QuoteCache + metrics calc
+        // 3) The ST flags — the price-limit rules read them from
+        //    `instrument_profile.is_st`, **never** from the stock's name
+        //    (方案 §8.3.1: 名字里带 ST 是过去的快照，改名与摘帽都会失真).
+        let st_flags = self.load_st_flags(&items).await;
+
+        // 4) Parallel join: O(1) quote lookup via QuoteCache + metrics calc
         //
         //    The sampler only keeps the market's top movers in the cache,
         //    so an ordinary watchlist stock would have no quote at all
@@ -142,7 +147,8 @@ impl<'a> WatchlistService<'a> {
             .par_iter()
             .map(|item| {
                 let quote = quote_map.get(item.symbol.as_str());
-                let metrics = compute_metrics(&item.symbol, &item.name, quote);
+                let is_st = st_flags.get(item.code.as_str()).copied().unwrap_or(false);
+                let metrics = compute_metrics(&item.symbol, is_st, as_of, quote);
                 build_enriched_row(item, quote, &metrics, as_of)
             })
             .collect();
@@ -311,6 +317,29 @@ impl<'a> WatchlistService<'a> {
     /// Symbols the upstream does not know (delisted, wrong prefix) are
     /// simply absent from the map — the row then renders with `—` instead
     /// of failing the whole request.
+    /// The ST flag of every instrument on the list.
+    ///
+    /// ★ ST 判定**只**认 `instrument_profile.is_st`（方案 §8.3.1）——
+    ///   名字里带 ST 是过去的快照，改名与摘帽都会让它失真。
+    ///   缺 profile 的票按「非 ST」处理（fail-open 于展示，不影响撮合：
+    ///   撮合那侧的价格列来自 `daily_metrics`，由日更任务按同一规则算)。
+    async fn load_st_flags(&self, items: &[WatchlistItem]) -> HashMap<String, bool> {
+        let codes: Vec<String> = items.iter().map(|i| i.code.clone()).collect();
+        if codes.is_empty() {
+            return HashMap::new();
+        }
+        let rows: Vec<(String, bool)> =
+            sqlx::query_as("SELECT code, is_st FROM instrument_profile WHERE code = ANY($1)")
+                .bind(&codes)
+                .fetch_all(self.db)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(err = %e, "loading the ST flags failed — assuming none");
+                    Vec::new()
+                });
+        rows.into_iter().collect()
+    }
+
     async fn resolve_quotes(&self, items: &[WatchlistItem]) -> (HashMap<String, Quote>, bool) {
         let symbols: Vec<String> = items.iter().map(|i| i.symbol.clone()).collect();
         self.resolve_quotes_for(&symbols).await
@@ -1065,15 +1094,24 @@ pub fn today_bj() -> NaiveDate {
 }
 
 /// Compute SymbolMetrics. This first version only performs static inference:
-///   - `limit_up_price` per board rule (main +10% / ChiNext+STAR +20% / BJ +30% / ST +5%)
+///   - `limit_up_price` per the board rule (方案 §8.3.1 的唯一权威)
 ///   - `consecutive_limit_ups` defaults to 0 (filled later by a rolling-window job)
 ///   - `change_speed` defaults to None (filled later by a 1m rolling window)
-pub fn compute_metrics(symbol: &str, name: &str, quote: Option<&Quote>) -> SymbolMetrics {
+///
+/// ★ `is_st` 来自 `instrument_profile.is_st` —— **不从股票名称推断**。
+///   名称只是过去的快照，改名与摘帽都会让它失真。
+pub fn compute_metrics(
+    symbol: &str,
+    is_st: bool,
+    trade_date: NaiveDate,
+    quote: Option<&Quote>,
+) -> SymbolMetrics {
     SymbolMetrics {
         consecutive_limit_ups: 0,
         limit_up_price: SymbolMetrics::compute_limit_up_price(
             symbol,
-            name,
+            is_st,
+            trade_date,
             quote.map(|q| q.prev_close),
         ),
         change_speed: None,
@@ -1478,7 +1516,7 @@ mod tests {
     #[test]
     fn compute_metrics_main_board_limit_up() {
         let q = make_quote(1680.5, 1660.0, 0.0123);
-        let m = compute_metrics("SH600519", "贵州茅台", Some(&q));
+        let m = compute_metrics("SH600519", false, today_bj(), Some(&q));
         assert_eq!(m.limit_up_price, Some(1826.0));
         assert_eq!(m.consecutive_limit_ups, 0); // filled by background job
         assert_eq!(m.change_speed, None); // filled by 1m rolling window
@@ -1487,15 +1525,20 @@ mod tests {
     #[test]
     fn compute_metrics_etf_returns_none_limit() {
         let q = make_quote(1.0, 1.0, 0.0);
-        let m = compute_metrics("SH510170", "某 ETF", Some(&q));
+        let m = compute_metrics("SH510170", false, today_bj(), Some(&q));
         assert_eq!(m.limit_up_price, None);
     }
 
     #[test]
-    fn compute_metrics_st_uses_5pct() {
+    fn compute_metrics_st_comes_from_the_flag() {
+        // ★ ST 由 `is_st` 标志决定 —— 名称不再有任何分量（方案 §8.3.1）。
         let q = make_quote(10.5, 10.0, 0.05);
-        let m = compute_metrics("SH600519", "ST 茅台", Some(&q));
-        assert_eq!(m.limit_up_price, Some(10.5)); // 10 * 1.05 = 10.5
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+        let flagged = compute_metrics("SH600519", true, day, Some(&q));
+        assert_eq!(flagged.limit_up_price, Some(10.5)); // 10 * 1.05 = 10.5
+                                                        // 名称带 ST 但标志位为 false → 普通主板 ±10%
+        let named = compute_metrics("SH600519", false, day, Some(&q));
+        assert_eq!(named.limit_up_price, Some(11.0));
     }
 
     // ─── compute_tab_stats ──────────────────────────────────────────
@@ -1511,7 +1554,7 @@ mod tests {
         let mut row = build_enriched_row(
             &make_item(&format!("SH{code}"), "测试", code, groups),
             None,
-            &compute_metrics(&format!("SH{code}"), "测试", None),
+            &compute_metrics(&format!("SH{code}"), false, today_bj(), None),
             today_bj(),
         );
         row.rt_pct = rt_pct;

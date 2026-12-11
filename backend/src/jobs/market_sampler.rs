@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 use dashmap::DashMap;
@@ -93,6 +93,41 @@ impl AtomicMarketHealth {
 /// only ever holds the freshest snapshot per code.
 pub type QuoteCache = Arc<DashMap<String, Quote>>;
 
+/// 「有人在看」的代码登记处 —— 采样器每轮额外刷新它们并推进实时总线。
+///
+/// ★ 采样器的全市场快照只覆盖 TOP_N(按涨跌幅排序) —— 自选股、冷门票
+///   都不在里面。而个股分析页**已经不再轮询**个股详情接口了, 报价只能
+///   靠 SSE 推送 ⇒ 这些票必须由采样器额外补上, 否则页面上的价格会冻住
+///   (点位提醒也就再也不会触发)。
+///
+/// 用**过期时间**而不是计数: 用户可能一直开着页面, 所以每次访问都续期;
+/// 关掉页面之后最多再刷新 HOT_TTL 就停。
+pub type HotCodes = Arc<DashMap<String, Instant>>;
+
+/// 一只票被「看见」之后, 采样器继续刷新它多久。
+const HOT_TTL: Duration = Duration::from_secs(600);
+
+/// 新建一个「有人在看」的登记表。
+pub fn new_hot_codes() -> HotCodes {
+    Arc::new(DashMap::new())
+}
+
+/// 登记「有人在看这只票」—— 顺便续期。
+pub fn track_hot(hot: &HotCodes, code: &str) {
+    let code = code.trim();
+    if code.is_empty() {
+        return;
+    }
+    hot.insert(code.to_string(), Instant::now() + HOT_TTL);
+}
+
+/// 当前有效的代码(顺手把过期的清掉)。
+fn active_hot_codes(hot: &HotCodes) -> Vec<String> {
+    let now = Instant::now();
+    hot.retain(|_, until| *until > now);
+    hot.iter().map(|e| e.key().clone()).collect()
+}
+
 /// Build a fresh, empty `QuoteCache`. Cheap — DashMap allocates its shards
 /// lazily on first insert.
 pub fn new_quote_cache() -> QuoteCache {
@@ -112,11 +147,12 @@ pub async fn run(
     health: Arc<AtomicMarketHealth>,
     redis: Option<redis::aio::ConnectionManager>,
     bus: crate::routes::ws::MarketBroadcaster,
+    hot: HotCodes,
 ) {
     info!("market sampler started");
     loop {
         let mut redis_ref = redis.clone();
-        match drive_one_tick(&resolver, &cache, &health, redis_ref.as_mut(), &bus).await {
+        match drive_one_tick(&resolver, &cache, &health, redis_ref.as_mut(), &bus, &hot).await {
             TickOutcome::Active => tokio::time::sleep(TICK_SECONDS).await,
             TickOutcome::Idle => tokio::time::sleep(IDLE_SECONDS).await,
             TickOutcome::DegradedSleep => tokio::time::sleep(IDLE_SECONDS).await,
@@ -139,8 +175,9 @@ async fn drive_one_tick(
     resolver: &DataSourceResolver,
     cache: &QuoteCache,
     health: &Arc<AtomicMarketHealth>,
-    redis: Option<&mut redis::aio::ConnectionManager>,
+    mut redis: Option<&mut redis::aio::ConnectionManager>,
     bus: &crate::routes::ws::MarketBroadcaster,
+    hot: &HotCodes,
 ) -> TickOutcome {
     // 0. Resolve the source that serves the realtime dataset. The routing
     //    table can change at runtime, so this runs every tick.
@@ -180,7 +217,10 @@ async fn drive_one_tick(
     }
 
     // 4. Pull top-N snapshot, write through to DashMap + Redis.
-    match source.snapshot(TOP_N).await {
+    //
+    // 这一轮覆盖到的代码 —— 热点票里已经在快照里的不用再回源。
+    let mut snap_codes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let outcome = match source.snapshot(TOP_N).await {
         Ok(quotes) => {
             // 先比出「**真变了的**」那些 —— 必须在写缓存之前比, 否则比的是新值。
             //
@@ -188,7 +228,8 @@ async fn drive_one_tick(
             //   前端每条事件都会触发一次自选表刷新 —— 那是请求风暴, 还会把
             //   60 次/分钟的限流打爆(连带个股详情都拿不到数据)。
             let changed: Vec<&Quote> = quotes.iter().filter(|q| quote_changed(cache, q)).collect();
-            if let Err(e) = write_through(cache, redis, &quotes).await {
+            snap_codes = quotes.iter().map(|q| q.code.clone()).collect();
+            if let Err(e) = write_through(cache, redis.as_deref_mut(), &quotes).await {
                 error!(err = %e, "snapshot write-through failed");
                 health.record_failure();
             } else {
@@ -221,6 +262,65 @@ async fn drive_one_tick(
                 TickOutcome::Active
             }
         }
+    };
+
+    // 5. 额外刷新「有人在看」的票 —— 它们多半不在 TOP_N 里(快照按涨跌幅
+    //    排序, 冷门票进不去), 而前端个股分析页不再轮询个股详情接口 ⇒
+    //    它们的报价只能靠这里补上并推进总线, 否则页面上的价格会冻住。
+    refresh_hot_quotes(source.as_ref(), cache, redis, bus, hot, &snap_codes).await;
+
+    outcome
+}
+
+/// 额外刷新「有人在看」的票, 并把变了的推进实时总线。
+///
+/// ★ 这些票不在 TOP_N 快照里, 前端又不再轮询 ⇒ 不刷就没有实时价。
+///   走 quotes_batch(上游一次批量), 别一只一只回源。
+async fn refresh_hot_quotes(
+    source: &dyn crate::adapters::provider::MarketSource,
+    cache: &QuoteCache,
+    redis: Option<&mut redis::aio::ConnectionManager>,
+    bus: &crate::routes::ws::MarketBroadcaster,
+    hot: &HotCodes,
+    snap_codes: &std::collections::HashSet<String>,
+) {
+    let codes = active_hot_codes(hot);
+    if codes.is_empty() {
+        return;
+    }
+    let symbols: Vec<String> = codes
+        .iter()
+        .filter_map(|c| crate::models::codes::normalize(c))
+        .map(|c| c.symbol)
+        // 本轮快照已经刷过的 —— 不用再回源。
+        .filter(|s| !snap_codes.contains(s))
+        .collect();
+    if symbols.is_empty() {
+        return;
+    }
+    let quotes = match source.quotes_batch(&symbols).await {
+        Ok(q) => q,
+        Err(e) => {
+            warn!(err = %e, count = symbols.len(), "热点票批量报价失败 —— 本轮不刷新");
+            return;
+        }
+    };
+    if quotes.is_empty() {
+        return;
+    }
+    let changed: Vec<&Quote> = quotes.iter().filter(|q| quote_changed(cache, q)).collect();
+    if let Err(e) = write_through(cache, redis, &quotes).await {
+        warn!(err = %e, "热点票写缓存失败");
+        return;
+    }
+    for q in changed {
+        let Ok(data) = serde_json::to_value(q) else {
+            continue;
+        };
+        bus.send(crate::routes::ws::MarketEvent::Quote {
+            code: q.code.clone(),
+            data,
+        });
     }
 }
 
@@ -389,6 +489,10 @@ mod tests {
         status_responses: std::sync::Mutex<Vec<crate::models::market::MarketStatus>>,
         snapshots: std::sync::Mutex<Vec<Vec<crate::models::market::Quote>>>,
         snapshot_calls: AtomicU32,
+        /// 批量报价的脚本化返回(每次调用弹出一组)。
+        batch_quotes: std::sync::Mutex<Vec<Vec<crate::models::market::Quote>>>,
+        /// 批量报价收到的代码 —— 断言「回源的是项目符号」。
+        batch_symbols: std::sync::Mutex<Vec<String>>,
     }
 
     impl ScriptedSource {
@@ -397,6 +501,8 @@ mod tests {
                 status_responses: std::sync::Mutex::new(Vec::new()),
                 snapshots: std::sync::Mutex::new(Vec::new()),
                 snapshot_calls: AtomicU32::new(0),
+                batch_quotes: std::sync::Mutex::new(Vec::new()),
+                batch_symbols: std::sync::Mutex::new(Vec::new()),
             }
         }
     }
@@ -423,9 +529,13 @@ mod tests {
         }
         async fn quotes_batch(
             &self,
-            _symbols: &[String],
+            symbols: &[String],
         ) -> AppResult<Vec<crate::models::market::Quote>> {
-            unimplemented!()
+            self.batch_symbols
+                .lock()
+                .unwrap()
+                .extend_from_slice(symbols);
+            Ok(self.batch_quotes.lock().unwrap().remove(0))
         }
         async fn kline(
             &self,
@@ -492,7 +602,8 @@ mod tests {
         let health = Arc::new(AtomicMarketHealth::new());
         let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let outcome = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
+        let outcome =
+            drive_one_tick(&resolver, &cache, &health, None, &bus, &new_hot_codes()).await;
         // The wall-clock trading-window check is environment-dependent, so
         // accept either branch. In both cases, the upstream status call
         // happened — proving the sampler pulls TickFlow's view of the
@@ -515,9 +626,112 @@ mod tests {
         let health = Arc::new(AtomicMarketHealth::new());
         let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let outcome = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
+        let outcome =
+            drive_one_tick(&resolver, &cache, &health, None, &bus, &new_hot_codes()).await;
         assert!(matches!(outcome, TickOutcome::Idle));
         assert_eq!(src.snapshot_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// 一只票的报价(测试用)。
+    fn quote_of(code: &str, price: f64) -> crate::models::market::Quote {
+        crate::models::market::Quote {
+            code: code.into(),
+            name: String::new(),
+            price,
+            change: 0.0,
+            change_pct: 0.0,
+            open: price,
+            prev_close: price,
+            high: price,
+            low: price,
+            volume: 100,
+            amount: 1_000.0,
+            turnover_pct: None,
+            pe_ttm: None,
+            pb: None,
+            timestamp: Utc
+                .with_ymd_and_hms(2026, 9, 28, 1, 30, 0)
+                .unwrap()
+                .with_timezone(&CST),
+        }
+    }
+
+    /// 「有人在看」的票必须被额外刷新并推进总线。
+    ///
+    /// ★ 全市场快照只覆盖 TOP_N(按涨跌幅排序) —— 用户在看的那只票多半
+    ///   不在里面。而个股分析页**不再轮询**个股详情接口 ⇒ 它的实时价
+    ///   只能靠这条推送, 不刷就冻住(点位提醒也就不会触发)。
+    #[tokio::test]
+    async fn hot_codes_are_refreshed_and_pushed() {
+        let src = Arc::new(ScriptedSource::new());
+        src.batch_quotes
+            .lock()
+            .unwrap()
+            .push(vec![quote_of("SH600519", 10.0)]);
+        let cache = new_quote_cache();
+        let bus = crate::routes::ws::MarketBroadcaster::new();
+        let mut rx = bus.subscribe();
+        let hot = new_hot_codes();
+        track_hot(&hot, "600519");
+
+        refresh_hot_quotes(
+            src.as_ref(),
+            &cache,
+            None,
+            &bus,
+            &hot,
+            &std::collections::HashSet::new(),
+        )
+        .await;
+
+        // 回源用的是**项目符号** —— 上游只认这一种拼法。
+        assert_eq!(
+            src.batch_symbols.lock().unwrap().clone(),
+            vec!["SH600519".to_string()]
+        );
+        // 报价进了缓存。
+        assert_eq!(cache.get("SH600519").map(|q| q.price), Some(10.0));
+        // 总线上推了这条报价 —— 前端靠它更新页面上的价格。
+        match rx.try_recv().expect("quote event") {
+            crate::routes::ws::MarketEvent::Quote { code, .. } => assert_eq!(code, "SH600519"),
+            other => panic!("expected a quote event, got {other:?}"),
+        }
+    }
+
+    /// 本轮快照已经覆盖到的票 —— 不用再回源(快照刚刷过)。
+    #[tokio::test]
+    async fn hot_codes_inside_the_snapshot_are_not_refetched() {
+        let src = Arc::new(ScriptedSource::new());
+        let cache = new_quote_cache();
+        let bus = crate::routes::ws::MarketBroadcaster::new();
+        let hot = new_hot_codes();
+        track_hot(&hot, "600519");
+        let mut snap = std::collections::HashSet::new();
+        snap.insert("SH600519".to_string());
+
+        refresh_hot_quotes(src.as_ref(), &cache, None, &bus, &hot, &snap).await;
+
+        assert!(src.batch_symbols.lock().unwrap().is_empty());
+    }
+
+    /// 过期时间到了的票不再刷新; 重新登记会续期。
+    #[test]
+    fn hot_codes_expire_and_renew() {
+        let hot = new_hot_codes();
+        track_hot(&hot, "600519");
+        assert_eq!(active_hot_codes(&hot), vec!["600519".to_string()]);
+
+        // 过期的会被清掉
+        hot.insert(
+            "000001".to_string(),
+            Instant::now() - Duration::from_secs(1),
+        );
+        assert_eq!(active_hot_codes(&hot), vec!["600519".to_string()]);
+        assert!(!hot.contains_key("000001"));
+
+        // 重新登记 = 续期(有效期往后推)
+        track_hot(&hot, "600519");
+        assert_eq!(active_hot_codes(&hot).len(), 1);
     }
 
     #[tokio::test]
@@ -530,10 +744,10 @@ mod tests {
         let health = Arc::new(AtomicMarketHealth::new());
         let bus = crate::routes::ws::MarketBroadcaster::new();
 
-        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus, &new_hot_codes()).await;
         assert_eq!(health.current(), MarketHealth::Healthy, "1 failure only");
-        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
-        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus, &new_hot_codes()).await;
+        let _ = drive_one_tick(&resolver, &cache, &health, None, &bus, &new_hot_codes()).await;
         assert_eq!(health.current(), MarketHealth::Degraded, "after 3 failures");
     }
 }

@@ -71,9 +71,16 @@ pub struct InstrumentProfile {
 pub struct SymbolSeries {
     pub code: String,
     pub bars: Vec<Bar>,
+    /// The trade date of every bar, in the same order.
+    ///
+    /// The bars are ordered by date, and a symbol may be missing some of
+    /// them (suspension) — so the dates are kept beside the bars, not
+    /// derived from a shared calendar.
+    pub dates: Vec<NaiveDate>,
 }
 
 /// Everything the engine needs about the market on one trading day.
+#[derive(Debug, Clone)]
 pub struct MarketData {
     pub as_of: NaiveDate,
     pub profiles: HashMap<String, InstrumentProfile>,
@@ -164,12 +171,14 @@ pub async fn load_window(
         .await
         .map_err(|e| AppError::Internal(format!("load daily bars: {e}")))?;
 
-        for (code, _date, open, high, low, close, volume, amount) in rows {
+        for (code, date, open, high, low, close, volume, amount) in rows {
             let Some(close) = close else { continue };
             let entry = series.entry(code.clone()).or_insert_with(|| SymbolSeries {
                 code,
                 bars: Vec::new(),
+                dates: Vec::new(),
             });
+            entry.dates.push(date);
             entry.bars.push(Bar {
                 open: open.unwrap_or(close),
                 high: high.unwrap_or(close),

@@ -25,7 +25,7 @@
  *     (专业版) and the logout action.
  */
 
-import { ReactElement, useState } from 'react';
+import { ReactElement, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useSessionStore } from '../auth/store';
@@ -76,6 +76,20 @@ const BACKTEST_ICON = (
     <path d="M4 18h16" />
   </svg>
 );
+const OPTIMIZE_ICON = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 18h4l3-8 3 5 2-3h4" />
+    <circle cx="8" cy="18" r="1.2" fill="currentColor" />
+  </svg>
+);
+const FACTOR_ICON = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 19h16" />
+    <path d="M7 16v-4" />
+    <path d="M12 16V8" />
+    <path d="M17 16v-6" />
+  </svg>
+);
 const NEWS_ICON = (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
     <rect x="3" y="5" width="14" height="14" rx="1.5" />
@@ -108,7 +122,9 @@ const PRIMARY_NAV: NavEntry[] = [
   { to: '/market', label: '行情', icon: MARKET_ICON },
   { to: '/watchlist', label: '自选', icon: STAR_ICON },
   { to: '/strategies', label: '策略', icon: STRATEGY_ICON },
+  { to: '/factors', label: '因子', icon: FACTOR_ICON },
   { to: '/backtest', label: '回测', icon: BACKTEST_ICON },
+  { to: '/optimize', label: '优化', icon: OPTIMIZE_ICON },
   { to: '/news', label: '资讯', icon: NEWS_ICON },
   { to: '/messages', label: '消息', icon: BELL_ICON },
 ];
@@ -121,9 +137,25 @@ const SYSTEM_NAV: NavEntry[] = [
 const COLLAPSE_KEY = 'stock-pilot.shell.collapsed';
 const GROUPS_OPEN_KEY = 'stock-pilot.shell.watchlistGroupsOpen';
 
-function readCollapsed(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.localStorage.getItem(COLLAPSE_KEY) === '1';
+/** 窄窗口阈值 —— 与页面里的 @media (max-width: 1100px) 断点对齐。 */
+const NARROW_W = 1100;
+
+/**
+ * 用户对侧边栏**表过态**吗? null = 没表过 —— 那就跟着窗口宽度走。
+ *
+ * ★ 早先只有「1 = 收起」这一种读法, 于是「从没点过」与「明确展开过」
+ *   分不出来: 窄窗口下侧边栏照样占着 220px, 正文只剩 680px。
+ */
+function readCollapsedPref(): boolean | null {
+  if (typeof window === 'undefined') return null;
+  const stored = window.localStorage.getItem(COLLAPSE_KEY);
+  if (stored === '1') return true;
+  if (stored === '0') return false;
+  return null;
+}
+
+function isNarrow(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < NARROW_W;
 }
 
 /** Whether the watchlist group sub-menu is expanded.
@@ -151,7 +183,18 @@ function fmtPct(pct: number | null | undefined): string {
 
 export default function AppShell() {
   const navigate = useNavigate();
-  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed());
+  const [collapsedPref, setCollapsedPref] = useState<boolean | null>(() => readCollapsedPref());
+  const [narrow, setNarrow] = useState<boolean>(() => isNarrow());
+
+  // 窗口变窄 / 变宽时跟着走 —— 只在用户没表过态时生效(见 collapsed)。
+  useEffect(() => {
+    const onResize = () => setNarrow(isNarrow());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 用户表过态就听用户的; 没表过态 —— 窄窗口自动收起, 给正文让出 160px。
+  const collapsed = collapsedPref ?? narrow;
   const email = useSessionStore((s) => s.email);
   const clearSession = useSessionStore((s) => s.clearSession);
   const unread = useMessagesUnread();
@@ -189,11 +232,10 @@ export default function AppShell() {
   };
 
   const toggle = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      window.localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
-      return next;
-    });
+    // 从这一刻起是**用户表过态** —— 之后不再跟着窗口宽度走。
+    const next = !collapsed;
+    setCollapsedPref(next);
+    window.localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
   };
 
   const logout = () => {

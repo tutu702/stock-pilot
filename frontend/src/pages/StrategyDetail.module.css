@@ -237,3 +237,42 @@
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
 }
+
+/* ── The .py carrier editor (方案 §11.1) ───────────────────────────── */
+
+.workflow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.codeLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .codeLayout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.codeSide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.notice {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-primary-500);
+  border-radius: var(--radius-sm);
+  color: var(--body-text);
+  font-size: var(--font-size-sm);
+}

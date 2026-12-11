@@ -30,6 +30,7 @@ import { useQuote } from '../../hooks/useQuote';
 import { useStockAnalysisStream } from '../../hooks/useStockAnalysisStream';
 import { useTypewriter } from '../../hooks/useTypewriter';
 import { boardTagOf, formatSymbol } from '../../lib/board';
+import type { StockAttachment } from '../../lib/stockAttachment';
 import {
   LevelAlert,
   crossedLevels,
@@ -65,7 +66,12 @@ function BellIcon() {
   );
 }
 
-export default function StockAnalysisView() {
+export default function StockAnalysisView({
+  initial,
+}: {
+  /** 从个股详情页「问 AI」带过来的附件 —— 进来就选中这只票。 */
+  initial?: StockAttachment | null;
+} = {}) {
   const qc = useQueryClient();
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -94,8 +100,12 @@ export default function StockAnalysisView() {
   });
 
   // The live price drives the 点位提醒 crossing check.
-  // 4 次/分钟 —— 与全项目的行情轮询节奏一致。
-  const quote = useQuote(picked?.code, { pollMs: 15_000 });
+  //
+  // ★ 这里**不轮询**个股详情接口 —— 页面上的报价由 SSE 实时推送驱动
+  //   (后端每个 tick 把变了的报价推过来, `useQuote` 直接打补丁)。
+  //   再叠一层轮询只是白白发请求: 详情接口每 15 秒一次, 而 SSE 本来就
+  //   有实时的了。
+  const quote = useQuote(picked?.code, { pollMs: false });
   const price = quote.quote?.price ?? null;
 
   const save = useMutation({
@@ -120,6 +130,12 @@ export default function StockAnalysisView() {
     reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked?.code]);
+
+  // 「问 AI」带过来的附件 —— 进来就选中这只票(名字顺手带上, 不用再查)。
+  useEffect(() => {
+    if (!initial) return;
+    setPicked({ code: initial.code, name: initial.name });
+  }, [initial]);
 
   // Load the watched levels of the newly selected symbol.
   useEffect(() => {

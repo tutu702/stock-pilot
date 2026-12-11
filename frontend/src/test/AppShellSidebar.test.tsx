@@ -69,6 +69,13 @@ function makeWrapper(path = '/') {
 }
 
 beforeEach(async () => {
+  // 这组用例测的是**展开的**侧边栏(子菜单只在展开时渲染)。窄窗口会自动
+  // 收起(AppShell), jsdom 默认 1024 会踩到那条路径 —— 钉一个宽窗口。
+  Object.defineProperty(window, 'innerWidth', {
+    writable: true,
+    configurable: true,
+    value: 1440,
+  });
   const { watchlistApi } = await import('../api/watchlist');
   vi.mocked(watchlistApi.groups).mockResolvedValue(GROUPS as never);
   vi.mocked(watchlistApi.groupStats).mockResolvedValue(STATS as never);

@@ -1,0 +1,28 @@
+{
+  "$comment": "The strategy runtime policy — the second AST gate (方案 §7.9.4). The Rust side carries the same lists; both must agree.",
+  "allowed_imports": ["polars"],
+  "forbidden_calls": [
+    "eval", "exec", "compile", "open", "input", "__import__", "globals", "locals",
+    "vars", "getattr", "setattr", "delattr", "breakpoint", "exit", "quit", "help",
+    "memoryview", "reload"
+  ],
+  "forbidden_modules": [
+    "os", "sys", "subprocess", "socket", "shutil", "pathlib", "pickle", "importlib",
+    "ctypes", "signal", "threading", "multiprocessing", "tempfile", "requests",
+    "urllib", "http", "ftplib", "smtplib", "builtins", "marshal", "base64", "codecs",
+    "pty", "glob", "platform", "resource", "secrets", "uuid", "webbrowser", "asyncio",
+    "inspect", "traceback"
+  ],
+  "safe_builtins": [
+    "abs", "all", "any", "bool", "dict", "enumerate", "float", "int", "len", "list",
+    "max", "min", "range", "round", "sorted", "str", "sum", "tuple", "zip",
+    "ArithmeticError", "AssertionError", "Exception", "IndexError", "KeyError",
+    "NotImplementedError", "RuntimeError", "TypeError", "ValueError", "ZeroDivisionError"
+  ],
+  "limits": {
+    "max_code_bytes": 262144,
+    "max_columns": 256,
+    "max_rows": 200000,
+    "timeout_seconds": 30
+  }
+}

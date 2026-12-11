@@ -21,11 +21,14 @@ use crate::services::messages as msgs;
 use crate::state::AppState;
 
 pub fn router(state: AppState) -> Router<AppState> {
+    // ★ 路径是**相对**的 —— 这个路由在 `api_v1` 里被 `nest("/messages")`
+    //   挂载。写绝对路径(`/messages/...`)会变成 `/api/v1/messages/messages/...`,
+    //   前端按 `/api/v1/messages/unread-count` 调 → 404。
     Router::new()
-        .route("/messages", get(list_handler))
-        .route("/messages/unread-count", get(unread_count_handler))
-        .route("/messages/:id", get(get_handler).patch(patch_handler))
-        .route("/messages/read-all", post(read_all_handler))
+        .route("/", get(list_handler))
+        .route("/unread-count", get(unread_count_handler))
+        .route("/:id", get(get_handler).patch(patch_handler))
+        .route("/read-all", post(read_all_handler))
         .with_state(state)
 }
 

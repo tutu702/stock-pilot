@@ -1,0 +1,6 @@
+{
+  "id": "rsi_overbought",
+  "name": "RSI(14) 超买",
+  "kind": "exit",
+  "expression": "rsi14 > 70"
+}

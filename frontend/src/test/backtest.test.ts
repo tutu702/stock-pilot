@@ -27,7 +27,11 @@ function req(overrides: Partial<BacktestRequest> = {}): BacktestRequest {
     max_position_pct: '0.10',
     stop_loss_pct: '0.08',
     take_profit_pct: '0.30',
+    trailing_stop_pct: '0',
+    max_hold_days: 0,
     max_holdings: 20,
+    price_basis: 'qfq',
+    price_anchor_date: null,
     ...overrides,
   };
 }
@@ -41,6 +45,21 @@ describe('validateBacktest', () => {
     const r = validateBacktest(req({ strategy_id: '' }));
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.field).toBe('strategy_id');
+  });
+
+  it('rejects a misspelled price basis', () => {
+    // ★ 拼错一个字母**静默**变成别的口径，比报错坏得多（§8.3.2）。
+    const r = validateBacktest(
+      req({ price_basis: 'qfqq' as unknown as 'qfq' }),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.field).toBe('price_basis');
+  });
+
+  it('accepts the three price bases', () => {
+    for (const basis of ['qfq', 'hfq', 'raw'] as const) {
+      expect(validateBacktest(req({ price_basis: basis })).ok).toBe(true);
+    }
   });
 
   it('rejects start_date >= end_date', () => {

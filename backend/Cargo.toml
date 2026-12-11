@@ -72,6 +72,10 @@ bcrypt = "0.16"
 rand = "0.8"
 base64 = "0.22"
 
+# 内容地址—— 策略 `.py` 源码的 sha256（方案 §7.0 / §9.1）。
+# 它已在依赖树里（jsonwebtoken → ring → digest），直接声明的边际成本为 0。
+sha2 = "0.10"
+
 
 aes-gcm = "0.10"
 hex = "0.4"
@@ -102,8 +106,42 @@ async-stream = "0.3"
 futures = "0.3"
 tickflow = "0.3.0"
 
+# Polars —— 因子面板与表达式求值（方案 §6）。
+# ★ 版本必须与 tickflow 0.3.0 依赖的 polars **完全一致**（=0.49.1），
+#   否则依赖树里会同时存在两份 polars → 类型不通用 + 重复编译
+#   （方案 §6.4.1 的两条事实）。tickflow 已经把 polars 拉进依赖树，
+#   所以这里**不新增任何 crate**，边际编译成本≈0。
+#
+# ★ feature 是**显式列出来的**，不是 `default`：polars 0.49 的 facade 把
+#   `lazy`（表达式 DSL：`col` / `when-then` / `over`）与 `rolling_window_by`
+#   等都放在 **opt-in** feature 后面，默认 feature 集里没有 —— 少了
+#   `lazy` 连 `col()` 都编不过（实测）。
+polars = { version = "=0.49.1", features = [
+  "lazy",             # 表达式 DSL（col / lit / when-then / over）+ LazyFrame
+  "rolling_window",   # rolling_mean / rolling_std / rolling_max …
+  "rolling_window_by",# rolling_mean_by / rolling_std_by（按 symbol 分组）
+  "rank",             # 截面排名
+  "diff",             # 差分
+  "cum_agg",          # cum_sum
+  "abs",              # 绝对值
+  "ewma",             # ewm_mean（EMA / MACD / RSI）
+  "round_series",     # clip_min / clip_max
+  "log",              # log()
+] }
+
+# polars-arrow —— 只为了拿 `EWMOptions`（EMA/EMA-Wilder 的窗口参数）。
+# polars 0.49 的 facade **没有**把它导出到 prelude 里，但类型本体住在
+# `polars_arrow::legacy::kernels::ewm`。polars-arrow 已经在依赖树里
+# （polars-core 的依赖），所以这里同样**不新增任何 crate**。
+polars-arrow = "=0.49.1"
+
 # Chinese → pinyin first-letter conversion for instrument search.
 rust-pinyin = "0.1.3"
+
+# 浮点数学补齐 —— 只为了 `erfc`（因子检验的正态双侧 p 值，方案 §6.6）。
+# `f64::erfc` 在 stable 上还是 unstable（float_erf），而 libm 0.2 已经在
+# 依赖树里（polars-ops / num-traits 都依赖它）→ 边际编译成本 = 0。
+libm = "0.2"
 
 [dev-dependencies]
 tokio-test = "0.4"

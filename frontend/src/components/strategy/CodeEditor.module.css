@@ -1,0 +1,205 @@
+/**
+ * The Python code editor (方案 §11.1).
+ *
+ * Three layers that must line up: the line-number gutter, the
+ * highlighted code (behind) and the textarea (in front, transparent).
+ * ★ They share the same font metrics — the gutter's numbers would drift
+ *   away from the code otherwise, and the error markers would point at
+ *   the wrong line.
+ */
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-bg);
+  overflow: hidden;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-color);
+  background: var(--color-n-50);
+}
+
+.select {
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.snippetWrap {
+  position: relative;
+}
+
+.snippetBtn {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--body-text);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.snippetBtn:hover {
+  border-color: var(--color-primary-500);
+  color: var(--color-primary-600);
+}
+
+.snippetMenu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+}
+
+.snippetItem {
+  appearance: none;
+  border: none;
+  background: none;
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  font-family: var(--font-mono);
+  color: var(--body-text);
+  cursor: pointer;
+}
+
+.snippetItem:hover {
+  background: var(--color-info-bg);
+}
+
+.filename {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.body {
+  display: flex;
+  min-height: 320px;
+  max-height: 560px;
+}
+
+.gutter {
+  flex: 0 0 auto;
+  min-width: 48px;
+  padding: var(--space-3) var(--space-2);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-base);
+  color: var(--body-text-muted);
+  background: var(--color-n-50);
+  border-right: 1px solid var(--border-color);
+  overflow: hidden;
+  user-select: none;
+}
+
+.gutterLine {
+  height: calc(var(--font-size-sm) * var(--line-height-base));
+}
+
+.gutterLineBad {
+  height: calc(var(--font-size-sm) * var(--line-height-base));
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+
+.codeArea {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.highlight,
+.input {
+  margin: 0;
+  padding: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-base);
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+  border: none;
+  box-sizing: border-box;
+}
+
+.highlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--body-text);
+}
+
+.codeLine {
+  height: calc(var(--font-size-sm) * var(--line-height-base));
+}
+
+.input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--body-text);
+  resize: none;
+}
+
+.input:focus {
+  outline: none;
+}
+
+/* ── The token colours ────────────────────────────────────────────── */
+
+.keyword {
+  color: var(--code-keyword);
+}
+
+.string {
+  color: var(--code-string);
+}
+
+.comment {
+  color: var(--code-comment);
+  font-style: italic;
+}
+
+.number {
+  color: var(--code-number);
+}
+
+.decorator {
+  color: var(--code-decorator);
+}
+
+.definition {
+  color: var(--code-definition);
+}
+
+.plain {
+  color: var(--body-text);
+}

@@ -11,6 +11,8 @@ pub mod backtest;
 pub mod daily_metrics;
 pub mod data_source;
 pub mod emotion;
+pub mod expr;
+pub mod factor;
 pub mod indicators;
 pub mod instruments;
 pub mod kline;

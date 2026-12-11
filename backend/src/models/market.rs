@@ -541,6 +541,130 @@ pub struct InstrumentInfo {
     pub listing_date: Option<String>,
 }
 
+/// 价格口径 —— 回测与面板用哪一档价。
+///
+/// 方案 §8.3：`raw` 是**成交与费用**用的原始日 K；`hfq` / `qfq` 是
+/// **信号**用的连续价系。三档都要能落到同一个 `price_basis` 字段里,
+/// 所以这里是**数据契约**(models 层),不是回测内部的枚举。
+///
+/// ★ 与 `TSP` 的差异:TSP 还有 `dynamic` 档,但那是它的签名商业扩展
+///   (≥0.1.0a2),本项目只做三档(方案 §15 第 6 条)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PriceBasis {
+    /// 不复权 —— 成交价、费用都用它。
+    Raw,
+    /// 后复权 —— `raw × cum_factor(当日)`,与锚点无关。
+    Hfq,
+    /// 前复权 —— `raw × cum_factor(当日) / cum_factor(锚点)`,**依赖锚点**。
+    Qfq,
+}
+
+impl PriceBasis {
+    /// Wire form — the value stored in `RunSpec.price_basis`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Hfq => "hfq",
+            Self::Qfq => "qfq",
+        }
+    }
+
+    /// Parse the wire form. Unknown spellings are rejected rather than
+    /// silently defaulting — a typo in a request must not change the
+    /// price basis of a backtest without anybody noticing.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "raw" => Some(Self::Raw),
+            "hfq" => Some(Self::Hfq),
+            "qfq" => Some(Self::Qfq),
+            _ => None,
+        }
+    }
+}
+
+/// One corporate-action event the upstream **reported** but that could not
+/// be turned into a usable ratio.
+///
+/// ★ 扶摇侧推比值要三样东西:除权日**前**最后一个有成交的收盘价、交易所
+///   参考价、以及涨跌停自检。任何一样缺失,这条事件就被**静默丢掉**
+///   (`adapters/fuyao/mapping.rs` 的三处 `continue`)。
+///   丢掉的事件 = 累积链少乘一段 → 之后的复权价全错,而库里看起来
+///   「有数据」。所以上游必须**把丢掉的报回来**,由同步层记账。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdjFactorDrop {
+    /// Bare ticker — `600519`.
+    pub code: String,
+    /// Ex-date — `YYYY-MM-DD`.
+    pub trade_date: String,
+    /// `no_prev_close` / `no_reference_price` / `limit_check_failed` / …
+    pub reason: String,
+}
+
+/// The result of one `adj_factors` call: the usable ratios **and** the
+/// events the upstream had to drop on the way.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdjFactorBatch {
+    pub rows: Vec<AdjFactorRow>,
+    pub dropped: Vec<AdjFactorDrop>,
+}
+
+/// One row of the `adj_factor` table — a **single** corporate-action event.
+///
+/// ★ `ex_factor` 是**单事件比值**(> 1 表示现金分红),不是累积链;
+///   `cum_factor` 是**后复权累积**(截至该事件的 `ex_factor` 连乘),与锚点无关。
+///   累积链由消费方按事件顺序相乘得出 —— provider 只给单事件比值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdjFactorRecord {
+    /// Bare ticker — `600519`.
+    pub code: String,
+    /// Ex-date.
+    pub trade_date: chrono::NaiveDate,
+    /// The per-event ratio (> 1.0 for a cash dividend).
+    pub ex_factor: f64,
+    /// The cumulative back-adjusted factor at this event.
+    pub cum_factor: f64,
+    /// Which provider produced it — `tickflow` / `fuyao`.
+    pub source: String,
+}
+
+/// One event to write into `adj_factor`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjFactorUpsert {
+    pub trade_date: chrono::NaiveDate,
+    /// The per-event ratio (> 1.0 for a cash dividend).
+    pub ex_factor: f64,
+    /// The cumulative back-adjusted factor at this event.
+    pub cum_factor: f64,
+}
+
+/// One `adj_factor_sync_log` row — the audit trail for a sync run.
+///
+/// ★ provider 会**静默丢弃**推不出的除权事件(`fuyao/mapping.rs:187`
+///   的 `continue`)。丢事件 ≠ 缺行 —— 累积链少乘一段,qfq 价错但库里
+///   看起来「有数据」(比缺行更危险)。所以每一轮同步都要记账:
+///   `events_dropped > 0` 的标的在回测里要报警。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdjSyncLogEntry {
+    /// Bare ticker — `600519`.
+    pub code: String,
+    /// Events the provider reported.
+    pub events_total: i32,
+    /// Events actually written.
+    pub events_emitted: i32,
+    /// Events the provider dropped.
+    pub events_dropped: i32,
+    /// Which events were dropped, and why (`no_prev_close` /
+    /// `no_reference_price` / `limit_check_failed` / …).
+    ///
+    /// The list carries the **ex-date** of every dropped event, so the
+    /// loader can tell a still-missing link from one that a later sync
+    /// has since resolved.
+    pub dropped_reasons: Vec<AdjFactorDrop>,
+    /// Which provider produced it.
+    pub source: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

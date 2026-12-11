@@ -11,5 +11,6 @@ pub mod daily_sync;
 pub mod market_sampler;
 
 pub use market_sampler::{
-    new_quote_cache, run as run_market_sampler, AtomicMarketHealth, QuoteCache,
+    new_hot_codes, new_quote_cache, run as run_market_sampler, track_hot, AtomicMarketHealth,
+    HotCodes, QuoteCache,
 };

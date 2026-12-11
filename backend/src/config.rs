@@ -48,9 +48,41 @@ pub struct AppConfig {
     pub feature_backtest: bool,
     /// The AI market recap feature (dashboard + report archive).
     pub feature_recap: bool,
+    /// Whether the backtest runs the **lookahead audit** (方案 §8.7).
+    ///
+    /// ★ 审计要重跑**整条链** 7 次（3 截点 × 截断/扰动 + 重复跑），
+    ///   所以大区间回测的成本是 7 倍。关掉它时证据链里会记明
+    ///   「审计已关闭」—— **不许静默跳过**。
+    pub backtest_lookahead_audit: bool,
     /// Directory the strategy documents live in. Each source
     /// (`builtin` / `custom` / `ai` / `composite`) is a subdirectory.
     pub strategy_dir: PathBuf,
+    /// Directory the **signal library** lives in (方案 §7.1).
+    ///
+    /// ★ 内置信号是**文件**（`builtin/*.json`）—— 它们是系统级资产，
+    ///   对所有用户可见；用户信号落 `signal_defs` 表，不在这里。
+    pub signal_dir: PathBuf,
+    /// The Python interpreter the strategy runtime uses (§7.9).
+    ///
+    /// The runtime is the **sandbox boundary** of the `.py` strategy
+    /// carrier: the strategy's mask is computed by Python, so a
+    /// `.py`-carrier strategy needs a working interpreter with `polars`.
+    pub strategy_runtime_python: String,
+    /// The strategy runtime script (relative to the crate root by default).
+    pub strategy_runtime_script: PathBuf,
+    /// The hard timeout of one strategy evaluation, in seconds.
+    pub strategy_runtime_timeout_secs: u64,
+    /// The Python interpreter the **backtest engine** uses (§8.3).
+    ///
+    /// ★ The engine is AKQuant, and its engine core can **only** be driven
+    ///   from Python（the `mod engine` inside its crate is private）—— so
+    ///   the backtest runs in a Python sidecar too, next to the strategy
+    ///   runtime. The interpreter needs `polars` **and** `akquant`.
+    pub backtest_engine_python: String,
+    /// The backtest engine script (relative to the crate root by default).
+    pub backtest_engine_script: PathBuf,
+    /// The hard timeout of one backtest run, in seconds.
+    pub backtest_engine_timeout_secs: u64,
 
     pub env: String,
 }
@@ -123,8 +155,39 @@ impl AppConfig {
         let feature_ai = b("FEATURE_AI", true)?;
         let feature_backtest = b("FEATURE_BACKTEST", true)?;
         let feature_recap = b("FEATURE_RECAP", true)?;
+        let backtest_lookahead_audit = b("BACKTEST_LOOKAHEAD_AUDIT", true)?;
         let strategy_dir =
             PathBuf::from(s("STRATEGY_DIR").unwrap_or_else(|_| "data/strategies".to_string()));
+        // 信号目录默认与策略目录**平级**（data/strategies ↔ data/signals）——
+        // 两者都是「仓库里的资产目录」，放在一起最不容易搞错。
+        let signal_dir = PathBuf::from(s("SIGNAL_DIR").unwrap_or_else(|_| {
+            strategy_dir
+                .parent()
+                .map(|p| p.join("signals").to_string_lossy().to_string())
+                .unwrap_or_else(|| "data/signals".to_string())
+        }));
+        let strategy_runtime_python =
+            s("STRATEGY_RUNTIME_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let strategy_runtime_script = PathBuf::from(
+            s("STRATEGY_RUNTIME_SCRIPT")
+                .unwrap_or_else(|_| "strategy_runtime/runtime.py".to_string()),
+        );
+        let strategy_runtime_timeout_secs = s("STRATEGY_RUNTIME_TIMEOUT_SECS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(30)
+            .max(1);
+        let backtest_engine_python =
+            s("BACKTEST_ENGINE_PYTHON").unwrap_or_else(|_| strategy_runtime_python.clone());
+        let backtest_engine_script = PathBuf::from(
+            s("BACKTEST_ENGINE_SCRIPT")
+                .unwrap_or_else(|_| "strategy_runtime/akquant_engine.py".to_string()),
+        );
+        let backtest_engine_timeout_secs = s("BACKTEST_ENGINE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(300)
+            .max(1);
         let env = s("APP_ENV").unwrap_or_else(|_| "development".into());
 
         Ok(Self {
@@ -146,7 +209,15 @@ impl AppConfig {
             feature_ai,
             feature_backtest,
             feature_recap,
+            backtest_lookahead_audit,
             strategy_dir,
+            signal_dir,
+            strategy_runtime_python,
+            strategy_runtime_script,
+            strategy_runtime_timeout_secs,
+            backtest_engine_python,
+            backtest_engine_script,
+            backtest_engine_timeout_secs,
             env,
         })
     }

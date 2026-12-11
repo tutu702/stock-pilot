@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::factors;
+use super::loader;
 use super::types::{
     normalize_params, BasicFilter, ParamSpec, ScoreDirection, StrategyCondition,
     StrategyDefinition, StrategySource,
@@ -66,7 +67,11 @@ impl Registry {
             let mut files: Vec<PathBuf> = entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
+                .filter(|p| {
+                    p.extension()
+                        .map(|e| e == "json" || e == "py")
+                        .unwrap_or(false)
+                })
                 .collect();
             files.sort();
 
@@ -76,7 +81,12 @@ impl Registry {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .to_string();
-                match read_definition(&path) {
+                let loaded = if path.extension().map(|e| e == "py").unwrap_or(false) {
+                    read_python_definition(&path, source)
+                } else {
+                    read_definition(&path)
+                };
+                match loaded {
                     Ok(def) => {
                         if !seen.insert(def.id.clone()) {
                             duplicates.insert(def.id.clone());
@@ -171,6 +181,33 @@ pub fn read_definition(path: &Path) -> Result<StrategyDefinition, String> {
     parse_document(&value)
 }
 
+/// Read and validate one `.py` strategy file.
+///
+/// The carrier is a **`.py` file** (§7.0) — the Rust side reads the module
+/// level declaration (the first of the two AST gates) and refuses anything
+/// it cannot understand. A `.py` file has **no** legacy condition tree:
+/// the entry / exit masks come from the Python sidecar (§7.9).
+pub fn read_python_definition(
+    path: &Path,
+    source: StrategySource,
+) -> Result<StrategyDefinition, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读取失败: {e}"))?;
+    let slug = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match loader::analyze(&text, &slug, source) {
+        Ok(analysis) => {
+            let mut def = analysis.strategy.def;
+            // The carrier's path — the engine reads the source back when it
+            // asks the Python runtime for the entry mask.
+            def.code_path = Some(path.to_path_buf());
+            Ok(def)
+        }
+        Err(problems) => Err(loader::problems_text(&problems)),
+    }
+}
+
 /// Parse and validate a strategy document.
 pub fn parse_document(value: &Value) -> Result<StrategyDefinition, String> {
     let raw: RawDocument =
@@ -263,10 +300,18 @@ pub fn parse_document(value: &Value) -> Result<StrategyDefinition, String> {
         entry: raw.entry,
         exit: raw.exit,
         stop_loss: raw.stop_loss,
+        take_profit: None,
         max_hold_days: raw.max_hold_days,
         lookback_days: raw.lookback_days,
         scoring: raw.scoring,
         scoring_directions: raw.scoring_directions,
+        execution_backend: super::types::ExecutionBackend::default_backend(),
+        code_sha256: None,
+        code_path: None,
+        required_features: std::collections::BTreeSet::new(),
+        // JSON 载体没有信号声明 —— 信号引用是 `.py` 契约的一部分（§7.0）。
+        entry_signals: Vec::new(),
+        exit_signals: Vec::new(),
     })
 }
 
@@ -407,6 +452,53 @@ mod tests {
             "scoring": {"rsi14": 1.0},
             "scoring_directions": {"rsi14": "low"}
         })
+    }
+
+    /// The built-in strategies are **.py files** now (方案 §7.0) — each one
+    /// must declare the expression backend, an entry point and the columns
+    /// it needs.
+    #[test]
+    fn the_builtin_python_strategies_declare_the_contract() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/strategies");
+        let registry = Registry::load(&root);
+        assert!(
+            registry.load_errors.is_empty(),
+            "built-in .py strategies must load cleanly: {:?}",
+            registry.load_errors
+        );
+        // ★ 只数**内置**的：custom/ ai/ composite/ 里放的是用户自己的
+        //   策略（方案 §7.6 的落盘位置），它们的出现或消失都不该让这条
+        //   用例红 —— 「内置策略有没有声明全」和「用户目录里有什么」是两件事。
+        let builtins: Vec<_> = registry
+            .strategies
+            .iter()
+            .filter(|(_, strategy)| strategy.source == StrategySource::Builtin)
+            .collect();
+        assert_eq!(builtins.len(), 8, "the built-in strategies are eight");
+        for (id, strategy) in builtins {
+            let def = &strategy.def;
+            assert_eq!(
+                def.execution_backend,
+                crate::services::strategy::types::ExecutionBackend::PolarsExpr,
+                "{id} must use the expression backend"
+            );
+            assert!(
+                def.code_sha256.is_some(),
+                "{id} must carry the sha256 of its source"
+            );
+            assert!(
+                def.code_path.is_some(),
+                "{id} must carry the path of its carrier"
+            );
+            assert!(
+                !def.required_features.is_empty(),
+                "{id} must declare the columns it needs"
+            );
+            assert!(
+                !def.params.is_empty() || !def.scoring.is_empty(),
+                "{id} must declare either parameters or a scoring table"
+            );
+        }
     }
 
     #[test]

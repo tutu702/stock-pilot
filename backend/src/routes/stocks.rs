@@ -104,7 +104,7 @@ async fn kline(
     let Some(code) = codes::normalize(&code) else {
         return Err(AppError::ValidationRequired);
     };
-    let period = q.period.as_deref().unwrap_or("day");
+    let period = q.period.as_deref().unwrap_or(kline::PERIOD_DAY);
     let mut redis = state.redis.clone();
     let metrics = state.kline_metrics.clone();
     let svc = KlineService {

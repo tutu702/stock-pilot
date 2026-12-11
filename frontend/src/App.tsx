@@ -24,12 +24,14 @@ import { useQuoteStream } from './hooks/useQuoteStream';
 import { AnonymousOnly, ProtectedRoute } from './auth/guards';
 import BacktestPage from './pages/Backtest';
 import ForgotPasswordPage from './pages/ForgotPassword';
+import FactorsPage from './pages/Factors';
 import HealthProbePage from './pages/HealthProbe';
 import AboutPage from './pages/About';
 import HomePage from './pages/Home';
 import LoginPage from './pages/Login';
 import MarketPage from './pages/Market';
 import MessagesPage from './pages/Messages';
+import OptimizePage from './pages/Optimize';
 import NewsPage from './pages/News';
 import RegisterPage from './pages/Register';
 import RiskAckPage from './pages/Risk';
@@ -117,7 +119,12 @@ export default function App() {
             <Route path="/stocks/:code/analysis" element={<StockAnalysisPage />} />
             <Route path="/strategies" element={<StrategiesPage />} />
             <Route path="/strategies/:id" element={<StrategyDetailPage />} />
+            <Route path="/factors" element={<FactorsPage />} />
             <Route path="/backtest" element={<BacktestPage />} />
+            {/* M7 —— 参数优化与滚动样本外（方案 §8.10）。 */}
+            <Route path="/optimize" element={<OptimizePage />} />
+            <Route path="/optimize/:id" element={<OptimizePage />} />
+            <Route path="/walk-forward/:id" element={<OptimizePage />} />
             <Route path="/news" element={<NewsPage />} />
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/settings" element={<SettingsPage />} />

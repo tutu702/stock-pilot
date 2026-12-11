@@ -149,6 +149,21 @@ pub async fn sync_once(db: &PgPool, resolver: &DataSourceResolver) -> AppResult<
         }
     }
 
+    // The bars changed → the data generation changed. Every cache key,
+    // single-flight key and backtest DataLock is built on top of it
+    // (方案 §9.1 的 dataset_revision)。
+    if bar_count > 0 {
+        if let Err(e) = crate::repositories::dataset_revision::bump(
+            db,
+            crate::repositories::dataset_revision::DAILY_BARS,
+            "daily_sync",
+        )
+        .await
+        {
+            tracing::warn!(err = %e, "bumping the daily_bars revision failed");
+        }
+    }
+
     Ok(SyncSummary {
         instruments: codes.len(),
         profiles: profile_count as usize,
@@ -261,6 +276,18 @@ pub fn spawn(db: PgPool, resolver: std::sync::Arc<DataSourceResolver>) {
             match crate::jobs::daily_metrics::rebuild_daily_metrics(&db).await {
                 Ok(rows) => tracing::info!(rows, "daily metrics rebuilt"),
                 Err(e) => tracing::warn!(err = %e, "daily metrics rebuild failed"),
+            }
+            // The corporate-action chain is refreshed after the bars: the
+            // factors are derived from the raw daily K, so the bars have to
+            // be in place first (方案 §13 M1 的 adj 回填)。
+            match crate::services::backtest::adj_factor::sync_once(&db, resolver.as_ref()).await {
+                Ok(summary) => tracing::info!(
+                    codes = summary.codes,
+                    events = summary.events,
+                    dropped = summary.dropped,
+                    "adj factor sync finished"
+                ),
+                Err(e) => tracing::warn!(err = %e, "adj factor sync failed"),
             }
             tokio::time::sleep(SYNC_INTERVAL).await;
         }

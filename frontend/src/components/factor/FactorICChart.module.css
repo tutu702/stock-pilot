@@ -1,0 +1,97 @@
+/**
+ * Factor inspection charts.
+ *
+ * Colours come from tokens.css only — the sign colours are the A-share
+ * pair (`--up` red / `--down` green), never a hard-coded hex.
+ */
+
+.wrap {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.panel {
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+
+.title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.subtitle {
+  margin-left: var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+  color: var(--body-text-muted);
+}
+
+.warning {
+  margin-left: var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+  color: var(--color-warning);
+}
+
+.chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.zeroLine {
+  stroke: var(--border-color);
+  stroke-width: 1;
+}
+
+.axisLabel {
+  fill: var(--body-text-muted);
+  font-size: 10px;
+}
+
+.up {
+  fill: var(--up);
+}
+
+.down {
+  fill: var(--down);
+}
+
+.flat {
+  fill: var(--body-text-muted);
+}
+
+.navUp {
+  fill: none;
+  stroke: var(--up);
+  stroke-width: 2;
+}
+
+.navDown {
+  fill: none;
+  stroke: var(--down);
+  stroke-width: 2;
+}
+
+.caption {
+  margin: var(--space-2) 0 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.caution {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-warning);
+}
+
+.empty {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}

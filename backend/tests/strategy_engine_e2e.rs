@@ -386,7 +386,11 @@ async fn the_config_endpoints_store_patch_and_reset_the_overrides() {
         StatusCode::NO_CONTENT
     );
     let (_status, body) = h.get("/api/v1/strategies/breakout_ma20").await;
-    assert_eq!(body["params_defaults"]["breakout_period"], 20);
+    // ★ The reset restores the **declared** defaults — the carrier's own
+    //   parameter ids (`period`, default 20). The override key the test
+    //   wrote (`breakout_period`) is not a declared id, so it is dropped
+    //   by the reset — and `params_defaults` never had it to begin with.
+    assert_eq!(body["params_defaults"]["period"], 20);
 
     clean(&h.pool, &h.email).await;
 }

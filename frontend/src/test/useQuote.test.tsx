@@ -9,13 +9,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
 import { ApiError } from '../api/error';
 import { stocksApi } from '../api/stocks';
-import { useQuote } from '../hooks/useQuote';
+import { broadcastQuoteUpdate, useQuote } from '../hooks/useQuote';
 
 vi.mock('../api/stocks', () => ({
   stocksApi: { detail: vi.fn() },
@@ -112,5 +112,33 @@ describe('useQuote 轮询', () => {
     release();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(stocksApi.detail).toHaveBeenCalledTimes(2);
+  });
+
+  it('pollMs: false —— 完全不轮询详情接口', async () => {
+    vi.mocked(stocksApi.detail).mockResolvedValue(DETAIL as never);
+    renderHook(() => useQuote('000518', { pollMs: false }), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(stocksApi.detail).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(stocksApi.detail).toHaveBeenCalledTimes(1);
+  });
+
+  it('实时推送用项目符号(SZ000518)也能命中裸码(000518)的页面', async () => {
+    // ★ 后端推的是**项目符号**(`SZ000518`), 页面上的 code 常常是**裸码**
+    //   (`000518`)。不归一就永远比不相等 —— 实时推送静默失效, 页面只剩
+    //   轮询能更新报价(个股分析页关了轮询, 这里就断了)。
+    vi.mocked(stocksApi.detail).mockResolvedValue(DETAIL as never);
+    const { result } = renderHook(() => useQuote('000518'), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.quote?.price).toBe(5.1));
+
+    act(() => {
+      broadcastQuoteUpdate({
+        code: 'SZ000518',
+        quote: { ...DETAIL.quote, price: 5.9 } as never,
+      });
+    });
+
+    await waitFor(() => expect(result.current.quote?.price).toBe(5.9));
   });
 });

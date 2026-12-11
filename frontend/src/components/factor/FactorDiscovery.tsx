@@ -1,0 +1,461 @@
+/**
+ * `FactorDiscovery` — the inspection workbench (§11.1 / §11.3).
+ *
+ * Three ways to run an inspection:
+ *
+ *   试算   — `POST /factors/trial`, synchronous, the last 20..120 days.
+ *   检验   — `POST /factors/report`, asynchronous (a task), full window.
+ *   批量   — `POST /factors/batch-report`, asynchronous, **the q values
+ *            are computed inside the batch** (BH-FDR). 96 factors at once
+ *            will always produce one "significant" hit — without the FDR
+ *            correction that is self-deception.
+ *
+ * The verdict badge follows §11.3: `|t_nw| >= 2` **and** `q <= 0.1` is
+ * 「有效」; otherwise 「不显著」. A single-factor run has no q value, so
+ * the badge falls back to the t statistic alone and says so.
+ */
+
+import { useEffect, useMemo, useState } from 'react';
+
+import { ApiError } from '../../api/error';
+import {
+  FactorEntry,
+  FactorRebalance,
+  FactorReport,
+  FactorTrialResult,
+  FactorWeighting,
+  factorsApi,
+  isEffective,
+} from '../../api/factors';
+import { useFactorTask } from '../../hooks/useFactorTask';
+
+import FactorICChart from './FactorICChart';
+import styles from './FactorDiscovery.module.css';
+
+interface Props {
+  /** The factor under inspection. */
+  factor: FactorEntry | null;
+  /** The other factors — the batch mode picks from them. */
+  factors: FactorEntry[];
+  /** Called after a report lands so the parent can refresh the history. */
+  onReported?: () => void;
+}
+
+/** The default inspection window (trading days). */
+const DEFAULT_DAYS = 60;
+
+/** Format a number with a fixed number of decimals. */
+function fmt(value: number | null | undefined, digits = 3): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return value.toFixed(digits);
+}
+
+/** Format a fraction as a percentage. */
+function fmtPct(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return `${(value * 100).toFixed(2)}%`;
+}
+
+export default function FactorDiscovery({ factor, factors, onReported }: Props) {
+  const [days, setDays] = useState(DEFAULT_DAYS);
+  const [horizon, setHorizon] = useState(1);
+  const [rebalance, setRebalance] = useState<FactorRebalance>('daily');
+  const [nGroups, setNGroups] = useState(5);
+  const [weighting, setWeighting] = useState<FactorWeighting>('equal');
+  const [assetType, setAssetType] = useState('stock');
+
+  const [trial, setTrial] = useState<FactorTrialResult | null>(null);
+  const [trialBusy, setTrialBusy] = useState(false);
+  const [trialError, setTrialError] = useState<string | null>(null);
+
+  const [taskId, setTaskId] = useState<string | null>(null);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [batchReports, setBatchReports] = useState<FactorReport[]>([]);
+  const [batchQ, setBatchQ] = useState<Record<string, number | null>>({});
+
+  const task = useFactorTask(taskId);
+  const taskResult = task.result;
+
+  /** The single report of a finished task. */
+  const singleReport: FactorReport | null =
+    taskResult?.reports?.[0]?.payload ?? null;
+
+  /** Unpack the task result into the page state. */
+  useEffect(() => {
+    if (!taskResult) return;
+    setBatchQ(taskResult.q_values ?? {});
+    setBatchReports((taskResult.reports ?? []).map((r) => r.payload));
+    onReported?.();
+  }, [taskResult, onReported]);
+
+  /** The selected factor's label — used in the headings. */
+  const label = factor?.label ?? factor?.id ?? '未选择因子';
+
+  /** The batch candidate list — everything but composite factors
+ *  (their member z-scoring isn't implemented, §6.9). */
+  const batchCandidates = useMemo(
+    () => factors.filter((f) => f.kind !== 'composite'),
+    [factors],
+  );
+
+  const onTrial = async () => {
+    if (!factor) return;
+    setTrialBusy(true);
+    setTrialError(null);
+    setTrial(null);
+    try {
+      const result = await factorsApi.trial({
+        factor_id: factor.id,
+        days,
+        asset_type: assetType,
+      });
+      setTrial(result);
+    } catch (e) {
+      setTrialError((e as ApiError)?.message ?? '试算失败');
+    } finally {
+      setTrialBusy(false);
+    }
+  };
+
+  const onReport = async () => {
+    if (!factor) return;
+    setQueueError(null);
+    try {
+      const resp = await factorsApi.report({
+        factor_id: factor.id,
+        horizon,
+        rebalance,
+        n_groups: nGroups,
+        weighting,
+        asset_type: assetType,
+      });
+      setTaskId(resp.task_id);
+    } catch (e) {
+      setQueueError((e as ApiError)?.message ?? '检验任务提交失败');
+    }
+  };
+
+  const onBatch = async () => {
+    if (batchIds.length === 0) return;
+    setQueueError(null);
+    try {
+      const resp = await factorsApi.batchReport({
+        factor_ids: batchIds,
+        days,
+        horizon,
+        rebalance,
+        n_groups: nGroups,
+        weighting,
+        asset_type: assetType,
+      });
+      setTaskId(resp.task_id);
+    } catch (e) {
+      setQueueError((e as ApiError)?.message ?? '批量检验提交失败');
+    }
+  };
+
+  /** The effective flag of the current result — the badge. */
+  const effective = useMemo(() => {
+    if (singleReport) {
+      return isEffective(
+        singleReport.significance.t_nw,
+        singleReport.significance.q_value,
+      );
+    }
+    if (trial) return isEffective(trial.t_nw, trial.q_value);
+    return false;
+  }, [singleReport, trial]);
+
+  const toggleBatch = (id: string) => {
+    setBatchIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  return (
+    <div className={styles.wrap} data-testid="factor-discovery">
+      <section className={styles.config}>
+        <h3 className={styles.configTitle}>检验配置</h3>
+        <div className={styles.grid}>
+          <label className={styles.field}>
+            <span className={styles.label}>交易日数</span>
+            <input
+              className={styles.input}
+              type="number"
+              min={20}
+              max={180}
+              value={days}
+              onChange={(e) => setDays(Number(e.target.value))}
+            />
+            <span className={styles.hint}>试算 20..120，批量最多 180。</span>
+          </label>
+
+          <label className={styles.field}>
+            <span className={styles.label}>前向收益（天）</span>
+            <select
+              className={styles.input}
+              value={horizon}
+              onChange={(e) => setHorizon(Number(e.target.value))}
+            >
+              <option value={1}>1 日</option>
+              <option value={3}>3 日</option>
+              <option value={5}>5 日</option>
+            </select>
+          </label>
+
+          <label className={styles.field}>
+            <span className={styles.label}>调仓频率</span>
+            <select
+              className={styles.input}
+              value={rebalance}
+              onChange={(e) => setRebalance(e.target.value as FactorRebalance)}
+            >
+              <option value="daily">每日</option>
+              <option value="weekly">每周</option>
+              <option value="monthly">每月</option>
+            </select>
+          </label>
+
+          <label className={styles.field}>
+            <span className={styles.label}>分层数</span>
+            <input
+              className={styles.input}
+              type="number"
+              min={2}
+              max={10}
+              value={nGroups}
+              onChange={(e) => setNGroups(Number(e.target.value))}
+            />
+          </label>
+
+          <label className={styles.field}>
+            <span className={styles.label}>组内权重</span>
+            <select
+              className={styles.input}
+              value={weighting}
+              onChange={(e) => setWeighting(e.target.value as FactorWeighting)}
+            >
+              <option value="equal">等权</option>
+              <option value="factor">按因子强度</option>
+            </select>
+          </label>
+
+          <label className={styles.field}>
+            <span className={styles.label}>资产类别</span>
+            <select
+              className={styles.input}
+              value={assetType}
+              onChange={(e) => setAssetType(e.target.value)}
+            >
+              <option value="stock">股票</option>
+              <option value="etf">ETF</option>
+              <option value="index">指数</option>
+            </select>
+          </label>
+        </div>
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.secondary}
+            disabled={!factor || trialBusy}
+            onClick={onTrial}
+            data-testid="factor-trial"
+          >
+            快速试算
+          </button>
+          <button
+            type="button"
+            className={styles.primary}
+            disabled={!factor}
+            onClick={onReport}
+            data-testid="factor-report"
+          >
+            完整检验
+          </button>
+        </div>
+        {trialError ? (
+          <p className={styles.error} role="alert">
+            {trialError}
+          </p>
+        ) : null}
+        {queueError ? (
+          <p className={styles.error} role="alert">
+            {queueError}
+          </p>
+        ) : null}
+      </section>
+
+      {taskId ? (
+        <p
+          className={`${styles.task} ${task.isFailed ? styles.taskFailed : ''}`}
+          data-testid="factor-task-status"
+        >
+          {task.isRunning
+            ? `任务 ${taskId} · ${task.task?.status ?? 'queued'} · ${task.task?.progress ?? 0}%`
+            : task.isFailed
+              ? `任务失败${task.errorCode ? `（${task.errorCode}）` : ''}：${task.error ?? ''}`
+              : `任务 ${taskId} 完成`}
+        </p>
+      ) : null}
+
+      {trial ? (
+        <section className={styles.panel}>
+          <h3 className={styles.panelTitle}>试算结果 · {label}</h3>
+          <div className={styles.metrics}>
+            <Metric label="IC 均值" value={fmt(trial.rank_ic.mean)} />
+            <Metric label="IR" value={fmt(trial.rank_ic.ir)} />
+            <Metric label="胜率" value={fmtPct(trial.rank_ic.win_rate)} />
+            <Metric label="有效天数" value={String(trial.rank_ic.n_days)} />
+            <Metric label="NW t" value={fmt(trial.t_nw, 2)} />
+            <Metric label="p 值" value={fmt(trial.p_value, 4)} />
+            <Metric label="q 值" value={fmt(trial.q_value, 4)} />
+          </div>
+          <VerdictBadge effective={effective} hasQ={trial.q_value != null} />
+          <Limitations items={trial.limitations} />
+        </section>
+      ) : null}
+
+      {singleReport ? (
+        <section className={styles.panel}>
+          <h3 className={styles.panelTitle}>检验报告 · {label}</h3>
+          <div className={styles.metrics}>
+            <Metric label="IC 均值" value={fmt(singleReport.ic.mean)} />
+            <Metric label="IR" value={fmt(singleReport.ic.ir)} />
+            <Metric label="IC 胜率" value={fmtPct(singleReport.ic.win_rate)} />
+            <Metric
+              label="有效天数"
+              value={`${singleReport.ic.n_days}/${singleReport.ic.n_days + singleReport.ic.dropped_days}`}
+            />
+            <Metric label="NW t" value={fmt(singleReport.significance.t_nw, 2)} />
+            <Metric
+              label="p 值"
+              value={fmt(singleReport.significance.p_value, 4)}
+            />
+            <Metric
+              label="q 值"
+              value={fmt(singleReport.significance.q_value, 4)}
+            />
+            <Metric label="换手率" value={fmtPct(singleReport.turnover)} />
+          </div>
+          <VerdictBadge
+            effective={effective}
+            hasQ={singleReport.significance.q_value != null}
+          />
+          <FactorICChart report={singleReport} />
+          <Limitations items={singleReport.limitations} />
+        </section>
+      ) : null}
+
+      <section className={styles.panel}>
+        <h3 className={styles.panelTitle}>批量检验</h3>
+        <p className={styles.hint}>
+          批量检验的 q 值在批内统一计算 —— 挖 96 个因子必然有一个「显著」，
+          不做 FDR 校正就是自欺。
+        </p>
+        <div className={styles.batchList}>
+          {batchCandidates.map((f) => (
+            <label key={f.id} className={styles.batchItem}>
+              <input
+                type="checkbox"
+                checked={batchIds.includes(f.id)}
+                onChange={() => toggleBatch(f.id)}
+              />
+              <span className={styles.batchLabel}>{f.label}</span>
+              <span className={styles.batchId}>{f.id}</span>
+            </label>
+          ))}
+        </div>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.primary}
+            disabled={batchIds.length === 0}
+            onClick={onBatch}
+            data-testid="factor-batch-report"
+          >
+            批量检验（{batchIds.length}）
+          </button>
+        </div>
+      </section>
+
+      {batchReports.length > 0 ? (
+        <section className={styles.panel}>
+          <h3 className={styles.panelTitle}>批量结果</h3>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>因子</th>
+                <th>IC 均值</th>
+                <th>NW t</th>
+                <th>批内 q</th>
+                <th>结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              {batchReports.map((r) => (
+                <tr key={r.factor_id}>
+                  <td>{r.factor_id}</td>
+                  <td>{fmt(r.ic.mean)}</td>
+                  <td>{fmt(r.significance.t_nw, 2)}</td>
+                  <td>{fmt(batchQ[r.factor_id], 4)}</td>
+                  <td>
+                    {isEffective(r.significance.t_nw, batchQ[r.factor_id])
+                      ? '有效'
+                      : '不显著'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+/** One metric card. */
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className={styles.metric}>
+      <span className={styles.metricLabel}>{label}</span>
+      <span className={styles.metricValue}>{value}</span>
+    </div>
+  );
+}
+
+/** The 「有效」/「不显著」 badge (§11.3). */
+function VerdictBadge({
+  effective,
+  hasQ,
+}: {
+  effective: boolean;
+  hasQ: boolean;
+}) {
+  return (
+    <p
+      className={`${styles.verdict} ${effective ? styles.verdictGood : styles.verdictBad}`}
+      data-testid="factor-verdict"
+    >
+      {effective ? '有效' : '不显著'}
+      <span className={styles.verdictHint}>
+        {hasQ
+          ? '判定口径：|t_nw| ≥ 2 且 q ≤ 0.1'
+          : '单因子检验没有批内 q 值 —— 只看 |t_nw| ≥ 2'}
+      </span>
+    </p>
+  );
+}
+
+/** The limitations banner — rendered verbatim, never paraphrased. */
+function Limitations({ items }: { items: string[] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <ul className={styles.limitations} data-testid="factor-limitations">
+      {items.map((item, i) => (
+        <li key={i}>{item}</li>
+      ))}
+    </ul>
+  );
+}

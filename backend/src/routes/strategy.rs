@@ -28,6 +28,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
+use serde_json::{json, Value};
 use uuid::Uuid as UuidType;
 
 use crate::error::{AppError, AppResult};
@@ -56,6 +57,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/config", post(config_handler).patch(config_patch_handler))
         .route("/config/:id", delete(config_delete_handler))
         .route("/reload", post(reload_handler))
+        // ★ 静态段优先于 ~:id~ —— 它放在参数路由之前，免得被当成策略 id。
+        .route("/policy", get(policy_handler))
         .route("/data/sync", post(data_sync_handler))
         .route(
             "/:id",
@@ -63,6 +66,14 @@ pub fn router(state: AppState) -> Router<AppState> {
                 .put(update_handler)
                 .delete(delete_handler),
         )
+        // ★ 静态段：/from-factor 不能被 /:id 吃掉（方案 §11.3）。
+        .route("/from-factor", post(from_factor_handler))
+        .route("/:id/code", get(code_handler))
+        .route("/validate", post(validate_handler))
+        .route("/code/save", post(save_code_handler))
+        .route("/dry-run", post(dry_run_handler))
+        .route("/ai/generate", post(ai_generate_handler))
+        .route("/:id/publish", post(publish_handler))
         .route("/:id/star", post(star_handler))
         .route("/:id/unstar", post(unstar_handler))
         .route("/:id/duplicate", post(duplicate_handler))
@@ -77,7 +88,7 @@ fn parse_uuid(s: &str) -> AppResult<UuidType> {
 async fn merged_registry(state: &AppState, user_id: UuidType) -> AppResult<Registry> {
     let mut registry = state.strategies.read().await.clone();
     let rows = pool::load_rows(&state.db, user_id).await?;
-    let (strategies, errors) = pool::to_registered(rows);
+    let (strategies, errors) = pool::to_registered(rows, &state.strategy_dir);
     registry.load_errors.extend(errors);
     registry.extend(strategies);
     Ok(registry)
@@ -99,7 +110,8 @@ async fn list_handler(
 ) -> AppResult<Json<StrategyListResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let file_registry = state.strategies.read().await.clone();
-    let (items, load_errors) = pool::build_list(&state.db, &file_registry, user_id).await?;
+    let (items, load_errors) =
+        pool::build_list(&state.db, &file_registry, user_id, &state.strategy_dir).await?;
 
     let items = items
         .into_iter()
@@ -227,7 +239,8 @@ async fn detail_handler(
 ) -> AppResult<Json<StrategyDetailResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let file_registry = state.strategies.read().await.clone();
-    let (items, _) = pool::build_list(&state.db, &file_registry, user_id).await?;
+    let (items, _) =
+        pool::build_list(&state.db, &file_registry, user_id, &state.strategy_dir).await?;
     let item = items
         .into_iter()
         .find(|item| item.id == id)
@@ -284,8 +297,32 @@ async fn delete_handler(
     let user_id = parse_uuid(&ctx.user_id)?;
 
     // A stored strategy goes first; the file-backed ones are handled below.
+    // The carrier path is read **before** the delete -- the row is gone
+    // afterwards, and a .py strategy without its file would still be
+    // registered (the file registry is the source of truth).
+    let carrier = pool::code_path_of(&state.db, user_id, &id).await?;
     if pool::delete(&state.db, user_id, &id).await? {
-        return Ok(Json(serde_json::json!({ "deleted": id, "warnings": [] })));
+        let mut warnings = Vec::new();
+        if let Some(path) = carrier {
+            if !path.is_empty() {
+                let root = state
+                    .strategy_dir
+                    .canonicalize()
+                    .unwrap_or_else(|_| state.strategy_dir.clone());
+                let file = std::path::Path::new(&path);
+                let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+                if file.starts_with(&root) {
+                    if let Err(error) = std::fs::remove_file(&file) {
+                        warnings.push(format!("删除载体文件失败: {error}"));
+                    }
+                } else {
+                    warnings.push("载体路径越界，未删除".to_string());
+                }
+            }
+        }
+        return Ok(Json(
+            serde_json::json!({ "deleted": id, "warnings": warnings }),
+        ));
     }
 
     let registry = state.strategies.read().await.clone();
@@ -427,7 +464,14 @@ async fn run_handler(
         order_by: input.order_by,
         descending: input.descending,
     };
-    let outcome = engine::run(&state.db, &registry, user_id, &req).await?;
+    let outcome = engine::run(
+        &state.db,
+        &registry,
+        state.strategy_runtime.as_ref(),
+        user_id,
+        &req,
+    )
+    .await?;
     Ok(Json(RunStrategyResponse {
         strategy_id: outcome.strategy_id,
         as_of: outcome.as_of,
@@ -452,6 +496,7 @@ async fn run_all_handler(
     let outcome = engine::run_all(
         &state.db,
         &registry,
+        state.strategy_runtime.as_ref(),
         user_id,
         input.asset_type.as_deref(),
         input.timeframe.as_deref(),
@@ -672,9 +717,402 @@ fn strip_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use axum::routing::any;
+    use tower::ServiceExt;
 
     #[test]
     fn parse_uuid_rejects_garbage() {
         assert!(parse_uuid("nope").is_err());
     }
+
+    /// The M6 endpoints (方案 §7.6 / §10.2) must resolve to their own
+    /// routes — a two-segment path must not fall through to the
+    /// single-segment `/:id` handler.
+    #[tokio::test]
+    async fn the_ai_and_publish_endpoints_resolve_to_their_own_routes() {
+        let app = Router::new()
+            .nest("/api/v1/strategies", router(AppState::dummy()))
+            .fallback(any(|| async { StatusCode::NOT_IMPLEMENTED }))
+            .with_state(AppState::dummy());
+        for uri in [
+            "/api/v1/strategies/ai/generate",
+            "/api/v1/strategies/x/publish",
+        ] {
+            let status = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The .py carrier (方案 §7.0 / §10.2)
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/strategies/{id}/code -- the carrier's source.
+///
+/// The editor reads the .py file through this endpoint; the sha256 lets
+/// the client detect that the file changed under it.
+async fn code_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let registry = merged_registry(&state, parse_uuid(&ctx.user_id)?).await?;
+    let Some(strategy) = registry.get(&id) else {
+        return Err(AppError::NotFoundStrategy);
+    };
+    let Some(path) = strategy.def.code_path.as_ref() else {
+        return Err(AppError::ValidationStrategyCode(format!(
+            "策略 {id} 没有 .py 载体"
+        )));
+    };
+    let code = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| AppError::Internal(format!("读取策略源码失败: {e}")))?;
+    Ok(Json(json!({
+        "id": id,
+        "code": code,
+        "code_sha256": strategy.def.code_sha256,
+        "execution_backend": strategy.def.execution_backend.as_str(),
+        "required_features": strategy.def.required_features,
+    })))
+}
+
+/// GET /api/v1/strategies/policy -- the contract the editor shows.
+///
+/// ★ **同一份白名单**：提示词里的白名单、闸门用的白名单、前端「契约
+///   常量表」用的白名单 —— 三处必须是**同一份**（§7.6 / 方案 §11.1）。
+///   两份清单漂移一次，人写出来的代码就会被闸门拒掉。
+async fn policy_handler() -> AppResult<Json<Value>> {
+    let policy = crate::services::strategy::loader::policy_summary();
+    let constants: Vec<Value> = crate::services::strategy::loader::CONTRACT_CONSTANTS
+        .iter()
+        .map(|(name, meaning)| json!({ "name": name, "meaning": meaning }))
+        .collect();
+    // The columns the engine materialises for a strategy: the raw bar
+    // columns plus every registered factor.
+    let mut columns: Vec<String> = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "turnover_pct",
+    ]
+    .iter()
+    .map(|c| c.to_string())
+    .collect();
+    columns.extend(
+        crate::services::strategy::factors::known_ids()
+            .into_iter()
+            .map(|id| id.to_string()),
+    );
+    columns.sort();
+    columns.dedup();
+    Ok(Json(json!({
+        "policy": policy,
+        "constants": constants,
+        "columns": columns,
+        "entry_points": [
+            crate::services::strategy::loader::ENTRY_FILTER,
+            crate::services::strategy::loader::ENTRY_FILTER_EXIT,
+            crate::services::strategy::loader::ENTRY_FILTER_HISTORY,
+        ],
+        "prefixed_columns": {
+            "lag{n}_*": "第 n 根 bar 之前的值（引擎具名列，§7.2）",
+            "q*_*": "按当日截面分位预计算的列",
+        },
+    })))
+}
+
+/// POST /api/v1/strategies/validate -- the static check.
+///
+/// The **first** of the two AST gates (§7.9.4): the Rust side reads the
+/// module-level declaration, checks the backend / entry-point contract and
+/// refuses the obvious escapes. The Python side runs the **second** gate
+/// when the strategy is actually evaluated.
+#[derive(Debug, Deserialize)]
+pub struct ValidateCodeRequest {
+    /// The .py source.
+    pub code: String,
+    /// The file name -- the strategy id must match it.
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+async fn validate_handler(Json(req): Json<ValidateCodeRequest>) -> AppResult<Json<Value>> {
+    let slug = req
+        .filename
+        .as_deref()
+        .map(|name| {
+            std::path::Path::new(name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| name.to_string())
+        })
+        .unwrap_or_default();
+
+    let mut errors: Vec<Value> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut meta = Value::Null;
+    let mut deps: Vec<String> = Vec::new();
+    let mut warmup_bars = 0usize;
+    let mut execution_backend = String::new();
+
+    match crate::services::strategy::loader::analyze(
+        &req.code,
+        &slug,
+        crate::services::strategy::types::StrategySource::Custom,
+    ) {
+        Ok(analysis) => {
+            let strategy = analysis.strategy;
+            meta = serde_json::to_value(&strategy.def).unwrap_or(Value::Null);
+            deps = strategy.required_features.iter().cloned().collect();
+            execution_backend = strategy.backend.as_str().to_string();
+            warmup_bars = strategy.def.lookback_days.unwrap_or(60);
+            warnings = analysis.warnings;
+        }
+        Err(problems) => {
+            for problem in problems {
+                // ★ 错误带**行号**（方案 §11.3）：前端据此把用户带到出错的
+                //   那一行 —— 没有行号的错误只能让人自己找。
+                errors.push(json!({
+                    "code": "E_STRATEGY",
+                    "message": problem.message,
+                    "line": problem.line,
+                }));
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": errors.is_empty(),
+        "meta": meta,
+        "deps": deps,
+        "required_features": deps,
+        "execution_backend": execution_backend,
+        "warmup_bars": warmup_bars,
+        "errors": errors,
+        "warnings": warnings,
+    })))
+}
+
+/// POST /api/v1/strategies/from-factor -- generate a strategy from a factor.
+///
+/// 方案 §11.3「因子 → 策略」：一键产出**单因子排名**策略，存为草稿后
+/// 可直接回测。
+///
+/// ★ **映射只有一处**（`services/strategy/generate.rs`）—— 方案里的
+///   `entry_score / exit_score / top_rank` 是 TSP 的形状；本引擎的掩码
+///   是布尔的，所以生成物里**没有**分数阈值，「取前 N」是**运行参数**。
+///   响应里的 `mapping` 把这条差别写给前端看。
+#[derive(Debug, Deserialize)]
+struct FromFactorRequest {
+    /// The factor to rank by.
+    factor_id: String,
+    /// `high` / `low` —— 因子方向未知时**必须**给。
+    #[serde(default)]
+    direction: Option<String>,
+    /// 「取前 N」的默认值 —— 运行参数，不是载体的声明。
+    #[serde(default)]
+    top_rank: Option<usize>,
+}
+
+async fn from_factor_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Json(req): Json<FromFactorRequest>,
+) -> AppResult<Json<Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let factor_id = req.factor_id.trim().to_string();
+    if factor_id.is_empty() {
+        return Err(AppError::ValidationRequired);
+    }
+
+    // ① the factor's metadata (the builtin catalog, then the user's own).
+    let meta =
+        crate::services::strategy::generate::lookup_factor(&state.db, user_id, &factor_id).await?;
+
+    // ② the direction —— the request wins, the factor's metadata is the
+    //    fallback, and **unknown is refused** (a strategy that ranks by an
+    //    unknown direction has no meaning).
+    let direction = match req.direction.as_deref().map(str::trim) {
+        Some("high") => Some(crate::services::strategy::types::ScoreDirection::High),
+        Some("low") => Some(crate::services::strategy::types::ScoreDirection::Low),
+        Some(other) if !other.is_empty() => {
+            return Err(AppError::ValidationStrategyConfig(format!(
+                "未知的因子方向: {other}(可用: high/low)"
+            )))
+        }
+        _ => meta.direction,
+    };
+    let Some(direction) = direction else {
+        return Err(AppError::ValidationStrategyConfig(format!(
+            "因子 {factor_id} 的方向未知 —— 请指定方向（high/low）"
+        )));
+    };
+
+    // ③ the strategy engine must be able to materialise it.
+    if !crate::services::strategy::generate::engine_can_materialize(&factor_id) {
+        return Err(AppError::ValidationStrategyConfig(format!(
+            "因子 {factor_id} 不在策略引擎的可用列里 —— 生成出来的策略跑不起来"
+        )));
+    }
+
+    // ④ generate + save (write / verify / roll back).
+    let (outcome, slug) = crate::services::strategy::generate::generate_and_save(
+        &state.db,
+        &state.strategy_dir,
+        user_id,
+        &factor_id,
+        &meta.label,
+        direction,
+    )
+    .await?;
+
+    // The registry is rebuilt so the new source is picked up immediately.
+    let registry = crate::services::strategy::registry::Registry::load(&state.strategy_dir);
+    *state.strategies.write().await = registry;
+
+    let top_rank = req.top_rank.unwrap_or(20).clamp(1, 200);
+    let direction_text = match direction {
+        crate::services::strategy::types::ScoreDirection::High => "high",
+        crate::services::strategy::types::ScoreDirection::Low => "low",
+    };
+    Ok(Json(json!({
+        "slug": slug,
+        "code_path": outcome.code_path,
+        "code_sha256": outcome.code_sha256,
+        "execution_backend": outcome.execution_backend,
+        "factor_id": factor_id,
+        "label": meta.label,
+        "direction": direction_text,
+        "run_defaults": crate::services::strategy::generate::run_defaults(top_rank),
+        "mapping": [
+            "top_rank → 载体里的参数「取前几名」（默认 20）+ 回测的「最大持仓数」（默认 20）；两者一致时组合最干净",
+            "entry_score / exit_score → 本引擎的掩码是布尔的，没有分数阈值闸；这里的闸是**名次**（截面前 N 名入场、跌出前 N 出场）",
+        ],
+        "warnings": outcome.warnings,
+    })))
+}
+
+/// POST /api/v1/strategies/code/save -- write the carrier to disk.
+///
+/// The write / verify / roll back flow lives in
+/// services/strategy/code.rs; this handler only validates the request and
+/// serializes the answer.
+async fn save_code_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Json(req): Json<crate::services::strategy::code::SaveRequest>,
+) -> AppResult<Json<Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let outcome =
+        crate::services::strategy::code::save_code(&state.db, &state.strategy_dir, user_id, &req)
+            .await?;
+
+    // The registry is rebuilt so the new source is picked up immediately.
+    let registry = crate::services::strategy::registry::Registry::load(&state.strategy_dir);
+    *state.strategies.write().await = registry;
+
+    Ok(Json(json!({
+        "slug": outcome.slug,
+        "code_path": outcome.code_path,
+        "code_sha256": outcome.code_sha256,
+        "execution_backend": outcome.execution_backend,
+        "revision": outcome.revision,
+        "warnings": outcome.warnings,
+    })))
+}
+
+/// POST /api/v1/strategies/dry-run -- run the strategy once.
+///
+/// The **dynamic** check (方案 §7.6 的第 6 道闸): the source is executed on
+/// a one-row panel, so runtime errors surface here instead of in the
+/// screener.
+async fn dry_run_handler(
+    State(state): State<AppState>,
+    Json(req): Json<DryRunRequest>,
+) -> AppResult<Json<Value>> {
+    let outcome = crate::services::strategy::code::dry_run(
+        state.strategy_runtime.as_ref(),
+        &req.code,
+        req.params.unwrap_or_default(),
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(outcome).unwrap_or(Value::Null)))
+}
+
+/// The body of POST /api/v1/strategies/dry-run.
+#[derive(Debug, Deserialize)]
+pub struct DryRunRequest {
+    /// The .py source.
+    pub code: String,
+    /// The parameters to run with.
+    #[serde(default)]
+    pub params: Option<crate::services::strategy::types::Params>,
+}
+
+// ---------------------------------------------------------------------------
+// AI generation + publish (方案 §7.6 / §10.2)
+// ---------------------------------------------------------------------------
+
+/// POST /api/v1/strategies/ai/generate -- ask the model for a strategy.
+///
+/// The response is the **source**, not a saved file: the user reviews it
+/// and saves it through the code/save endpoint — the model never writes to
+/// disk on its own (the write / verify / roll back flow belongs to the
+/// save endpoint, §7.6).
+async fn ai_generate_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Json(req): Json<crate::services::strategy::ai_gen::GenerateRequest>,
+) -> AppResult<Json<Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let creds = crate::services::ai::load_ai_creds(&state, user_id).await?;
+    let outcome =
+        crate::services::strategy::ai_gen::generate(state.llm.as_ref(), &creds, &req).await?;
+    Ok(Json(serde_json::to_value(outcome).unwrap_or(Value::Null)))
+}
+
+/// POST /api/v1/strategies/:id/publish -- the human review gate.
+///
+/// The only way a strategy goes live (§7.6). Three preconditions: AI
+/// source + draft state, at least one successful run, and the sampling
+/// consistency check.
+async fn publish_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let registry = merged_registry(&state, user_id).await?;
+    let outcome = crate::services::strategy::publish::publish(
+        &state.db,
+        &registry,
+        state.strategy_runtime.as_ref(),
+        user_id,
+        &id,
+    )
+    .await?;
+
+    // The registry is rebuilt so the published source is picked up.
+    let rebuilt = crate::services::strategy::registry::Registry::load(&state.strategy_dir);
+    *state.strategies.write().await = rebuilt;
+
+    Ok(Json(serde_json::to_value(outcome).unwrap_or(Value::Null)))
 }

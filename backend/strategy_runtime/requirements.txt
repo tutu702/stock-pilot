@@ -1,0 +1,19 @@
+# The strategy runtime's dependencies (方案 §7.9.6).
+#
+# ★ polars 的版本**独立于** Rust 侧的 polars 0.49.1 —— 两侧是两个实现，
+#   所以「因子只在 Rust 侧算」这条纪律才成立（§7.2 第五条）。
+#   两边的版本都要写进 semantics_version，任一侧升级都要重跑抽样一致性校验。
+polars==1.44.1
+
+# The backtest engine (方案 §8.3 / §8.4).
+#
+# ★ AKQuant's engine core can **only** be driven from Python — the `mod engine`
+#   inside its crate is private, so the only public surface is the pyo3
+#   binding. The backtest therefore runs in a Python sidecar next to the
+#   strategy runtime, and this is the crate that provides the matching kernel
+#   (T+1 / 整手 / 涨跌停 / 费用 / 滑点).
+#
+# ★ The version is **pinned**: the engine's semantics are part of the
+#   evidence chain (§8.7) — an upgrade changes the matching behaviour and
+#   invalidates the stored reports.
+akquant==0.4.13

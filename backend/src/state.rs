@@ -42,6 +42,38 @@ ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS started_at timestamptz;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS finished_at timestamptz;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error text;
 ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS progress int NOT NULL DEFAULT 0;
+
+-- 方案 §8.9 的「修复 ③」+ §8.3.2 的列口径：
+--   ① backtest_tasks.strategy_id 放开 NOT NULL —— 文件注册表的 builtin 策略
+--      在 strategy 表里没有行，不放开就建不了任务。FK 保留（NULL 不触发）。
+--   ② strategy_ref jsonb —— {kind: "file"| "db", id}，文件策略的 id 是 .py 的 META.id。
+--   ③ daily_metrics 的 limit_up_price / limit_down_price —— AKQuant 的
+--      enforce_price_limit 从 bar 的额外**数值**列读涨跌停价，而库里同名的
+--      limit_up / limit_down 是**布尔**（「是否触及」）。语义不同、必须另起列。
+ALTER TABLE backtest_tasks ALTER COLUMN strategy_id DROP NOT NULL;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS strategy_ref jsonb;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS error_code varchar(48);
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS cancel_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS engine_id varchar(32) NOT NULL DEFAULT 'akquant';
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS lock_hash varchar(64);
+-- 方案 §8.10：参数优化 / 滚动样本外**共用** backtest_tasks 队列，靠 kind 区分；
+-- optimize_spec 存「搜了什么」（网格 / 目标 / 折）—— 少了它就无法复现。
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS kind varchar(16) NOT NULL DEFAULT 'backtest';
+ALTER TABLE backtest_tasks ADD COLUMN IF NOT EXISTS optimize_spec jsonb;
+ALTER TABLE daily_metrics ADD COLUMN IF NOT EXISTS limit_up_price numeric(12,4);
+ALTER TABLE daily_metrics ADD COLUMN IF NOT EXISTS limit_down_price numeric(12,4);
+ALTER TABLE backtest_reports ADD COLUMN IF NOT EXISTS spec_json jsonb;
+ALTER TABLE backtest_reports ADD COLUMN IF NOT EXISTS evidence_json jsonb;
+-- 因子归因（方案 §3.8 / §11.3）：盈利单与亏损单的入场信号日因子均值对比。
+--   NULL = 没算（历史结果没有这列）—— 前端据此显示「未接入」。
+ALTER TABLE backtest_reports ADD COLUMN IF NOT EXISTS attribution jsonb;
+-- 语义版本形如 `sp.cn.daily.v1+polars0.49.1-rust+polars1.x-python`（48 字符）
+-- —— varchar(32) 装不下，会在落库时炸。
+-- ★ `ADD COLUMN IF NOT EXISTS` 对**已存在**的列是空操作 —— 早先建过
+--   varchar(32) 的库必须再改一次列宽，否则补丁「跑了」但列还是窄的。
+ALTER TABLE backtest_reports ADD COLUMN IF NOT EXISTS semantics_version varchar(64);
+ALTER TABLE backtest_reports ALTER COLUMN semantics_version TYPE varchar(64);
+ALTER TABLE backtest_reports ADD COLUMN IF NOT EXISTS engine_id varchar(32) NOT NULL DEFAULT 'akquant';
 ALTER TABLE strategy   ADD COLUMN IF NOT EXISTS tags varchar(32)[] NOT NULL DEFAULT '{}';
 
 -- 数据源路由偏好(部署级)。dataset 是 Dataset 的 snake_case id, 共 10 档:
@@ -104,6 +136,23 @@ CREATE TABLE IF NOT EXISTS watchlist_import_log (
     created_at timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_import_log_user_created ON watchlist_import_log (user_id, created_at DESC);
+
+-- 信号库(方案 §7.1)—— 用户作用域的信号定义。内置信号是**文件**
+-- (data/signals/builtin/*.json), 不进表; 这里只建用户信号那张表。
+CREATE TABLE IF NOT EXISTS signal_defs (
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    signal_id   varchar(48) NOT NULL,
+    label       varchar(64) NOT NULL,
+    kind        varchar(16) NOT NULL DEFAULT 'both'
+                    CHECK (kind IN ('entry','exit','both')),
+    enabled     boolean     NOT NULL DEFAULT true,
+    expression  text        NOT NULL,
+    archived_at timestamptz,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, signal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_signal_defs_user ON signal_defs (user_id, updated_at DESC);
 
 -- strategy pool columns (idempotent — the pool grew tags, a slug and
 -- a wider set of categories)
@@ -242,6 +291,153 @@ DROP TRIGGER IF EXISTS watchlist_touch ON watchlist;
 CREATE TRIGGER watchlist_touch
     BEFORE UPDATE ON watchlist
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- ---------- adj_factor — 除权事件 + 后复权累积因子 (M1 数据地基) --------
+-- provider 契约给的是**单事件比值** ex_factor,累积链由消费方连乘后写回。
+CREATE TABLE IF NOT EXISTS adj_factor (
+    code        varchar(8)     NOT NULL,
+    trade_date  date           NOT NULL,
+    ex_factor   numeric(20,10) NOT NULL,
+    cum_factor  numeric(20,10) NOT NULL,
+    source      varchar(32)    NOT NULL DEFAULT 'tickflow',
+    updated_at  timestamptz    NOT NULL DEFAULT now(),
+    PRIMARY KEY (code, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_adj_factor_date ON adj_factor (trade_date);
+
+-- 回填审计:provider 会**静默丢弃**推不出的除权事件 —— 丢事件 != 缺行,
+-- 累积链少乘一段,qfq 价错但库里看起来有数据。
+CREATE TABLE IF NOT EXISTS adj_factor_sync_log (
+    id              bigserial   PRIMARY KEY,
+    code            varchar(8)  NOT NULL,
+    events_total    int         NOT NULL,
+    events_emitted  int         NOT NULL,
+    events_dropped  int         NOT NULL,
+    dropped_reasons jsonb       NOT NULL DEFAULT '[]'::jsonb,
+    source          varchar(32) NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_adj_factor_sync_log_code
+    ON adj_factor_sync_log (code, created_at DESC);
+
+-- ---------- dataset_revision — 数据代次 (缓存键 / 单飞键 / lock_hash) ------
+CREATE TABLE IF NOT EXISTS dataset_revision (
+    table_name  varchar(32) PRIMARY KEY,
+    revision    bigint      NOT NULL DEFAULT 1,
+    bumped_at   timestamptz NOT NULL DEFAULT now(),
+    bumped_by   varchar(64) NOT NULL DEFAULT ''
+);
+INSERT INTO dataset_revision (table_name) VALUES ('daily_bars'), ('daily_metrics'), ('adj_factor')
+    ON CONFLICT (table_name) DO NOTHING;
+
+-- ---------- factor_defs — 用户因子 (M3 表达式内核) -------------------------
+-- 与 init_db.sql 的 011 段同款(幂等)。内置目录因子不进表；用户因子一律
+-- custom/composite，formula_text 是 Polars 表达式子集的文本。
+CREATE TABLE IF NOT EXISTS factor_defs (
+    user_id        uuid         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id      varchar(48)  NOT NULL,
+    version        int          NOT NULL DEFAULT 1,
+    label          varchar(64)  NOT NULL,
+    group_key      varchar(32)  NOT NULL,
+    kind           varchar(16)  NOT NULL DEFAULT 'custom'
+                       CHECK (kind IN ('composite','custom')),
+    formula_text   text         NOT NULL,
+    lang           varchar(8)   NOT NULL DEFAULT 'polars' CHECK (lang = 'polars'),
+    direction      varchar(8)   NOT NULL DEFAULT 'unknown'
+                       CHECK (direction IN ('high','low','unknown')),
+    unit           varchar(16)  NOT NULL DEFAULT 'none',
+    status         varchar(16)  NOT NULL DEFAULT 'draft'
+                       CHECK (status IN ('draft','active','watch','retired')),
+    asset_types    text[]       NOT NULL DEFAULT '{stock}',
+    dependencies   text[]       NOT NULL DEFAULT '{}',
+    warmup_bars    int          NOT NULL DEFAULT 1,
+    pit            varchar(16)  NOT NULL DEFAULT 'none' CHECK (pit IN ('none','announce')),
+    components     jsonb,
+    tags           text[]       NOT NULL DEFAULT '{}',
+    archived_at    timestamptz,
+    created_at     timestamptz  NOT NULL DEFAULT now(),
+    updated_at     timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, factor_id)
+);
+CREATE INDEX IF NOT EXISTS idx_factor_defs_status ON factor_defs (user_id, status);
+
+-- 因子定义的历史版本 —— 公式变更留痕。
+CREATE TABLE IF NOT EXISTS factor_def_revisions (
+    id          bigserial   PRIMARY KEY,
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id   varchar(48) NOT NULL,
+    version     int         NOT NULL,
+    definition  jsonb       NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_factor_def_revisions
+    ON factor_def_revisions (user_id, factor_id, version DESC);
+
+-- ---------- factor_reports — 因子检验结论 (M6) ------------------------------
+-- 与 init_db.sql 同款(幂等)。只存**结论**(payload jsonb)，不存因子值。
+-- limitations 承载口径分歧：nw_lag: 1、horizon、executable_short: false。
+CREATE TABLE IF NOT EXISTS factor_reports (
+    id             uuid        PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id        uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    factor_id      varchar(48) NOT NULL,
+    factor_version int         NOT NULL DEFAULT 1,
+    asset_type     varchar(8)  NOT NULL DEFAULT 'stock',
+    start_date     date        NOT NULL,
+    end_date       date        NOT NULL,
+    horizon        int         NOT NULL DEFAULT 1,
+    rebalance      varchar(8)  NOT NULL DEFAULT 'daily',
+    n_groups       smallint    NOT NULL DEFAULT 5,
+    weighting      varchar(8)  NOT NULL DEFAULT 'equal',
+    payload        jsonb       NOT NULL,
+    fingerprint    varchar(64) NOT NULL,
+    limitations    text[]      NOT NULL DEFAULT '{}',
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_factor_reports_user
+    ON factor_reports (user_id, factor_id, created_at DESC);
+
+-- ---------- factor_report_tasks — 因子检验的异步任务队列 (M6) -----------
+-- 与 init_db.sql 同款(幂等)。状态机与 backtest_tasks 同构。
+CREATE TABLE IF NOT EXISTS factor_report_tasks (
+    id          uuid        PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind        varchar(32) NOT NULL DEFAULT 'factor_report',
+    status      varchar(16) NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued','running','success','failed','cancelled')),
+    progress    int         NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+    request     jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    result      jsonb,
+    error_code  varchar(48),
+    error       text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    started_at  timestamptz,
+    finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_factor_report_tasks_user
+    ON factor_report_tasks (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_factor_report_tasks_status
+    ON factor_report_tasks (status) WHERE status IN ('queued', 'running');
+
+
+-- ---------- strategy -- the .py carrier (M4) --------------------------------
+-- 与 init_db.sql 同款(幂等)。载体是 .py 文件:code_path 是相对 STRATEGY_DIR
+-- 的路径,code_sha256 是内容地址,execution_backend 决定入口函数。
+ALTER TABLE strategy ADD COLUMN IF NOT EXISTS code_path varchar(255);
+ALTER TABLE strategy ADD COLUMN IF NOT EXISTS code_sha256 varchar(64);
+ALTER TABLE strategy ADD COLUMN IF NOT EXISTS execution_backend varchar(16)
+    NOT NULL DEFAULT 'polars_expr';
+
+CREATE TABLE IF NOT EXISTS strategy_code_revisions (
+    id          bigserial   PRIMARY KEY,
+    strategy_id uuid        NOT NULL REFERENCES strategy (id) ON DELETE CASCADE,
+    version     int         NOT NULL,
+    code_sha256 varchar(64) NOT NULL,
+    code        text        NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_code_revisions
+    ON strategy_code_revisions (strategy_id, version DESC);
+
 "#;
 
 /// watchlist v2 data migration (do_once_block function).
@@ -369,6 +565,11 @@ pub struct AppStateInner {
     pub watchlist_import: Arc<crate::services::watchlist_import::WatchlistImportService>,
     /// Broadcast bus for live market events.
     pub market_bus: crate::routes::ws::MarketBroadcaster,
+    /// 「有人在看」的代码登记表 —— 采样器额外刷新它们并推进实时总线。
+    ///
+    /// ★ 全市场快照只覆盖 TOP_N(按涨跌幅排序) —— 自选股、冷门票进不去。
+    ///   个股分析页不再轮询个股详情接口 ⇒ 这些票的实时价只能靠这里补上。
+    pub hot_codes: crate::jobs::market_sampler::HotCodes,
     /// Per-user active connection registry for the WS gateway.
     pub ws_active: Arc<crate::routes::ws::ActiveConnections>,
     /// K-line cache hit/miss counters.
@@ -380,6 +581,33 @@ pub struct AppStateInner {
     pub strategies: Arc<tokio::sync::RwLock<crate::services::strategy::registry::Registry>>,
     /// Directory the strategy documents are loaded from.
     pub strategy_dir: std::path::PathBuf,
+    /// Directory the **signal library** is loaded from (方案 §7.1).
+    ///
+    /// ★ 内置信号是**文件**（`builtin/*.json`）；用户信号在 `signal_defs`
+    ///   表里，不在这个目录。
+    pub signal_dir: std::path::PathBuf,
+    /// The Python runtime that evaluates the `.py` strategy masks (§7.9).
+    ///
+    /// `DisabledRuntime` in tests and in deployments that have not enabled
+    /// the Python sidecar — every call then fails loudly with
+    /// `upstream.strategy_runtime` instead of silently matching nothing.
+    pub strategy_runtime: Arc<dyn crate::adapters::strategy_runtime::StrategyRuntime>,
+    /// The AKQuant backtest engine (方案 §8.3).
+    ///
+    /// The engine core is only reachable through Python, so the backtest
+    /// runs in a **Python sidecar** next to the strategy runtime. A missing
+    /// interpreter or a missing `akquant` install fails loudly — an empty
+    /// report would read as "the strategy did not trade".
+    /// The backtest engine — the **trait**, not the concrete adapter.
+    ///
+    /// ★ 契约的所有者是业务层（`services/backtest/engine.rs`，方案 §8.1）；
+    ///   `AppState` 只持有 trait object，换引擎不动任何调用方。
+    pub backtest_engine: Arc<dyn crate::services::backtest::engine::BacktestEngine>,
+    /// The in-memory store of the parameter-optimization results (§8.10).
+    ///
+    /// ★ 结果**只存内存**（TTL 5 分钟）+ 导出 CSV，**不落**
+    ///   backtest_reports —— 一次网格搜索几百行「结果」，落库就是污染。
+    pub optimize_store: Arc<crate::services::backtest::optimize_store::OptimizeStore>,
 }
 
 impl AppState {
@@ -484,6 +712,36 @@ impl AppState {
             crate::services::strategy::registry::Registry::load(&strategy_dir),
         ));
 
+        // The signal library lives on disk too (§7.1) — the **builtin**
+        // signals are files; the user's own signals live in `signal_defs`.
+        let signal_dir = config.signal_dir.clone();
+        crate::services::strategy::signal::init_builtin(&signal_dir);
+
+        // The Python runtime that evaluates the `.py` strategy masks (§7.9).
+        let strategy_runtime: Arc<dyn crate::adapters::strategy_runtime::StrategyRuntime> =
+            Arc::new(
+                crate::adapters::strategy_runtime::SubprocessRuntime::new(
+                    config.strategy_runtime_python.clone(),
+                    config.strategy_runtime_script.clone(),
+                )
+                .with_timeout(std::time::Duration::from_secs(
+                    config.strategy_runtime_timeout_secs,
+                )),
+            );
+
+        // The AKQuant backtest engine (§8.3) — a Python sidecar next to
+        // the strategy runtime. The engine core can only be driven from
+        // Python, so this is the same kind of subprocess boundary.
+        let backtest_engine = Arc::new(
+            crate::adapters::akquant::AkquantEngine::new(
+                config.backtest_engine_python.clone(),
+                config.backtest_engine_script.clone(),
+            )
+            .with_timeout(std::time::Duration::from_secs(
+                config.backtest_engine_timeout_secs,
+            )),
+        );
+
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
@@ -492,6 +750,7 @@ impl AppState {
                 providers,
                 data_sources,
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
+                hot_codes: crate::jobs::market_sampler::new_hot_codes(),
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles,
                 instruments,
@@ -502,6 +761,13 @@ impl AppState {
                 llm: crate::adapters::llm::provider_from_env(),
                 strategies,
                 strategy_dir,
+                signal_dir,
+                strategy_runtime,
+                backtest_engine,
+                // ★ 优化结果只存内存（TTL 5 分钟）—— 进程级共享（§8.10）。
+                optimize_store: Arc::new(
+                    crate::services::backtest::optimize_store::OptimizeStore::new(),
+                ),
             }),
         })
     }
@@ -546,6 +812,7 @@ impl AppState {
                 providers,
                 data_sources,
                 quotes: crate::jobs::market_sampler::new_quote_cache(),
+                hot_codes: crate::jobs::market_sampler::new_hot_codes(),
 
                 market_health: Arc::new(AtomicMarketHealth::new()),
                 profiles: Arc::new(dashmap::DashMap::new()),
@@ -585,6 +852,15 @@ impl AppState {
                     crate::services::strategy::registry::Registry::default(),
                 )),
                 strategy_dir: std::path::PathBuf::from("data/strategies"),
+                signal_dir: std::path::PathBuf::from("data/signals"),
+                strategy_runtime: Arc::new(crate::adapters::strategy_runtime::DisabledRuntime),
+                optimize_store: Arc::new(
+                    crate::services::backtest::optimize_store::OptimizeStore::new(),
+                ),
+                backtest_engine: Arc::new(crate::adapters::akquant::AkquantEngine::new(
+                    "python3",
+                    "strategy_runtime/akquant_engine.py",
+                )),
             }),
         }
     }
@@ -631,7 +907,15 @@ impl AppConfig {
             feature_ai: true,
             feature_backtest: true,
             feature_recap: true,
+            backtest_lookahead_audit: true,
             strategy_dir: std::path::PathBuf::from("data/strategies"),
+            signal_dir: std::path::PathBuf::from("data/signals"),
+            strategy_runtime_python: "python3".to_string(),
+            strategy_runtime_script: std::path::PathBuf::from("strategy_runtime/runtime.py"),
+            strategy_runtime_timeout_secs: 30,
+            backtest_engine_python: "python3".to_string(),
+            backtest_engine_script: std::path::PathBuf::from("strategy_runtime/akquant_engine.py"),
+            backtest_engine_timeout_secs: 300,
             env: "test".into(),
         }
     }

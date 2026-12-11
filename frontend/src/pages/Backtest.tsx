@@ -24,28 +24,50 @@
  * usable once Issue #16 ships.
  */
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+
+import { useBacktestRun } from '../hooks/useBacktestRun';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import { ApiError } from '../api/error';
 import {
+  auditHeadline,
+  auditVerdict,
+  exitReasonLabel,
+  heatmapBg,
+  heatmapFg,
+  limitationLabel,
+} from '../lib/backtestEvidence';
+import {
   BACKTEST_DEFAULTS,
+  BacktestAttribution,
+  BacktestEvidence,
   BacktestParamSchema,
   BacktestRequest,
   BacktestStrategy,
   BacktestReport,
   BacktestStatus,
+  BacktestSymbolSummary,
+  PriceBasis,
   backtestApi,
   exportBacktestPdf,
   validateBacktest,
 } from '../api/backtest';
 import styles from './Backtest.module.css';
 
-const POLL_INTERVAL_MS = 1000;
+
+/** The trades table page size —— 「成交明细」是全量分页（§11.3）。 */
+const TRADES_PAGE_SIZE = 50;
+
+/** The kind labels in the history table（方案 §8.10）。 */
+const KIND_LABEL: Record<string, string> = {
+  backtest: '回测',
+  optimize: '参数优化',
+  walk_forward: '样本外',
+};
 
 export default function BacktestPage() {
-  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const presetStrategyId = searchParams.get('strategy');
   const presetParamsRaw = presetStrategyId
@@ -74,6 +96,7 @@ export default function BacktestPage() {
   const [error, setError] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
 
   // Strategy list — drives the strategy dropdown + the dynamic
   // params form (Issue #23 strategyApi reuses this).
@@ -88,23 +111,24 @@ export default function BacktestPage() {
   }, [strategies.error]);
 
   // ── Task polling ──────────────────────────────────────────────────
-  const task = useQuery({
-    queryKey: ['backtest', activeTaskId],
-    queryFn: () => backtestApi.status(activeTaskId!),
-    enabled: Boolean(activeTaskId),
-    refetchInterval: (q) => {
-      const status = q.state.data?.task.status;
-      if (status === 'queued' || status === 'running') return POLL_INTERVAL_MS;
-      return false;
-    },
-  });
+  // The polling rule lives in one hook (方案 §11.1) — the optimize page
+  // runs the same tasks and must not carry a second copy of the rule.
+  const task = useBacktestRun(activeTaskId);
 
-  // Sync form.strategy_id when user picks a strategy (also pulls
-  // the schema so the dynamic params form can render).
+  // Sync the picked strategy (also pulls the schema so the dynamic
+  // params form can render).
+  //
+  // ★ The reference travels with the pick: a **file** strategy has no row
+  //   in the `strategy` table, so `strategy_id` alone cannot address it
+  //   (方案 §8.9 的「修复 ③」).
   const onPickStrategy = (id: string) => {
     setStrategyId(id);
-    setForm((prev) => ({ ...prev, strategy_id: id }));
     const s = strategies.data?.items.find((x) => x.id === id);
+    setForm((prev) => ({
+      ...prev,
+      strategy_id: s?.ref.kind === 'db' ? s.ref.id : null,
+      strategy_ref: s?.ref,
+    }));
     if (s) {
       // Apply defaults from params_schema if no preset values.
       setParams((prev) => {
@@ -129,9 +153,11 @@ export default function BacktestPage() {
   const onRun = (e?: FormEvent) => {
     e?.preventDefault();
     setError(null);
+    // ★ `form` already carries the right reference (the dropdown id is
+    //   NOT the DB uuid for a file strategy — sending it as `strategy_id`
+    //   would make the whole request fail to deserialize).
     const next: BacktestRequest = {
       ...form,
-      strategy_id: strategyId,
       params,
     };
     const v = validateBacktest(next);
@@ -172,6 +198,14 @@ export default function BacktestPage() {
         </div>
       )}
 
+      <div className={styles.modeLinks}>
+        {/* M7 —— 参数优化与滚动样本外（方案 §8.10）是一张**独立的页**：
+            它要跑很多次回测，混在回测页里会把那页撑爆。 */}
+        <Link to="/optimize" className={styles.modeLink} data-testid="backtest-to-optimize">
+          参数优化 / 滚动样本外 →
+        </Link>
+      </div>
+
       <ConfigPanel
         strategies={strategyList}
         strategyId={strategyId}
@@ -182,19 +216,19 @@ export default function BacktestPage() {
         form={form}
         onChange={setForm}
         error={error}
-        isRunning={task.data?.task.status === 'queued' || task.data?.task.status === 'running'}
+        isRunning={task.isRunning}
         onRun={onRun}
       />
 
       <ReportPanel
-        status={task.data?.task.status ?? null}
-        progress={task.data?.task.progress ?? 0}
-        report={task.data?.report ?? null}
+        status={task.task?.status ?? null}
+        progress={task.task?.progress ?? 0}
+        report={task.envelope?.report ?? null}
         isError={task.isError}
         onRetry={() => task.refetch()}
         onCopy={() => setCopyModalOpen(true)}
         onExportPdf={onExportPdf}
-        canExport={task.data?.task.status === 'success'}
+        canExport={task.task?.status === 'success'}
       />
 
       {copyModalOpen && (
@@ -203,17 +237,141 @@ export default function BacktestPage() {
           onCancel={() => setCopyModalOpen(false)}
           onConfirm={(newName) => {
             setCopyModalOpen(false);
-            // "复制为新回测" — keeps the form but bumps the strategy
-            // label; the page rerenders with the new name. A full
-            // "save as new task" endpoint is Issue #16 territory; for
-            // now we expose the configuration diff so the user can
-            // re-submit.
-            alert(`已复制配置：\n策略：${currentStrategy?.name ?? strategyId}\n名称：${newName}`);
-            queryClient.invalidateQueries({ queryKey: ['backtest'] });
+            // ★ 「复制为新回测」**不是 alert 桩**（方案 §11.4）：复制 =
+            //   保留整份配置、清掉当前结果，让用户改完参数直接再跑一次。
+            //   后端没有「另存为新任务」的端点（回测任务由「运行」创建），
+            //   所以副本是**本地的一份配置** —— 名字只作为用户的标识。
+            setActiveTaskId(null);
+            setCopyNotice(
+              `已复制配置「${newName}」（策略：${currentStrategy?.name ?? strategyId}）—— 可改参数后直接重新运行`,
+            );
           }}
         />
       )}
+
+      {copyNotice && (
+        <div className={styles.copyNotice} data-testid="copy-notice">
+          {copyNotice}
+        </div>
+      )}
+
+      <HistoryPanel activeTaskId={activeTaskId} onOpen={setActiveTaskId} />
     </div>
+  );
+}
+
+/**
+ * The run history (方案 §11.4) —— 「回测历史 list / delete 已有 API
+ * 封装但无 UI」。
+ *
+ * ★ 点一行 = 打开那次回测（任务 id 就是路由参数）；删除**不可逆**，
+ *   所以走二次确认，不做「点一下就没了」。
+ */
+function HistoryPanel({
+  activeTaskId,
+  onOpen,
+}: {
+  activeTaskId: string | null;
+  onOpen: (taskId: string) => void;
+}) {
+  const [page, setPage] = useState(0);
+  const history = useQuery({
+    queryKey: ['backtest', 'history', page],
+    queryFn: () => backtestApi.list({ page: page + 1, page_size: 10 }),
+  });
+  const removeMutation = useMutation({
+    mutationFn: (id: string) => backtestApi.remove(id),
+    onSuccess: () => {
+      history.refetch();
+    },
+  });
+
+  const items = history.data?.items ?? [];
+  const total = history.data?.total ?? 0;
+
+  return (
+    <section className={styles.history} data-testid="backtest-history">
+      <div className={styles.historyHead}>
+        <span className={styles.sectionTitle}>回测历史（{total}）</span>
+        <div className={styles.historyPager}>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page === 0}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => setPage((p) => p + 1)}
+            disabled={(page + 1) * 10 >= total}
+          >
+            下一页
+          </button>
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <div className={styles.historyEmpty}>还没有回测记录。</div>
+      ) : (
+        <table className={styles.dataTable}>
+          <thead>
+            <tr>
+              <th>创建时间</th>
+              <th>类型</th>
+              <th>区间</th>
+              <th>状态</th>
+              <th>运行指纹</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr
+                key={item.id}
+                className={item.id === activeTaskId ? styles.historyActive : undefined}
+              >
+                <td>
+                  <button
+                    type="button"
+                    className={styles.linkBtn}
+                    onClick={() => onOpen(item.id)}
+                  >
+                    {item.created_at.replace('T', ' ').slice(0, 19)}
+                  </button>
+                </td>
+                <td>
+                  <span className={styles.kindBadge}>{KIND_LABEL[item.kind] ?? item.kind}</span>
+                </td>
+                <td>
+                  {item.start_date} → {item.end_date}
+                </td>
+                <td>{item.status}</td>
+                <td title={item.lock_hash ?? undefined}>
+                  {item.lock_hash ? `${item.lock_hash.slice(0, 12)}…` : '—'}
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className={styles.toolbarBtn}
+                    onClick={() => {
+                      if (window.confirm('删除这条回测记录？该操作不可撤销。')) {
+                        removeMutation.mutate(item.id);
+                      }
+                    }}
+                    data-testid={`delete-${item.id}`}
+                  >
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 
@@ -246,10 +404,10 @@ function ConfigPanel({
   isRunning: boolean;
   onRun: (e?: FormEvent) => void;
 }) {
-  // The strategies of the file-based engine cannot be backtested yet —
-  // the backtest engine still reads the legacy condition trees.
+  // ★ 文件策略与 DB 策略**都能**回测（方案 §8.9 的「修复 ③」）——
+  //   旧的 `format !== 'engine'` 禁用标记随之取消。
   const current = strategies.find((s) => s.id === strategyId);
-  const runnable = !current || current.format !== 'engine';
+  const runnable = true;
 
   return (
     <form
@@ -306,8 +464,8 @@ function ConfigPanel({
           <input
             type="date"
             className={styles.input}
-            value={form.end_date}
-            onChange={(e) => onChange({ ...form, end_date: e.target.value })}
+            value={form.start_date}
+            onChange={(e) => onChange({ ...form, start_date: e.target.value })}
             data-testid="start-date"
             style={{ flex: 1 }}
           />
@@ -321,6 +479,43 @@ function ConfigPanel({
           />
         </div>
         <span className={styles.paramHint}>起止 ≤ 5 年（SPEC §4.8）</span>
+      </div>
+
+      <div className={styles.section}>
+        <span className={styles.sectionTitle}>价格口径</span>
+        <select
+          className={styles.select}
+          value={form.price_basis}
+          onChange={(e) =>
+            onChange({ ...form, price_basis: e.target.value as PriceBasis })
+          }
+          data-testid="price-basis"
+        >
+          <option value="qfq">前复权（默认）</option>
+          <option value="hfq">后复权</option>
+          <option value="raw">不复权</option>
+        </select>
+        <span className={styles.paramHint}>
+          信号（因子 / 掩码）用复权连续价，撮合与费用一律用原始价。
+        </span>
+        {form.price_basis === 'qfq' && (
+          <div className={styles.anchorRow}>
+            <span className={styles.paramHint}>锚点</span>
+            <input
+              type="date"
+              className={styles.input}
+              value={form.price_anchor_date ?? ''}
+              onChange={(e) =>
+                onChange({
+                  ...form,
+                  price_anchor_date: e.target.value || null,
+                })
+              }
+              data-testid="price-anchor"
+            />
+            <span className={styles.paramHint}>留空 = 区间末日</span>
+          </div>
+        )}
       </div>
 
       <div className={styles.section}>
@@ -443,6 +638,24 @@ function ConfigPanel({
             step="0.05"
             onChange={(v) => onChange({ ...form, take_profit_pct: v })}
             testId="take-profit-pct"
+          />
+          <NumberField
+            label="移动止损"
+            value={form.trailing_stop_pct}
+            min={0}
+            max={0.5}
+            step="0.01"
+            onChange={(v) => onChange({ ...form, trailing_stop_pct: v })}
+            testId="trailing-stop-pct"
+          />
+          <NumberField
+            label="最长持有（交易日）"
+            value={String(form.max_hold_days)}
+            min={0}
+            max={500}
+            step="1"
+            onChange={(v) => onChange({ ...form, max_hold_days: parseInt(v, 10) || 0 })}
+            testId="max-hold-days"
           />
           <NumberField
             label="持股数"
@@ -641,6 +854,22 @@ function ReportPanel({
   );
 }
 
+/**
+ * The tabs of the report view（方案 §11.3 的「回测结果」行）。
+ *
+ * ★ 四个 tab：净值与回撤 · 成交明细 · 分标的 · 因子归因。
+ *   证据链（口径说明 / 前视警报）**常驻在 tab 之上** —— 它不是某个
+ *   tab 的内容，是这份结果的**前提**。
+ */
+const REPORT_TABS = [
+  { id: 'equity', label: '净值与回撤' },
+  { id: 'trades', label: '成交明细' },
+  { id: 'symbols', label: '分标的' },
+  { id: 'attribution', label: '因子归因' },
+] as const;
+
+type ReportTab = (typeof REPORT_TABS)[number]['id'];
+
 function ReportView({
   report,
   onCopy,
@@ -652,6 +881,7 @@ function ReportView({
   onExportPdf: () => void;
   canExport: boolean;
 }) {
+  const [tab, setTab] = useState<ReportTab>('equity');
   return (
     <>
       <div className={styles.toolbar}>
@@ -672,7 +902,7 @@ function ReportView({
       <div className={styles.overviewGrid} data-testid="metrics-overview">
         <MetricCard label="累计收益" value={report.metrics.total_return} format="pct-signed" />
         <MetricCard label="年化" value={report.metrics.annualized} format="pct-signed" />
-        <MetricCard label="最大回撤" value={report.metrics.max_drawdown} format="pct" />
+        <MetricCard label="最大回撤" value={report.metrics.max_drawdown} format="pct-signed" />
         <MetricCard label="夏普" value={report.metrics.sharpe} />
         <MetricCard label="胜率" value={report.metrics.win_rate} format="pct" />
         <MetricCard label="交易次数" value={String(report.metrics.trade_count)} integer />
@@ -683,16 +913,268 @@ function ReportView({
         />
         <MetricCard label="Alpha" value={report.metrics.alpha} format="pct-signed" />
         <MetricCard label="平均持仓天数" value={report.metrics.avg_holding_days.toFixed(1)} />
+        {/* ★ 蒙卡回撤（自助法，种子写死 ⇒ 可复现）—— 方案 §11.3 的指标卡。 */}
+        <MetricCard
+          label="蒙卡回撤 p50"
+          value={report.metrics.mc_dd_p50 ?? '—'}
+          format={report.metrics.mc_dd_p50 ? 'pct-signed' : undefined}
+        />
+        <MetricCard
+          label="蒙卡回撤 p95"
+          value={report.metrics.mc_dd_p95 ?? '—'}
+          format={report.metrics.mc_dd_p95 ? 'pct-signed' : undefined}
+        />
       </div>
 
-      <EquityCurve points={report.equity_curve} />
+      <EvidencePanel evidence={report.evidence} />
 
-      <Heatmap data={report.heatmap} />
+      <div className={styles.tabBar} role="tablist" data-testid="report-tabs">
+        {REPORT_TABS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === entry.id}
+            className={
+              tab === entry.id
+                ? `${styles.tabBtn} ${styles.tabBtnActive}`
+                : styles.tabBtn
+            }
+            onClick={() => setTab(entry.id)}
+            data-testid={`report-tab-${entry.id}`}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </div>
 
-      <TradesTable trades={report.trades} />
+      {tab === 'equity' && (
+        <div className={styles.tabPanel} role="tabpanel" data-testid="report-panel-equity">
+          <EquityCurve points={report.equity_curve} />
+          <Heatmap data={report.heatmap} />
+          <Holdings summary={report.holdings_summary} />
+        </div>
+      )}
 
-      <Holdings summary={report.holdings_summary} />
+      {tab === 'trades' && (
+        <div className={styles.tabPanel} role="tabpanel" data-testid="report-panel-trades">
+          <TradesTable trades={report.trades} />
+        </div>
+      )}
+
+      {tab === 'symbols' && (
+        <div className={styles.tabPanel} role="tabpanel" data-testid="report-panel-symbols">
+          <SymbolBreakdown symbols={report.holdings_summary.by_symbol ?? []} />
+        </div>
+      )}
+
+      {tab === 'attribution' && (
+        <div className={styles.tabPanel} role="tabpanel" data-testid="report-panel-attribution">
+          <AttributionPanel attribution={report.attribution} />
+        </div>
+      )}
     </>
+  );
+}
+
+/**
+ * The per-instrument breakdown —— 「分标的」tab（方案 §11.3）。
+ *
+ * ★ 口径在 Rust 侧算好（`metrics::by_symbol`）：笔数、胜率、持仓天数与
+ *   指标卡的胜率**同源**（同一份配对），前端不再自己判胜负。
+ */
+function SymbolBreakdown({ symbols }: { symbols: BacktestSymbolSummary[] }) {
+  return (
+    <div className={styles.tablePanel} data-testid="symbols-panel">
+      <h3>分标的（{symbols.length} 只）</h3>
+      {symbols.length === 0 ? (
+        <div className={styles.emptyHint}>没有已平仓的记录 —— 分标的至少要有一笔平仓。</div>
+      ) : (
+        <table className={styles.dataTable}>
+          <thead>
+            <tr>
+              <th>代码</th>
+              <th>平仓笔数</th>
+              <th>胜率</th>
+              <th>净盈亏</th>
+              <th>平均持仓天数</th>
+            </tr>
+          </thead>
+          <tbody>
+            {symbols.map((row) => (
+              <tr key={row.code}>
+                <td>{row.code}</td>
+                <td className={styles.numCol}>{row.trades}</td>
+                <td className={styles.numCol}>{(row.win_rate * 100).toFixed(1)}%</td>
+                <td
+                  className={`${styles.numCol} ${toneClass(toneFor(String(row.pnl), 'pct-signed'), styles)}`}
+                >
+                  {row.pnl.toFixed(2)}
+                </td>
+                <td className={styles.numCol}>{row.avg_holding_days.toFixed(1)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The factor attribution —— 「因子归因」tab（方案 §3.8 / §11.3）。
+ *
+ * ★ 对比**盈利单与亏损单入场信号日**的因子均值：胜/亏的判据与指标卡的
+ *   胜率同源（Rust 侧的同一份配对），两边对得上。
+ * ★ 差值用红涨绿跌（`--up` / `--down`）：正值偏利好盈利单。
+ */
+function AttributionPanel({ attribution }: { attribution?: BacktestAttribution }) {
+  if (!attribution) {
+    return (
+      <div className={styles.tablePanel} data-testid="attribution-panel">
+        <h3>因子归因</h3>
+        <div className={styles.emptyHint}>
+          这份结果没有归因数据 —— 历史回测没有这一列（不是「归因结果为空」）。
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={styles.tablePanel} data-testid="attribution-panel">
+      <h3>因子归因（盈利单 {attribution.wins} 笔 · 亏损单 {attribution.losses} 笔）</h3>
+      <div className={styles.emptyHint}>
+        对比盈利单与亏损单**入场信号日**的因子均值 —— 因子值来自入场候选快照，零额外计算。
+      </div>
+      {attribution.factors.length === 0 ? (
+        <div className={styles.emptyHint}>没有可归因的因子。</div>
+      ) : (
+        <table className={styles.dataTable}>
+          <thead>
+            <tr>
+              <th>因子</th>
+              <th>盈利单均值</th>
+              <th>亏损单均值</th>
+              <th>差值</th>
+              <th>样本</th>
+            </tr>
+          </thead>
+          <tbody>
+            {attribution.factors.map((row) => (
+              <tr key={row.factor}>
+                <td>{row.factor}</td>
+                <td className={styles.numCol}>{row.win_mean ?? '—'}</td>
+                <td className={styles.numCol}>{row.loss_mean ?? '—'}</td>
+                <td
+                  className={`${styles.numCol} ${toneClass(toneFor(row.delta ?? '0', 'pct-signed'), styles)}`}
+                >
+                  {row.delta ?? '—'}
+                </td>
+                <td className={styles.numCol}>{row.samples}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {attribution.skipped.length > 0 && (
+        <ul className={styles.skippedList} data-testid="attribution-skipped">
+          {attribution.skipped.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The evidence chain (方案 §8.7) —— 前视审计、口径说明与运行指纹。
+ *
+ * ★ 前视审计没通过 = **红条常驻**：后端把结果标成
+ *   `suspected_lookahead`，前端必须把它显示出来 —— 一条被藏起来的
+ *   前视警报等于没有警报。
+ * ★ `limitations` 是**硬约定**：口径不全就该说出来，而不是让人
+ *   以为「基准收益是 0」是因为策略没赚钱。
+ */
+function EvidencePanel({ evidence }: { evidence?: BacktestEvidence }) {
+  if (!evidence) return null;
+  const audit = evidence.lookahead_audit;
+  const limitations = evidence.limitations ?? [];
+  if (!audit && limitations.length === 0 && !evidence.lock_hash) return null;
+
+  const verdict = auditVerdict(audit);
+  const suspicious = verdict === 'warn';
+
+  return (
+    <section className={styles.evidence} data-testid="evidence-panel">
+      {suspicious && (
+        <div className={styles.evidenceDanger} data-testid="lookahead-warning">
+          <strong>{auditHeadline(audit)}</strong>
+          <div>
+            前视审计没有通过：截点之前的逐日净值在截断 / 扰动重跑后发生了变化。
+            这份回测的结果不可直接采信，请先看策略的因子是否用到了未来数据。
+          </div>
+          {audit?.failures.map((reason) => (
+            <div key={reason} className={styles.evidenceReason}>
+              · {reason}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {audit && !suspicious && (
+        <div className={styles.evidenceOk} data-testid="lookahead-ok">
+          {auditHeadline(audit)}
+        </div>
+      )}
+
+      {audit && audit.checkpoints.length > 0 && (
+        <div className={styles.evidenceTableWrap}>
+          <table className={styles.evidenceTable}>
+            <thead>
+              <tr>
+                <th>截点</th>
+                <th>截断重跑</th>
+                <th>扰动重跑</th>
+                <th>扰动有效</th>
+                <th>可复现</th>
+              </tr>
+            </thead>
+            <tbody>
+              {audit.checkpoints.map((checkpoint) => (
+                <tr key={checkpoint.date}>
+                  <td>{checkpoint.date}</td>
+                  <td>{checkpoint.truncated_match ? '通过' : '未通过'}</td>
+                  <td>{checkpoint.perturbed_stable ? '通过' : '未通过'}</td>
+                  <td>{checkpoint.perturbed_effective ? '有效' : '空对照'}</td>
+                  <td>{checkpoint.repeat_match ? '一致' : '不一致'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {limitations.length > 0 && (
+        <div className={styles.evidenceLimits}>
+          <div className={styles.evidenceTitle}>口径说明（limitations）</div>
+          <ul className={styles.evidenceList}>
+            {limitations.map((item) => (
+              <li key={item} title={item}>
+                {limitationLabel(item)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className={styles.evidenceMeta}>
+        {evidence.semantics_version && <span>口径版本 {evidence.semantics_version}</span>}
+        {evidence.engine_version && <span>引擎 {evidence.engine_version}</span>}
+        {evidence.lock_hash && (
+          <span title="同 lock_hash ⇒ 同一次运行">运行指纹 {evidence.lock_hash.slice(0, 12)}…</span>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -728,6 +1210,7 @@ function MetricCard({
 function EquityCurve({ points }: { points: { ts: string; equity: string; benchmark: string }[] }) {
   const ref = useRef<SVGSVGElement | null>(null);
   const size = useChartSize(ref);
+  const [hover, setHover] = useState<number | null>(null);
 
   if (points.length < 2) {
     return (
@@ -754,12 +1237,56 @@ function EquityCurve({ points }: { points: { ts: string; equity: string; benchma
     .map((_p, i) => `${i === 0 ? 'M' : 'L'}${sx(xs[i]).toFixed(2)},${sy(benchs[i]).toFixed(2)}`)
     .join(' ');
 
+  // ★ 坐标轴与 tooltip（方案 §11.4）：一条没有刻度的曲线没法读 ——
+  //   「涨了多少」与「什么时候涨的」是回测结果的第一眼信息。
+  const yTicks = [maxY, (maxY + minY) / 2, minY];
+  const xTicks = [points[0], points[Math.floor(points.length / 2)], points[points.length - 1]];
+
+  const onMove = (event: React.MouseEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    // The nearest point by the x axis — the curve is monotonic in time.
+    let nearest = 0;
+    let best = Infinity;
+    points.forEach((_p, i) => {
+      const distance = Math.abs(sx(xs[i]) - x);
+      if (distance < best) {
+        best = distance;
+        nearest = i;
+      }
+    });
+    setHover(nearest);
+  };
+
   return (
     <div className={styles.chartPanel}>
       <h3>资金曲线 vs 基准</h3>
-      <svg ref={ref} className={styles.equityChart} data-testid="equity-chart">
+      <svg
+        ref={ref}
+        className={styles.equityChart}
+        data-testid="equity-chart"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHover(null)}
+      >
         {size.w > 0 && (
           <>
+            {/* The y axis — the value scale. */}
+            {yTicks.map((tick) => (
+              <g key={`y-${tick}`}>
+                <line
+                  x1={16}
+                  x2={size.w - 16}
+                  y1={sy(tick)}
+                  y2={sy(tick)}
+                  stroke="var(--border-color)"
+                  strokeWidth={1}
+                  strokeDasharray="2 4"
+                />
+                <text x={4} y={sy(tick) + 4} className={styles.axisLabel}>
+                  {tick.toFixed(0)}
+                </text>
+              </g>
+            ))}
             <path d={eqPath} stroke="var(--color-primary-500)" strokeWidth={2} fill="none" />
             <path
               d={bnPath}
@@ -768,9 +1295,35 @@ function EquityCurve({ points }: { points: { ts: string; equity: string; benchma
               fill="none"
               strokeDasharray="4 4"
             />
+            {/* The hovered point + its crosshair. */}
+            {hover !== null && (
+              <g data-testid="equity-crosshair">
+                <line
+                  x1={sx(xs[hover])}
+                  x2={sx(xs[hover])}
+                  y1={16}
+                  y2={size.h - 16}
+                  stroke="var(--border-color)"
+                  strokeWidth={1}
+                />
+                <circle cx={sx(xs[hover])} cy={sy(equities[hover])} r={3.5} fill="var(--color-primary-500)" />
+              </g>
+            )}
           </>
         )}
       </svg>
+      {hover !== null && (
+        <div className={styles.chartTooltip} data-testid="equity-tooltip">
+          <span>{points[hover].ts}</span>
+          <span>策略 {points[hover].equity}</span>
+          <span>基准 {points[hover].benchmark}</span>
+        </div>
+      )}
+      <div className={styles.chartAxis}>
+        {xTicks.map((point, i) => (
+          <span key={`x-${i}-${point.ts}`}>{point.ts}</span>
+        ))}
+      </div>
       <div className={styles.chartLegend}>
         <span>
           <span className={styles.legendDot} style={{ background: 'var(--color-primary-500)' }} /> 策略
@@ -797,10 +1350,8 @@ function Heatmap({ data }: { data: Record<string, Record<string, string>> }) {
           </div>
         ))}
         {years.map((y) => (
-          <>
-            <div key={`${y}-label`} className={styles.heatmapLabel}>
-              {y}
-            </div>
+          <Fragment key={y}>
+            <div className={styles.heatmapLabel}>{y}</div>
             {months.map((m) => {
               const raw = data[y]?.[m];
               if (raw === undefined) {
@@ -812,31 +1363,67 @@ function Heatmap({ data }: { data: Record<string, Record<string, string>> }) {
                 <div
                   key={`${y}-${m}`}
                   className={styles.heatmapCell}
-                  style={{ background: bg, color: Math.abs(v) > 0.05 ? '#fff' : 'var(--body-text)' }}
+                  style={{
+                    background: bg,
+                    color: heatmapFg(v),
+                  }}
                   title={`${y}-${m}: ${raw}`}
                 >
                   {raw}
                 </div>
               );
             })}
-          </>
+          </Fragment>
         ))}
       </div>
     </div>
   );
 }
 
+/**
+ * The trades —— 「成交明细」tab（方案 §11.3：**全量分页**，不止 50 笔）。
+ */
 function TradesTable({ trades }: { trades: BacktestReport['trades'] }) {
-  const recent = trades.slice(0, 50);
+  const [page, setPage] = useState(0);
+  const pageSize = TRADES_PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(trades.length / pageSize));
+  const current = Math.min(page, pages - 1);
+  const rows = trades.slice(current * pageSize, (current + 1) * pageSize);
   return (
     <div className={styles.tablePanel} data-testid="trades-table">
-      <h3>交易明细（最近 50 条）</h3>
+      <div className={styles.tableHead}>
+        <h3>成交明细（{trades.length} 笔）</h3>
+        <div className={styles.pager}>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => setPage(current - 1)}
+            disabled={current === 0}
+            data-testid="trades-prev"
+          >
+            上一页
+          </button>
+          <span className={styles.pagerLabel} data-testid="trades-page">
+            第 {current + 1} / {pages} 页
+          </span>
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={() => setPage(current + 1)}
+            disabled={current >= pages - 1}
+            data-testid="trades-next"
+          >
+            下一页
+          </button>
+        </div>
+      </div>
       <table className={styles.dataTable}>
         <thead>
           <tr>
             <th>时间</th>
             <th>代码</th>
             <th>方向</th>
+              <th>出场原因</th>
             <th>价格</th>
             <th>数量</th>
             <th>盈亏</th>
@@ -844,11 +1431,12 @@ function TradesTable({ trades }: { trades: BacktestReport['trades'] }) {
           </tr>
         </thead>
         <tbody>
-          {recent.map((t, i) => (
+          {rows.map((t, i) => (
             <tr key={i}>
               <td>{t.ts}</td>
               <td>{t.code}</td>
               <td>{t.side === 'buy' ? '买入' : '卖出'}</td>
+                <td>{exitReasonLabel(t.exit_reason)}</td>
               <td className={styles.numCol}>{t.price}</td>
               <td className={styles.numCol}>{t.qty}</td>
               <td
@@ -1018,15 +1606,3 @@ function formatSignedPercent(raw: string): string {
 
 /** Map a monthly return (-1..1) to a background colour using A-share
  *  red-up / green-down. Saturation grows with magnitude. */
-function heatmapBg(v: number): string {
-  if (v === 0 || !Number.isFinite(v)) return 'var(--surface-bg)';
-  // Clamp to ±0.2 (20%) so a freak 80% month doesn't dominate.
-  const clamped = Math.max(-0.2, Math.min(0.2, v));
-  const intensity = Math.min(1, Math.abs(clamped) / 0.05);
-  if (clamped > 0) {
-    // red scale
-    return `rgba(200, 50, 58, ${0.15 + intensity * 0.75})`;
-  }
-  // green scale
-  return `rgba(17, 122, 63, ${0.15 + intensity * 0.75})`;
-}

@@ -48,8 +48,11 @@ async fn main() -> anyhow::Result<()> {
         // 实时推送总线 —— 采样器每轮把刷新到的报价推进去,
         // SSE(/intraday/stream)与 WS(/ws/market)都从它取数。
         let bus = state.market_bus.clone();
+        // 「有人在看」的票 —— 采样器每轮额外刷新它们(不在 TOP_N 快照里的
+        // 那部分), 否则前端个股分析页(已关轮询)的报价会冻住。
+        let hot = state.hot_codes.clone();
         tokio::spawn(async move {
-            run_market_sampler(resolver, cache, health, redis, bus).await;
+            run_market_sampler(resolver, cache, health, redis, bus, hot).await;
         });
     }
 

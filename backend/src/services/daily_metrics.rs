@@ -177,7 +177,10 @@ async fn fetch_and_compute(
     elapsed_minutes: u32,
 ) -> Option<DailyMetrics> {
     let source = resolver.resolve(Dataset::Kline).await?;
-    match source.kline(code, "day", None, None).await {
+    match source
+        .kline(code, crate::services::kline::PERIOD_DAY, None, None)
+        .await
+    {
         Ok(resp) => Some(compute(&resp.bars, live_volume, elapsed_minutes)),
         Err(e) => {
             tracing::debug!(code, error = %e, "watchlist metrics: kline fetch failed");

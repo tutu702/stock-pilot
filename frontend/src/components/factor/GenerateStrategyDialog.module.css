@@ -1,0 +1,112 @@
+/**
+ * The "factor -> strategy" dialog (方案 §11.3).
+ *
+ * ★ Only tokens — no hard-coded colours or pixel sizes (AGENTS.md §5).
+ */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  z-index: 40;
+}
+
+.panel {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.hint,
+.note {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+  line-height: 1.6;
+}
+
+.note {
+  font-size: var(--font-size-xs);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}
+
+.field select,
+.field input {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  font-size: var(--font-size-base);
+  background: var(--surface-bg);
+  color: var(--body-text);
+}
+
+.error {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-danger);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.primary,
+.secondary {
+  appearance: none;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.primary {
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+}
+
+.secondary {
+  background: var(--color-n-0);
+  border-color: var(--border-color);
+  color: var(--body-text);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

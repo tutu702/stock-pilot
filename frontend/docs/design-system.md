@@ -138,8 +138,10 @@ Size scale: `xs` 12 → `sm` 13 → `base` 14 → `md` 16 → `lg` 18 → `xl` 2
 | `--shell-width-collapsed`   | 60px  | AppShell sidebar collapsed |
 | `--topbar-height`           | 56px  | Top bar height |
 | `--content-max-width`       | 1440px | Inner page max width |
-| `--min-supported-width`     | 1280px | ResolutionGate floor (width) |
-| `--min-supported-height`    | 800px  | ResolutionGate floor (height) |
+| `--min-supported-width`     | 720px  | ResolutionGate 硬地板(宽度) —— 再窄就真的没法用 |
+| `--min-supported-height`    | 480px  | ResolutionGate 硬地板(高度) |
+| `--design-baseline-width`   | 1280px | 设计基线(宽度) —— **不拦人**, 只写进提示文案 |
+| `--design-baseline-height`  | 800px  | 设计基线(高度) |
 
 ## 12. Z-index scale
 

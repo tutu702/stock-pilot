@@ -176,6 +176,18 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Connect / DNS timeout for the chat-completions POST.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long the upstream may take to send the **response headers**.
+///
+/// ★ `reqwest`'s connect timeout only covers the TCP/TLS handshake — a
+///   server that **accepts** the connection and then says nothing hangs
+///   `client.execute()` **forever** (there is no global request timeout
+///   on the client, by design: the stream may legitimately run long).
+///   That hang is what made 「AI 生成」 sit at *生成中…* with no answer.
+///
+/// ★ The **stream** keeps its own per-chunk idle timeout
+///   (`STREAM_IDLE_TIMEOUT`) —— this one only covers「连响应头都没给」.
+const RESPONSE_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Pre-stream retry policy (SPEC §6.2).
 const MAX_ATTEMPTS: u32 = 2;
 const RETRY_BACKOFF: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(4)];
@@ -354,12 +366,26 @@ async fn stream_once(
     };
 
     // Issue the request.
-    let resp = match client.execute(req.try_clone().unwrap()).await {
-        Ok(r) => r,
-        Err(e) if e.is_timeout() || e.is_connect() => {
+    //
+    // ★ The **headers** phase is bounded (`RESPONSE_HEADERS_TIMEOUT`):
+    //   an upstream that accepts the connection and then goes quiet used
+    //   to hang this call forever — the request never settled, so the UI
+    //   sat at「生成中…」with no error. The connect timeout does not
+    //   cover this (the connection is already up), and the client has no
+    //   global timeout on purpose (the stream may run long).
+    let resp = match tokio::time::timeout(
+        RESPONSE_HEADERS_TIMEOUT,
+        client.execute(req.try_clone().unwrap()),
+    )
+    .await
+    {
+        Ok(Ok(r)) => r,
+        // ★ No headers in time ⇒ the upstream is not answering ⇒ 504.
+        Ok(Err(e)) if e.is_timeout() || e.is_connect() => {
             return StreamOutcome::HttpErr(AppError::UpstreamLlmError);
         }
-        Err(_) => return StreamOutcome::HttpErr(AppError::UpstreamLlmError),
+        Ok(Err(_)) => return StreamOutcome::HttpErr(AppError::UpstreamLlmError),
+        Err(_) => return StreamOutcome::HttpErr(AppError::UpstreamLlmTimeout),
     };
 
     // Map HTTP status to AppError BEFORE we start streaming bytes.

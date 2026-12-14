@@ -169,6 +169,17 @@ export default function BacktestPage() {
     createMutation.mutate(next);
   };
 
+  // ★ 取消（方案 §8.6 第 1 条）—— 只对**排队中 / 运行中**的任务有效；
+  //   已经结束的任务后端答 409（前端把那句话原样显示）。
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => backtestApi.cancel(id),
+    onSuccess: () => {
+      setError(null);
+      void task.refetch();
+    },
+    onError: (e) => setError((e as Error).message ?? '取消失败'),
+  });
+
   const onExportPdf = async () => {
     if (!activeTaskId) return;
     try {
@@ -226,6 +237,10 @@ export default function BacktestPage() {
         report={task.envelope?.report ?? null}
         isError={task.isError}
         onRetry={() => task.refetch()}
+        onCancel={
+          activeTaskId ? () => cancelMutation.mutate(activeTaskId) : undefined
+        }
+        cancelling={cancelMutation.isPending}
         onCopy={() => setCopyModalOpen(true)}
         onExportPdf={onExportPdf}
         canExport={task.task?.status === 'success'}
@@ -782,6 +797,8 @@ function ReportPanel({
   report,
   isError,
   onRetry,
+  onCancel,
+  cancelling = false,
   onCopy,
   onExportPdf,
   canExport,
@@ -791,6 +808,9 @@ function ReportPanel({
   report: BacktestReport | null;
   isError: boolean;
   onRetry: () => void;
+  /** Cancel the running task (方案 §8.6 第 1 条) —— undefined = 没有可取消的. */
+  onCancel?: () => void;
+  cancelling?: boolean;
   onCopy: () => void;
   onExportPdf: () => void;
   canExport: boolean;
@@ -808,6 +828,17 @@ function ReportPanel({
           <div className={styles.progressHeader}>
             <strong>回测运行中…</strong>
             <span className={styles.progressStatus}>{status}</span>
+            {onCancel && (
+              <button
+                type="button"
+                className={styles.toolbarBtn}
+                onClick={onCancel}
+                disabled={cancelling}
+                data-testid="backtest-cancel"
+              >
+                {cancelling ? '取消中…' : '取消'}
+              </button>
+            )}
           </div>
           <div className={styles.progressBar} role="progressbar" aria-valuenow={progress}>
             <div
@@ -816,6 +847,21 @@ function ReportPanel({
             />
           </div>
           <div className={styles.progressStatus}>{progress}%</div>
+        </div>
+      )}
+
+      {status === 'cancelled' && (
+        <div className={styles.notice} role="status" data-testid="backtest-cancelled">
+          回测已取消。
+          <button
+            type="button"
+            className={styles.toolbarBtn}
+            onClick={onRetry}
+            data-testid="retry-btn"
+            style={{ marginLeft: 12 }}
+          >
+            重跑
+          </button>
         </div>
       )}
 

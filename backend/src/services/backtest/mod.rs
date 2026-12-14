@@ -27,6 +27,7 @@ pub mod candidates;
 pub mod data;
 pub mod engine;
 pub mod engine_run;
+pub mod flight;
 pub mod metrics;
 pub mod optimize;
 pub mod optimize_run;
@@ -66,6 +67,7 @@ pub const ALLOWED_PERIODS: &[&str] = &["day", "1d", "week", "month"];
 pub async fn create_task(
     db: &PgPool,
     deps: &task::RunDeps,
+    orchestration: &flight::Orchestration,
     user_id: Uuid,
     req: CreateBacktestRequest,
 ) -> AppResult<BacktestQueuedResponse> {
@@ -75,6 +77,115 @@ pub async fn create_task(
     // that can never run must not sit in the queue.
     let resolved = task::resolve(db, deps, user_id, &req).await?;
 
+    // ★ The universe is resolved **here** too (方案 §8.6 第 3 条):
+    //   票池上限要在**建任务之前**就拒掉；而且单飞键要用**解析后**的
+    //   票池 —— 请求里票池为空 = 用户的自选股，用请求原文会把两个
+    //   不同用户的自选股算成同一个键。
+    let universe = task::resolve_universe(db, user_id, &req, &deps.limits).await?;
+
+    // ★ The single-flight key (方案 §8.6 第 2 条) —— 覆盖「哪份代码」
+    //   与「哪份数据」。
+    let revisions = crate::repositories::dataset_revision::snapshot(db).await?;
+    let base_key = task::job_key(
+        &req,
+        &universe,
+        resolved.def.code_sha256.as_deref(),
+        &revisions,
+    );
+    // ★ force = **自己跑**（§8.6 第 2 条）：键里已经掺了 force（不会撞上
+    //   「非 force」的计算），再给一个唯一后缀 —— 连两次 force 之间也
+    //   不搭车（「我就是要重跑一次」）。
+    let key = if req.force {
+        format!("{base_key}#{}", Uuid::new_v4())
+    } else {
+        base_key
+    };
+
+    // The task row —— **每个请求都有自己的行**（搭车者也有，§8.6 第 2 条）：
+    //   归属、取消、历史、删除都按各自的行走。
+    let task_id = insert_task_row(db, user_id, &req, &validated, &resolved).await?;
+
+    // The single-flight decision (方案 §8.6 第 2 条).
+    match orchestration.flight.join(&key).await {
+        Err(flight::JoinError::TooManyActive) => {
+            let message = "并发回测任务过多，请稍后重试";
+            task::fail_task_raw(db, task_id, user_id, "quota.exceeded", message).await;
+            return Err(AppError::QuotaExceeded);
+        }
+        Ok(flight::Join::Cached(outcome)) => {
+            // ★ 复用：结果落进**自己的**行（自己的 user_id、自己的 task_id），
+            //   共享的是同一次计算与同一个 lock_hash。
+            task::apply_outcome(db, task_id, user_id, outcome).await;
+        }
+        Ok(flight::Join::Rider(rx)) => {
+            // ★ 搭车：不重算，等发起方出结果（进度会跟着走）。
+            let pool = db.clone();
+            tokio::spawn(async move {
+                task::ride(pool, user_id, task_id, rx).await;
+            });
+        }
+        Ok(flight::Join::Owner(slot)) => {
+            // ★ 自己跑。
+            let cancel = orchestration.cancels.register(task_id).await;
+            let pool = db.clone();
+            let deps = deps.clone();
+            let flight = orchestration.flight.clone();
+            let orchestration = orchestration.clone();
+            let slots = orchestration.slots.clone();
+            let budget = deps.task_timeout;
+            tokio::spawn(async move {
+                // ★ 并发闸（方案 §8.6 第 3 条）：**拿到号才开跑**。
+                //   没拿到号就一直排队 —— 任务行留在 `queued`，前端看到的
+                //   是「排队中」而不是「在跑」（进度条不许假装在跑）。
+                //   ★ 排队**不计入**任务预算：预算只管「跑了多久」。
+                let permit = slots.acquire_owned().await;
+                let Ok(_permit) = permit else {
+                    // 闸被关掉了 —— 任务不能停在「排队中」不动。
+                    task::fail_task_raw(
+                        &pool,
+                        task_id,
+                        user_id,
+                        "internal",
+                        "回测服务已停止，任务未执行",
+                    )
+                    .await;
+                    flight.abandon(&slot).await;
+                    orchestration.cancels.release(task_id).await;
+                    return;
+                };
+                task::run_worker(
+                    pool,
+                    deps,
+                    user_id,
+                    task_id,
+                    req,
+                    task::RunHandles {
+                        flight,
+                        slot,
+                        cancel,
+                        budget,
+                    },
+                )
+                .await;
+                orchestration.cancels.release(task_id).await;
+            });
+        }
+    }
+
+    Ok(BacktestQueuedResponse {
+        task_id,
+        status: BacktestStatus::Queued,
+    })
+}
+
+/// The task row —— **每个请求都有一行**（方案 §8.6 第 2 条）。
+async fn insert_task_row(
+    db: &PgPool,
+    user_id: Uuid,
+    req: &CreateBacktestRequest,
+    validated: &crate::models::backtest::ValidatedBacktest,
+    resolved: &task::ResolvedStrategy,
+) -> AppResult<Uuid> {
     let cost_json = serde_json::to_value(&req.cost).unwrap_or(Value::Null);
     let strategy_ref = serde_json::to_value(&resolved.reference).unwrap_or(Value::Null);
 
@@ -108,21 +219,51 @@ pub async fn create_task(
     .fetch_one(db)
     .await
     .map_err(|e| AppError::Internal(format!("backtest insert: {e}")))?;
-    let task_id = row.0;
+    Ok(row.0)
+}
 
-    // Spawn worker. It runs to completion (success / failure) without
-    // blocking the request thread (AC §2).
-    let pool = db.clone();
-    let deps = deps.clone();
-    let user_id_for_worker = user_id;
-    tokio::spawn(async move {
-        task::run_worker(pool, deps, user_id_for_worker, task_id, req).await;
-    });
-
-    Ok(BacktestQueuedResponse {
-        task_id,
-        status: BacktestStatus::Queued,
-    })
+/// `POST /backtest/:id/cancel` —— 取消一个进行中的回测（方案 §8.6 第 1 条）。
+///
+/// ★ 取消**只影响发起者**：搭车者要么拿到结果、要么被标成 cancelled ——
+///   **不能**静默拿到半成品（§8.6 第 2 条）。
+/// ★ 已经结束的任务**取消不了**（409 `task.cancelled` · 方案 §9.3）——
+///   「取消成功」会让用户以为停下了，其实它早就跑完了。
+pub async fn cancel_task(
+    db: &PgPool,
+    orchestration: &flight::Orchestration,
+    user_id: Uuid,
+    task_id: Uuid,
+) -> AppResult<BacktestTaskDto> {
+    let row = fetch_row(db, task_id).await?;
+    if row.user_id != user_id {
+        return Err(AppError::ForbiddenNotOwner);
+    }
+    if !matches!(row.status.as_str(), "queued" | "running") {
+        return Err(AppError::BacktestCancelled);
+    }
+    // The in-process signal (the worker checks it at its checkpoints).
+    orchestration.cancels.cancel(task_id).await;
+    // The authoritative state — the database.
+    //
+    // ★ `cancel_requested` 也落库：它是**跨进程**的那一半（进程内的
+    //   CancellationToken 只对本进程有效）。`error_code` 带上
+    //   `task.cancelled`（§9.3）—— 被取消**不是**「失败」。
+    let _ = sqlx::query(
+        "UPDATE backtest_tasks
+         SET status = 'cancelled', finished_at = $2,
+             cancel_requested = true,
+             error_code = $3,
+             error = $4
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(task_id)
+    .bind(Utc::now())
+    .bind(AppError::BacktestCancelled.code())
+    .bind("回测已被取消")
+    .execute(db)
+    .await;
+    let row = fetch_row(db, task_id).await?;
+    Ok(row.into())
 }
 
 // ============================================================================
@@ -136,6 +277,7 @@ pub async fn create_task(
 pub async fn create_optimize_task(
     db: &PgPool,
     deps: &task::RunDeps,
+    orchestration: &flight::Orchestration,
     user_id: Uuid,
     req: OptimizeRequest,
 ) -> AppResult<OptimizeQueuedResponse> {
@@ -166,7 +308,12 @@ pub async fn create_optimize_task(
     let pool = db.clone();
     let deps = deps.clone();
     let user_id_for_worker = user_id;
+    let slots = orchestration.slots.clone();
     tokio::spawn(async move {
+        // ★ 并发闸（方案 §8.6 第 3 条）：优化任务一次要跑 N 次回测 ——
+        //   它比单次回测更吃机器，必须排队拿号。
+        let permit = slots.acquire_owned().await;
+        let Ok(_permit) = permit else { return };
         optimize_run::optimize_worker(pool, deps, user_id_for_worker, task_id, req).await;
     });
     Ok(OptimizeQueuedResponse {
@@ -180,6 +327,7 @@ pub async fn create_optimize_task(
 pub async fn create_walk_forward_task(
     db: &PgPool,
     deps: &task::RunDeps,
+    orchestration: &flight::Orchestration,
     user_id: Uuid,
     req: WalkForwardRequest,
 ) -> AppResult<OptimizeQueuedResponse> {
@@ -209,7 +357,11 @@ pub async fn create_walk_forward_task(
     let pool = db.clone();
     let deps = deps.clone();
     let user_id_for_worker = user_id;
+    let slots = orchestration.slots.clone();
     tokio::spawn(async move {
+        // ★ 并发闸（方案 §8.6 第 3 条）—— 同上。
+        let permit = slots.acquire_owned().await;
+        let Ok(_permit) = permit else { return };
         optimize_run::walk_forward_worker(pool, deps, user_id_for_worker, task_id, req).await;
     });
     Ok(OptimizeQueuedResponse {
@@ -903,6 +1055,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         }
     }
 
@@ -951,6 +1104,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         };
         assert!(matches!(
             req.validate(),
@@ -980,6 +1134,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         };
         assert!(matches!(
             req.validate(),
@@ -1009,6 +1164,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         };
         assert!(matches!(
             req.validate(),
@@ -1038,6 +1194,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         };
         assert!(matches!(req.validate(), Err(AppError::ValidationRequired)));
     }
@@ -1064,6 +1221,7 @@ mod tests {
             max_holdings: 200,
             price_basis: "qfq".into(),
             price_anchor_date: None, // > 100
+            force: false,
         };
         assert!(matches!(
             req.validate(),

@@ -21,8 +21,6 @@ use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 
-use stock_pilot::state::AppState;
-
 async fn make_user(pool: &sqlx::PgPool, email: &str) -> uuid::Uuid {
     sqlx::query("DELETE FROM users WHERE email = $1")
         .bind(email)
@@ -315,6 +313,76 @@ async fn a_run_returns_the_matching_symbols_ordered_by_score() {
     );
     assert_eq!(rows[0]["code"], "600001");
     assert!(rows[0]["score"].as_f64().expect("score") >= 0.0);
+
+    clean(&h.pool, &h.email).await;
+}
+
+/// ★ The scan scope (方案 §10.3) —— the pool dialog's selection.
+///
+/// Three cases, and the third one is the one that bites:
+///   - no strategy_ids  = every strategy that matches;
+///   - a list           = **only** those;
+///   - an **empty** list = **nothing** (an empty selection is not
+///     "no filter" — that would silently scan the whole pool).
+#[tokio::test]
+#[ignore = "requires live Postgres + Redis"]
+async fn the_batch_run_only_covers_the_picked_strategies() {
+    let h = harness().await;
+
+    // 只勾一个。
+    let (status, body) = h
+        .post(
+            "/api/v1/strategies/run_all",
+            json!({
+                "asset_type": "stock",
+                "timeframe": "1d",
+                "as_of": "2024-01-30",
+                "strategy_ids": ["breakout_ma20"],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let results = body["results"].as_object().expect("results");
+    assert_eq!(results.len(), 1, "only the picked strategy ran: {body}");
+    assert!(results.contains_key("breakout_ma20"));
+
+    // 勾了一个不存在的 —— 一个都不该跑。
+    let (status, body) = h
+        .post(
+            "/api/v1/strategies/run_all",
+            json!({
+                "asset_type": "stock",
+                "timeframe": "1d",
+                "as_of": "2024-01-30",
+                "strategy_ids": ["no_such_strategy"],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(
+        body["results"].as_object().expect("results").len(),
+        0,
+        "an unknown pick runs nothing: {body}"
+    );
+
+    // 空集 —— 也是「一个都不跑」，不是「全跑」。
+    let (status, body) = h
+        .post(
+            "/api/v1/strategies/run_all",
+            json!({
+                "asset_type": "stock",
+                "timeframe": "1d",
+                "as_of": "2024-01-30",
+                "strategy_ids": [],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(
+        body["results"].as_object().expect("results").len(),
+        0,
+        "an empty selection runs nothing: {body}"
+    );
 
     clean(&h.pool, &h.email).await;
 }

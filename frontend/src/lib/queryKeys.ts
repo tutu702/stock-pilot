@@ -50,6 +50,23 @@ export const QK = {
   dataSources: () => ['data-sources', 'list'] as const,
   /** 能力矩阵(数据集 × 源 × 当前路由) */
   dataSourceMatrix: () => ['data-sources', 'capability-matrix'] as const,
+  /**
+   * 行情看板的四个查询 —— key 里**必须带日期**。
+   *
+   * ★ 「同一个 key 只存一种形状」的延伸: 实时行情与历史某一天的行情是
+   *   **两份不同的数据**, key 不带日期就会互相覆盖 —— 切一次日期,
+   *   实时那一份被历史那份顶掉, 页面看着「数据变了」, 其实是缓存串了。
+   */
+  marketIndices: (date: string) => ['market', 'indices', date] as const,
+  marketStats: (date: string) => ['market', 'stats', date] as const,
+  marketSectors: (kind: string, date: string) => ['market', 'sectors', kind, date] as const,
+  marketRank: (type: string, date: string) => ['market', 'rank', type, date] as const,
+  /** 交易时段状态 —— 只有实时视图才查。 */
+  marketStatus: () => ['market', 'status'] as const,
+  /** 有数据的交易日 —— 日期选择器的边界。 */
+  marketTradingDays: () => ['market', 'trading-days'] as const,
+  /** 那天的补齐进度 —— key 带日期(不同日期是不同的补齐)。 */
+  marketSyncStatus: (date: string) => ['market', 'history-sync', date] as const,
 } as const;
 
 /**

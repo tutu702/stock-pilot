@@ -4,6 +4,7 @@
 //! → `materialize`（求值与缓存）。**这一层不碰 SQL**（面板的装载在
 //! `panel::load` 里，但那只是读 `daily_bars` / `daily_metrics`）。
 
+pub mod cache;
 pub mod consistency;
 pub mod materialize;
 pub mod panel;

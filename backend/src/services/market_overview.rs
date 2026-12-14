@@ -133,9 +133,8 @@ async fn load_rows(db: &sqlx::PgPool, as_of: NaiveDate) -> AppResult<Vec<MetricR
 /// A stock whose change is a float-epsilon away from zero still traded —
 /// it must stay in the breadth count.
 fn is_suspended(row: &MetricRow) -> bool {
-    let volume = row.volume.unwrap_or(0);
-    let change = row.change_pct.unwrap_or(0.0);
-    volume == 0 && change == 0.0
+    // ★ 口径只有一处 —— 看板的涨跌家数用同一把尺子。
+    crate::services::market::is_suspended(row.volume, row.change_pct)
 }
 
 fn mean(values: &[f64]) -> f64 {

@@ -9,6 +9,10 @@
  *   GET /market/stats           → MarketStats
  *   GET /market/rank/:type      → RankResponse     (type ∈ gainers|losers|volume|turnover)
  *   GET /market/sectors         → SectorResponse   (?kind=all|industry|concept)
+ *   GET /market/trading-days    → TradingDaysResponse
+ *
+ * ★ `?date=` —— **看哪一天的行情**: 不给日期(或给今天)⇒ 实时行情;
+ *   给过去的某一天 ⇒ 本地日线宽表的历史视图(后端把周末/节假日落到最近的交易日)。
  *
  * Every response can degrade into the same shape with `data_source: "degraded"`
  * — the pages treat that flag as "show last cached value + retry banner".
@@ -104,18 +108,68 @@ export interface SectorResponse {
 
 export type SectorKind = 'all' | 'industry' | 'concept';
 
+/**
+ * 那天的行情**补齐进度** —— 本地没有时后端会去数据源拿, 前端轮询它。
+ *
+ * * `ready` —— 那天的数据已经能出数;
+ * * `syncing` —— 正在从数据源拉(看板此时回 409 `data.syncing`);
+ * * `closed` —— 那天不是交易日(休市);
+ * * `failed` —— 拉失败了(消息里说明原因)。
+ */
+export interface HistorySyncResponse {
+  date: string;
+  status: 'ready' | 'syncing' | 'closed' | 'failed';
+  message: string;
+  /** 补齐写回本地日线的行数。 */
+  bars: number;
+}
+
+/** 本地宽表覆盖的交易日 —— 日期选择器的边界。 */
+export interface TradingDaysResponse {
+  /** 交易日（新 → 旧）—— `YYYY-MM-DD`。 */
+  items: string[];
+  /** 本地宽表最早覆盖的一天。 */
+  earliest: string | null;
+  /** 本地宽表最新覆盖的一天。 */
+  latest: string | null;
+  /**
+   * 「今天」——**服务端**的 CST 日期。
+   *
+   * ★ 前端**不要**用浏览器本地时区算今天：行情与后端都按 CST，
+   *   两边不是同一天时，页头与日期选择器显示的日期会不一致。
+   */
+  today: string;
+}
+
 export const marketApi = {
   status: () => api.get<MarketStatus>('/market/status'),
 
-  indices: () => api.get<{ items: IndexQuote[] }>('/market/indices'),
+  /** `date` = `YYYY-MM-DD`; 不给 = 实时。 */
+  indices: (date?: string) =>
+    api.get<{ items: IndexQuote[]; as_of?: string }>('/market/indices', { query: { date } }),
 
-  stats: () => api.get<MarketStats>('/market/stats'),
+  stats: (date?: string) => api.get<MarketStats>('/market/stats', { query: { date } }),
 
-  rank: (type: RankType, limit = 20) =>
-    api.get<RankResponse>(`/market/rank/${type}?limit=${Math.min(Math.max(limit, 1), 100)}`),
+  rank: (type: RankType, limit = 20, date?: string) =>
+    api.get<RankResponse>(`/market/rank/${type}`, {
+      query: { limit: Math.min(Math.max(limit, 1), 100), date },
+    }),
 
-  sectors: (kind: SectorKind, limit = 10) =>
-    api.get<SectorResponse>(
-      `/market/sectors?kind=${kind}&limit=${Math.min(Math.max(limit, 1), 50)}`,
-    ),
+  sectors: (kind: SectorKind, limit = 10, date?: string) =>
+    api.get<SectorResponse>('/market/sectors', {
+      query: { kind, limit: Math.min(Math.max(limit, 1), 50), date },
+    }),
+
+  /** 有数据的交易日 —— 日期选择器据此定边界。 */
+  tradingDays: (limit = 120) =>
+    api.get<TradingDaysResponse>('/market/trading-days', { query: { limit } }),
+
+  /**
+   * 那天的补齐进度 —— 看板回 409 `data.syncing` 时轮询它。
+   *
+   * ★ 补全市场一天要一分多钟(上游限流), 所以看板**不吊着等**,
+   *   而是回「正在同步」, 由前端来问进度。
+   */
+  historySync: (date: string) =>
+    api.get<HistorySyncResponse>('/market/history/sync', { query: { date } }),
 };

@@ -238,12 +238,32 @@ pub async fn needs_backfill(db: &PgPool) -> AppResult<bool> {
     Ok(symbols < 100)
 }
 
+/// 指标宽表(`daily_metrics`)有没有内容。
+///
+/// ★ 它是**派生**的 —— bars 热了不代表 metrics 热了。metrics 空着 ⇒
+///   看板的**历史视图**(按日期取数)永远是空的, 用户选哪天都取不到数。
+pub async fn metrics_warm(db: &PgPool) -> AppResult<bool> {
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM daily_metrics")
+        .fetch_one(db)
+        .await
+        .map_err(|e| AppError::Internal(format!("count daily metrics: {e}")))?;
+    Ok(rows > 0)
+}
+
 /// Spawn a background sync that keeps the local store fresh.
 ///
 /// The first run fills the store; afterwards the job repeats every
 /// [`SYNC_INTERVAL`]. A failed run is logged and retried on the next
 /// tick — the upstream is flaky, so a single failure is not fatal.
-pub fn spawn(db: PgPool, resolver: std::sync::Arc<DataSourceResolver>) {
+///
+/// `warm` 是**因子列预热**作业的输入（方案 §6.7）—— `None` = 不预热
+/// （默认关：预热是加速器，不是功能）。它排在日更管道**之后**：因子是
+/// 从原始日 K 派生的，bars 与 metrics 落库了，预热才有意义。
+pub fn spawn(
+    db: PgPool,
+    resolver: std::sync::Arc<DataSourceResolver>,
+    warm: Option<crate::jobs::factor_warm::WarmPlan>,
+) {
     tokio::spawn(async move {
         // The sampler's first ticks probe the upstream right after boot —
         // the sync waits so the two do not compete for the same route.
@@ -255,6 +275,26 @@ pub fn spawn(db: PgPool, resolver: std::sync::Arc<DataSourceResolver>) {
                 match needs_backfill(&db).await {
                     Ok(false) => {
                         tracing::info!("the local market store is warm — skipping the first sync");
+                        // ★ bars 热了**不代表** metrics 热了 —— 指标宽表是派生的,
+                        //   空着的话看板的历史视图(按日期取数)永远取不到数。
+                        //   这里补一次重建, 别让它等下一轮。
+                        match metrics_warm(&db).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                tracing::info!("the daily metrics table is empty — rebuilding it");
+                                match crate::jobs::daily_metrics::rebuild_daily_metrics(&db).await {
+                                    Ok(rows) => {
+                                        tracing::info!(rows, "daily metrics rebuilt")
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(err = %e, "daily metrics rebuild failed")
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(err = %e, "checking the daily metrics table failed")
+                            }
+                        }
                         tokio::time::sleep(SYNC_INTERVAL).await;
                         continue;
                     }
@@ -288,6 +328,19 @@ pub fn spawn(db: PgPool, resolver: std::sync::Arc<DataSourceResolver>) {
                     "adj factor sync finished"
                 ),
                 Err(e) => tracing::warn!(err = %e, "adj factor sync failed"),
+            }
+            // 因子列预热（方案 §6.7）—— 排在日更之后：bars / metrics /
+            // 除权链都落库了，预热出来的列才是对的。
+            if let Some(plan) = &warm {
+                match crate::jobs::factor_warm::run_once(&db, plan).await {
+                    Ok(summary) => tracing::info!(
+                        factors = summary.factors,
+                        columns = summary.columns,
+                        rows = summary.rows,
+                        "factor cache warmed"
+                    ),
+                    Err(e) => tracing::warn!(err = %e, "factor warm failed"),
+                }
             }
             tokio::time::sleep(SYNC_INTERVAL).await;
         }

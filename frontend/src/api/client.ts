@@ -31,10 +31,22 @@ interface RequestOptions {
   anonymous?: boolean;
   /** Abort the request via an external signal. */
   signal?: AbortSignal;
+  /**
+   * Abort the request after this many milliseconds.
+   *
+   * ★ 「请求永不结束」是最坏的失败形态 —— 按钮一直停在「生成中…」，
+   *   用户既看不到错误、也点不动。**长任务必须自己带截止时间**。
+   */
+  timeoutMs?: number;
   /** Tag for `lastResponse` — used by tests. */
   label?: string;
-  /** Query-string params appended to the path (Issue #22 conversations list). */
-  query?: Record<string, string | number | boolean>;
+  /**
+   * Query-string params appended to the path (Issue #22 conversations list).
+   *
+   * `undefined` / `null` / `''` 的参数**不上线** —— 调用方可以放心地
+   * 把可选参数直接传进来(「可选参数没给」不该拼出 `?date=`)。
+   */
+  query?: Record<string, string | number | boolean | undefined | null>;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -65,13 +77,42 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     if (serialised) url += (url.includes('?') ? '&' : '?') + serialised;
   }
 
-  const response = await fetch(url, {
-    method: opts.method ?? 'GET',
-    headers,
-    body,
-    credentials: 'include',
-    signal: opts.signal,
-  });
+  // ★ The timeout is a **deadline**, not a delay: it aborts the request
+  //   and the caller gets a readable error instead of a hanging promise.
+  const controller = new AbortController();
+  const timer =
+    opts.timeoutMs && opts.timeoutMs > 0
+      ? setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), opts.timeoutMs)
+      : undefined;
+  const onExternalAbort = () => controller.abort(opts.signal?.reason);
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort(opts.signal.reason);
+    else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: opts.method ?? 'GET',
+      headers,
+      body,
+      credentials: 'include',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onExternalAbort);
+    if (opts.signal?.aborted) throw err;
+    const isTimeout = (err as { name?: string })?.name === 'TimeoutError';
+    throw new ApiError(0, {
+      code: isTimeout ? 'client.timeout' : 'client.network_error',
+      message: isTimeout
+        ? `请求超时（${Math.round((opts.timeoutMs ?? 0) / 1000)} 秒无响应）—— 请稍后重试`
+        : '网络请求失败，请检查后端服务是否在运行',
+    });
+  }
+  if (timer) clearTimeout(timer);
+  opts.signal?.removeEventListener('abort', onExternalAbort);
 
   // 204 No Content — no JSON to parse.
   if (response.status === 204) {

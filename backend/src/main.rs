@@ -34,6 +34,10 @@ async fn main() -> anyhow::Result<()> {
     let cfg = AppConfig::from_env().context("failed to load config")?;
     tracing::info!(host = %cfg.host, port = cfg.port, "starting Stock Pilot backend");
 
+    // 进程内因子物化缓存的**字节**预算（方案 §6.7 / §9.4 的
+    // `FACTOR_CACHE_MB`）—— 必须在任何一次物化之前设好。
+    stock_pilot::services::factor::materialize::set_cache_budget(cfg.factor_cache_mb * 1024 * 1024);
+
     // 3. Shared state.
     let state = AppState::new(cfg.clone()).await?;
 
@@ -63,7 +67,17 @@ async fn main() -> anyhow::Result<()> {
     {
         let db = state.db.clone();
         let resolver = state.data_sources.clone();
-        stock_pilot::jobs::daily_sync::spawn(db, resolver);
+        // 因子列预热（方案 §6.7）—— 默认关。
+        let warm = if cfg.factor_warm_enabled {
+            Some(stock_pilot::jobs::factor_warm::WarmPlan {
+                redis: state.redis.clone(),
+                days: cfg.factor_warm_days,
+                registry: state.strategies.clone(),
+            })
+        } else {
+            None
+        };
+        stock_pilot::jobs::daily_sync::spawn(db, resolver, warm);
     }
 
     // 6. Router.

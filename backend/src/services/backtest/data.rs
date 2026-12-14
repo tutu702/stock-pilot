@@ -88,6 +88,21 @@ struct ProfileRow {
     pb: Option<f64>,
 }
 
+/// What one load needs —— the price口径、锚点与资源护栏。
+///
+/// ★ 成组传，不是一串散参：**口径与护栏是同一份契约**（§8.3.2 / §8.6），
+///   散着传迟早会传错顺序（编译器不拦「口径传成锚点」这种事）。
+pub struct LoadSpec<'a> {
+    /// The asset types the strategy trades.
+    pub asset_types: &'a [String],
+    /// The price basis of the **signal** side (§8.3.2).
+    pub price_basis: PriceBasis,
+    /// The adjustment anchor (qfq only).
+    pub price_anchor_date: NaiveDate,
+    /// The resource guards (方案 §8.6 第 3 条).
+    pub limits: &'a crate::services::backtest::task::Limits,
+}
+
 /// Load the window [start, end] for the given symbols.
 ///
 /// An empty symbol list means「整个市场」—— 但那会是 5000 票 × 500 日的
@@ -97,10 +112,14 @@ pub async fn load(
     symbols: &[String],
     start: NaiveDate,
     end: NaiveDate,
-    asset_types: &[String],
-    price_basis: PriceBasis,
-    price_anchor_date: NaiveDate,
+    spec: &LoadSpec<'_>,
 ) -> AppResult<DataCtx> {
+    let LoadSpec {
+        asset_types,
+        price_basis,
+        price_anchor_date,
+        limits,
+    } = *spec;
     if start >= end {
         return Err(AppError::ValidationRequired);
     }
@@ -117,15 +136,22 @@ pub async fn load(
         }
     };
 
-    // ── The memory guard (§8.6) ──
-    //   5000 票 × 1250 日 = 625 万格，面板是 `Vec<Option<f64>>` ——
-    //   每列 50MB，每列都撑不住。超了**直接报错**并让用户缩小股票池，
-    //   **不许**静默截断（截断会让「回测的是哪段数据」变得不可知）。
-    let cells = count_cells(db, symbols, start, end).await?;
-    if exceeds_memory_guard(cells) {
-        return Err(AppError::ValidationTooLarge(format!(
+    // ── The resource guards (§8.6 第 3 条) ──
+    //   三条护栏是**一条联合条件**：区间护栏 · 票池上限 · 面板行数。
+    //   超了**直接报错**并让用户缩小范围，**不许**静默截断（截断会让
+    //   「回测的是哪段数据」变得不可知）。
+    let window = count_window(db, symbols, start, end).await?;
+    if exceeds_interval_guard(window.days, limits) {
+        return Err(AppError::BacktestRangeTooLarge(format!(
+            "回测区间过长：{} 个交易日，超过上限 {} —— 请缩短区间",
+            window.days, limits.max_trading_days
+        )));
+    }
+    let cells = window.cells();
+    if exceeds_memory_guard(cells, limits) {
+        return Err(AppError::BacktestRangeTooLarge(format!(
             "回测区间过大：{cells} 个（标的 × 交易日）格，超过上限 {} —— 请缩小股票池或缩短区间",
-            crate::services::backtest::task::MAX_PANEL_CELLS
+            limits.max_panel_rows
         )));
     }
 
@@ -450,8 +476,37 @@ async fn load_chains(db: &PgPool, symbols: &[String]) -> AppResult<HashMap<Strin
 ///
 /// A **pure** function — the guard's threshold is a contract, so it gets
 /// its own test rather than being asserted inline against a constant.
-pub fn exceeds_memory_guard(cells: usize) -> bool {
-    cells > crate::services::backtest::task::MAX_PANEL_CELLS
+pub fn exceeds_memory_guard(
+    cells: usize,
+    limits: &crate::services::backtest::task::Limits,
+) -> bool {
+    cells > limits.max_panel_rows
+}
+
+/// Whether the window is longer than the interval guard allows.
+///
+/// A **pure** function — same discipline as the memory guard above.
+pub fn exceeds_interval_guard(
+    days: usize,
+    limits: &crate::services::backtest::task::Limits,
+) -> bool {
+    days > limits.max_trading_days
+}
+
+/// What the window holds — the trading days and the codes in it.
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    /// The trading days in the window (the whole market's calendar).
+    pub days: usize,
+    /// The codes that have bars in the window.
+    pub codes: usize,
+}
+
+impl Window {
+    /// The panel size — (symbol, date) cells.
+    pub fn cells(&self) -> usize {
+        self.days.saturating_mul(self.codes)
+    }
 }
 
 /// The number of (symbol, date) cells the window holds.
@@ -459,12 +514,12 @@ pub fn exceeds_memory_guard(cells: usize) -> bool {
 /// Two cheap `COUNT(DISTINCT ...)` queries — deliberately **not** a
 /// `SELECT COUNT(*)` over the joined rows, which would scan the whole
 /// window just to throw the number away.
-async fn count_cells(
+async fn count_window(
     db: &PgPool,
     symbols: &[String],
     start: NaiveDate,
     end: NaiveDate,
-) -> AppResult<usize> {
+) -> AppResult<Window> {
     let (days,): (i64,) = sqlx::query_as(
         "SELECT COUNT(DISTINCT trade_date)::bigint FROM daily_bars
          WHERE trade_date BETWEEN $1 AND $2",
@@ -498,7 +553,10 @@ async fn count_cells(
         .map_err(|e| AppError::Internal(format!("count codes: {e}")))?
     };
 
-    Ok(days.max(0) as usize * codes.max(0) as usize)
+    Ok(Window {
+        days: days.max(0) as usize,
+        codes: codes.max(0) as usize,
+    })
 }
 
 /// The symbols that have at least one bar in the window.
@@ -600,14 +658,32 @@ mod tests {
         // A whole-market five-year run is ~6.25 million cells — the panel
         // would be gigabytes. The guard must refuse it rather than
         // truncating the window silently.
-        assert!(exceeds_memory_guard(6_250_000));
-        assert!(!exceeds_memory_guard(1_000));
+        let limits = crate::services::backtest::task::Limits::default();
+        assert!(exceeds_memory_guard(6_250_000, &limits));
+        assert!(!exceeds_memory_guard(1_000, &limits));
         // Exactly at the limit is still allowed.
-        assert!(!exceeds_memory_guard(
-            crate::services::backtest::task::MAX_PANEL_CELLS
-        ));
-        assert!(exceeds_memory_guard(
-            crate::services::backtest::task::MAX_PANEL_CELLS + 1
-        ));
+        assert!(!exceeds_memory_guard(limits.max_panel_rows, &limits));
+        assert!(exceeds_memory_guard(limits.max_panel_rows + 1, &limits));
+    }
+
+    /// ★ 区间护栏与票池护栏是**一条联合条件**（方案 §8.6 第 3 条）——
+    ///   单看任何一条都不够：500 日 × 5200 票 = 260 万格。
+    #[test]
+    fn the_interval_guard_refuses_a_too_long_window() {
+        let limits = crate::services::backtest::task::Limits::default();
+        assert!(exceeds_interval_guard(limits.max_trading_days + 1, &limits));
+        assert!(!exceeds_interval_guard(limits.max_trading_days, &limits));
+        assert!(!exceeds_interval_guard(1, &limits));
+    }
+
+    /// ★ 三条护栏必须**自洽**（§8.6 第 3 条）：允许的最大回测
+    ///   （500 日 × 5200 票 = 2,600,000 格）**不能**被面板上限拒掉 ——
+    ///   否则「用户照着提示做」也会被自己的护栏挡住。
+    #[test]
+    fn the_guards_agree_on_the_largest_allowed_run() {
+        let limits = crate::services::backtest::task::Limits::default();
+        let biggest = limits.max_trading_days * limits.max_universe;
+        assert!(!exceeds_interval_guard(limits.max_trading_days, &limits));
+        assert!(!exceeds_memory_guard(biggest, &limits));
     }
 }

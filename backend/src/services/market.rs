@@ -133,7 +133,7 @@ impl<'a> SectorService<'a> {
     /// `TICKFLOW_BASE_URL` / 上游挂了 / 该能力没路由到它)退回**本地库**里
     /// 已经同步好的分类(`instrument_profile.board`)—— 分类本身很少变,
     /// 用旧数据算涨幅榜远好过整块面板报「加载失败」。
-    async fn boards(
+    pub async fn boards(
         &self,
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<Vec<Board>> {
@@ -238,75 +238,11 @@ impl<'a> SectorService<'a> {
         boards: &[Board],
         redis: Option<&mut redis::aio::ConnectionManager>,
     ) -> AppResult<SectorResponse> {
-        let levels = kind.levels();
-        // The upstream splits one industry across several universe ids
-        // (the same name appears with different sub-codes), so the boards
-        // are merged by name first.
-        let mut merged: Vec<(String, Vec<String>)> = Vec::new();
-        for board in boards.iter().filter(|b| levels.contains(&b.level.as_str())) {
-            match merged.iter_mut().find(|(name, _)| *name == board.name) {
-                Some((_, symbols)) => symbols.extend(board.symbols.iter().cloned()),
-                None => merged.push((board.name.clone(), board.symbols.clone())),
-            }
-        }
-        let selected: Vec<(String, Vec<String>)> = merged;
-        if selected.is_empty() {
-            return Ok(SectorResponse {
-                kind: kind.as_str().to_string(),
-                items: vec![],
-                as_of: chrono::Utc::now().with_timezone(&CST),
-            });
-        }
-
         // The change of every stock in the market.
         let source = self.resolver.resolve_required(Dataset::Realtime).await?;
         let changes = source.market_changes().await?;
-
-        let mut rows: Vec<SectorItem> = Vec::with_capacity(selected.len());
-        for (name, symbols) in selected {
-            let mut sum = 0.0f64;
-            let mut count = 0u32;
-            let mut leader: Option<SectorLeader> = None;
-            for symbol in &symbols {
-                let Some((name, change_pct)) = changes.get(symbol) else {
-                    continue;
-                };
-                sum += change_pct;
-                count += 1;
-                if leader
-                    .as_ref()
-                    .map(|l| change_pct > &l.change_pct)
-                    .unwrap_or(true)
-                {
-                    leader = Some(SectorLeader {
-                        code: symbol.clone(),
-                        name: name.clone(),
-                        change_pct: *change_pct,
-                    });
-                }
-            }
-            if count == 0 {
-                continue;
-            }
-            rows.push(SectorItem {
-                rank: 0,
-                name,
-                count,
-                change_pct: sum / count as f64,
-                leader,
-            });
-        }
-
-        // The strongest boards first — that is what the page shows.
-        rows.sort_by(|a, b| {
-            b.change_pct
-                .partial_cmp(&a.change_pct)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        rows.truncate(limit as usize);
-        for (i, row) in rows.iter_mut().enumerate() {
-            row.rank = (i + 1) as u32;
-        }
+        // 聚合 —— 与历史路径共用同一份实现(`aggregate_boards`)。
+        let mut rows = aggregate_boards(kind, limit, boards, &changes);
 
         // 领涨股的名字同样可能缺 —— 扶摇的快照不带名称。走同一套解析
         // (维表 → 内存索引 → 上游标的维表)。
@@ -344,6 +280,90 @@ impl<'a> SectorService<'a> {
             as_of: chrono::Utc::now().with_timezone(&CST),
         })
     }
+}
+
+/// 板块聚合 —— **纯函数**。
+///
+/// 把「每个标的的涨跌幅」聚成板块涨幅榜: 板块涨跌幅 = 成分**等权平均**,
+/// 领涨股 = 涨得最多的那个成分。
+///
+/// ★ 实时路径(上游快照)与历史路径(本地宽表)共用这一份实现 ——
+///   **口径只有一处**, 两者只有数据源不同。
+///
+/// `changes` 的键是**项目符号**(`SH600519`), 值是 (名称, 涨跌幅)。
+/// 名称可能为空(上游快照不带名称) —— 调用方随后补齐。
+pub fn aggregate_boards(
+    kind: SectorKind,
+    limit: u32,
+    boards: &[Board],
+    changes: &HashMap<String, (String, f64)>,
+) -> Vec<SectorItem> {
+    let levels = kind.levels();
+    // The upstream splits one industry across several universe ids
+    // (the same name appears with different sub-codes), so the boards
+    // are merged by name first.
+    let mut merged: Vec<(String, Vec<String>)> = Vec::new();
+    for board in boards.iter().filter(|b| levels.contains(&b.level.as_str())) {
+        match merged.iter_mut().find(|(name, _)| *name == board.name) {
+            Some((_, symbols)) => symbols.extend(board.symbols.iter().cloned()),
+            None => merged.push((board.name.clone(), board.symbols.clone())),
+        }
+    }
+
+    let mut rows: Vec<SectorItem> = Vec::with_capacity(merged.len());
+    for (name, symbols) in merged {
+        let mut sum = 0.0f64;
+        let mut count = 0u32;
+        let mut leader: Option<SectorLeader> = None;
+        for symbol in &symbols {
+            let Some((name, change_pct)) = changes.get(symbol) else {
+                continue;
+            };
+            sum += change_pct;
+            count += 1;
+            if leader
+                .as_ref()
+                .map(|l| change_pct > &l.change_pct)
+                .unwrap_or(true)
+            {
+                leader = Some(SectorLeader {
+                    code: symbol.clone(),
+                    name: name.clone(),
+                    change_pct: *change_pct,
+                });
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        rows.push(SectorItem {
+            rank: 0,
+            name,
+            count,
+            change_pct: sum / count as f64,
+            leader,
+        });
+    }
+
+    // The strongest boards first — that is what the page shows.
+    rows.sort_by(|a, b| {
+        b.change_pct
+            .partial_cmp(&a.change_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.truncate(limit as usize);
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.rank = (i + 1) as u32;
+    }
+    rows
+}
+
+/// 真停牌 —— 没有成交量**且**涨跌幅为 0。
+///
+/// ★ 口径只有一处: 看板的涨跌家数与复盘的市场宽度用同一把尺子。
+///   有涨跌幅浮点误差的标的**保留** —— 它当天确实交易过。
+pub fn is_suspended(volume: Option<i64>, change_pct: Option<f64>) -> bool {
+    volume.unwrap_or(0) == 0 && change_pct.unwrap_or(0.0) == 0.0
 }
 
 /// 给榜单补上缺失的股票名称。
@@ -674,6 +694,44 @@ async fn load_base_closes(db: &PgPool, items: &[RankItem]) -> HashMap<String, f6
          ) t WHERE t.rn = $2 AND t.close IS NOT NULL AND t.close > 0",
     )
     .bind(&codes)
+    .bind(window)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows.into_iter().collect(),
+        Err(e) => {
+            tracing::warn!(err = %e, "读取 N 日前收盘价失败 —— N 日涨跌幅留空");
+            HashMap::new()
+        }
+    }
+}
+
+/// 每只标的 N 个交易日前的收盘价 —— **截至指定交易日**。
+///
+/// 与 [`load_base_closes`] 同一把尺子, 只是多了一个日期上界:
+/// 历史视图的「N 日涨跌幅」要相对**那一天**算, 不是相对今天。
+///
+/// 取**倒数第 N 根**日线(`ROW_NUMBER` 从新到旧排, 取 `rn = N`):
+/// 倒数第 1 根是那一天本身, 所以倒数第 N 根就是 N 个交易日前。
+pub async fn load_base_closes_at(
+    db: &PgPool,
+    items: &[RankItem],
+    day: chrono::NaiveDate,
+) -> HashMap<String, f64> {
+    let codes: Vec<String> = items.iter().filter_map(|i| bare_of(&i.code)).collect();
+    if codes.is_empty() {
+        return HashMap::new();
+    }
+    let window = ND_WINDOW as i64;
+    match sqlx::query_as::<_, (String, f64)>(
+        "SELECT code, close::float8 FROM (
+            SELECT code, close,
+                   ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date DESC) AS rn
+            FROM daily_bars WHERE code = ANY($1) AND trade_date <= $2
+         ) t WHERE t.rn = $3 AND t.close IS NOT NULL AND t.close > 0",
+    )
+    .bind(&codes)
+    .bind(day)
     .bind(window)
     .fetch_all(db)
     .await

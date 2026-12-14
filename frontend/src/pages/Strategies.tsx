@@ -1,14 +1,13 @@
 /**
- * Strategy page (P08) — the strategy pool and the selection engine.
+ * Strategy page (P08) — the selection engine and the strategy pool.
  *
- * Two views on the same list:
+ * ★ The page is the **scan** side: the strategy cards, the hits and the
+ *   result table. The pool itself lives in a **dialog** (the header's
+ *   "策略池 N" button) — the pool is an asset you pick from, not a tab
+ *   you flip to.
  *
- *   策略池 — every strategy with its kind, tags, author, stars and the
- *            actions the user may take (PRD §5.6).
- *   选股   — the card grid and the hits of the strategy that was run.
- *
- * The list comes from one query — the pool is small, so the filters run
- * on the client.
+ * ★ The header carries exactly two actions: 策略池 (pick the strategies
+ *   that take part in the scan) and 创建策略 (write a new one).
  */
 
 import { useMemo, useState } from 'react';
@@ -18,35 +17,30 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/error';
 import {
   AssetType,
-  CATEGORY_OPTIONS,
-  emptyDocument,
-  PoolStrategy,
   strategyApi,
-  StrategyCategory,
   StrategyRow,
   Timeframe,
 } from '../api/strategies';
 import { watchlistApi } from '../api/watchlist';
+import CreateStrategyDialog from '../components/strategy/CreateStrategyDialog';
 import StrategyCard from '../components/strategy/StrategyCard';
-import StrategyPoolTable from '../components/strategy/StrategyPoolTable';
+import StrategyPoolDialog from '../components/strategy/StrategyPoolDialog';
 import StrategyResultsTable from '../components/strategy/StrategyResultsTable';
 import StrategySettingsDialog from '../components/strategy/StrategySettingsDialog';
+import { QK } from '../lib/queryKeys';
+import { useWatchlist } from '../lib/useSharedQueries';
 import styles from './Strategies.module.css';
 
 /** The view that merges the results of every strategy. */
 const ALL = '__all__';
 
-type Tab = 'pool' | 'screen';
 type SortKey = 'score' | 'change_pct' | 'amount';
 
 export default function StrategiesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>('pool');
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState<'' | StrategyCategory>('');
-  const [source, setSource] = useState<'' | 'builtin' | 'custom'>('');
-  const [tag, setTag] = useState('');
+  const [poolOpen, setPoolOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [assetType, setAssetType] = useState<AssetType>('stock');
   const [timeframe] = useState<Timeframe>('1d');
   const [selected, setSelected] = useState<string | null>(null);
@@ -68,42 +62,26 @@ export default function StrategiesPage() {
     retry: false,
   });
 
-  const watchlist = useQuery({
-    queryKey: ['watchlist', 'list'],
-    queryFn: watchlistApi.list,
-    retry: false,
-  });
+  // ★ 自选列表的形状只有一份：`QK.watchlist()` 存的是**条目数组**。
+  //
+  //   这里原来自己开了一个 `['watchlist','list']` 的查询，存的是**整份
+  //   响应**（`{items, groups, total}`）—— **同一个 key 两种形状**。
+  //   React Query 按 key 共享缓存 ⇒ 两边互相覆盖：策略页先打开就把对象
+  //   写进去，自选页随后读到对象 ⇒ `(data ?? []).map` 报
+  //   「map is not a function」（错误边界接住了）；反过来则是策略页的
+  //   「已在自选」标记**静默**变空。
+  //
+  //   ⇒ 用共享 hook（`useWatchlist`），一个 key 只存一种形状。
+  const watchlist = useWatchlist();
 
   const watchlisted = useMemo(
-    () => new Set((watchlist.data?.items ?? []).map((i) => i.code)),
+    () => new Set((watchlist.data ?? []).map((i) => i.code)),
     [watchlist.data],
   );
 
   const counts = cached.data?.results ?? {};
   const items = list.data?.items ?? [];
   const loadErrors = list.data?.load_errors ?? [];
-
-  const tags = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of items) for (const t of s.tags ?? []) set.add(t);
-    return [...set].sort();
-  }, [items]);
-
-  const poolItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((s) => {
-      if (category && s.category !== category) return false;
-      if (source === 'builtin' && s.source !== 'builtin') return false;
-      if (source === 'custom' && s.source === 'builtin') return false;
-      if (tag && !(s.tags ?? []).includes(tag)) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        (s.description ?? '').toLowerCase().includes(q) ||
-        (s.tags ?? []).some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [items, search, category, source, tag]);
 
   const screenItems = useMemo(
     () =>
@@ -123,7 +101,6 @@ export default function StrategiesPage() {
       setRows(result.rows);
       setSources({});
       setNotice(null);
-      setTab('screen');
       void queryClient.invalidateQueries({ queryKey: ['strategies', 'cached-summary'] });
     },
     onError: (error) => {
@@ -131,12 +108,19 @@ export default function StrategiesPage() {
     },
   });
 
+  /**
+   * ★ The scan scope (方案 §10.3).
+   *
+   * `ids` = the strategies the pool dialog picked; `undefined` = every
+   * strategy that matches the filters. An **empty** array means "scan
+   * nothing" — the backend treats it that way too.
+   */
   const runAll = useMutation({
-    mutationFn: () => strategyApi.runAll({ asset_type: assetType, timeframe }),
+    mutationFn: (ids?: string[]) =>
+      strategyApi.runAll({ asset_type: assetType, timeframe, strategy_ids: ids }),
     onSuccess: async () => {
       setSelected(ALL);
       setNotice(null);
-      setTab('screen');
       await queryClient.invalidateQueries({ queryKey: ['strategies', 'cached-summary'] });
       const merged = await strategyApi.cached();
       const names = new Map(items.map((s) => [s.id, s.name] as const));
@@ -159,60 +143,6 @@ export default function StrategiesPage() {
     },
     onError: (error) => {
       setNotice(error instanceof ApiError ? error.message : '批量运行失败');
-    },
-  });
-
-  const createStrategy = useMutation({
-    mutationFn: () =>
-      strategyApi.create({
-        name: '未命名策略',
-        description: '',
-        category: 'custom',
-        tags: [],
-        document: emptyDocument(),
-      }),
-    onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: ['strategies'] });
-      // Straight into the editor — the new strategy only has a name yet.
-      navigate(`/strategies/${created.id}?mode=edit`);
-    },
-    onError: (error) => {
-      setNotice(error instanceof ApiError ? error.message : '创建策略失败');
-    },
-  });
-
-  const toggleStar = useMutation({
-    mutationFn: (strategy: PoolStrategy) =>
-      strategy.starred
-        ? strategyApi.unstar(strategy.id)
-        : strategyApi.star(strategy.id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['strategies'] });
-    },
-    onError: (error) => {
-      setNotice(error instanceof ApiError ? error.message : '收藏失败');
-    },
-  });
-
-  const duplicate = useMutation({
-    mutationFn: (id: string) => strategyApi.duplicate(id),
-    onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: ['strategies'] });
-      setNotice(`已复制为「${created.name}」`);
-    },
-    onError: (error) => {
-      setNotice(error instanceof ApiError ? error.message : '复制失败');
-    },
-  });
-
-  const remove = useMutation({
-    mutationFn: (strategy: PoolStrategy) => strategyApi.remove(strategy.id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['strategies'] });
-      setNotice('策略已删除');
-    },
-    onError: (error) => {
-      setNotice(error instanceof ApiError ? error.message : '删除失败');
     },
   });
 
@@ -242,21 +172,11 @@ export default function StrategiesPage() {
   const addToWatchlist = useMutation({
     mutationFn: (code: string) => watchlistApi.add({ code }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['watchlist', 'list'] });
+      // ★ 用 key 工厂，别写字面量 —— 写错一个字段就是**另一个**缓存。
+      void queryClient.invalidateQueries({ queryKey: QK.watchlist() });
     },
     onError: (error) => {
       setNotice(error instanceof ApiError ? error.message : '加入自选失败');
-    },
-  });
-
-  const reload = useMutation({
-    mutationFn: strategyApi.reload,
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({ queryKey: ['strategies'] });
-      setNotice(`已重载 ${result.total} 个内置策略`);
-    },
-    onError: (error) => {
-      setNotice(error instanceof ApiError ? error.message : '重载失败');
     },
   });
 
@@ -293,56 +213,26 @@ export default function StrategiesPage() {
           <button
             type="button"
             className={styles.secondary}
-            onClick={() => runAll.mutate()}
-            disabled={runAll.isPending}
-            data-testid="strategies-run-all"
+            onClick={() => setPoolOpen(true)}
+            data-testid="strategies-pool"
           >
-            {runAll.isPending ? '计算中…' : '全部运行'}
-          </button>
-          <button
-            type="button"
-            className={styles.secondary}
-            onClick={() => reload.mutate()}
-            disabled={reload.isPending}
-            data-testid="strategies-reload"
-          >
-            重载内置策略
+            📚 策略池 {items.length}
           </button>
           <button
             type="button"
             className={styles.primary}
-            onClick={() => createStrategy.mutate()}
-            disabled={createStrategy.isPending}
+            onClick={() => setCreateOpen(true)}
             data-testid="strategies-create"
           >
-            + 新建策略
+            ✨ 创建策略
           </button>
         </div>
       </header>
 
-      <div className={styles.tabs}>
-        <button
-          type="button"
-          className={`${styles.tab}${tab === 'pool' ? ` ${styles.tabActive}` : ''}`}
-          onClick={() => setTab('pool')}
-          data-testid="strategies-tab-pool"
-        >
-          策略池
-        </button>
-        <button
-          type="button"
-          className={`${styles.tab}${tab === 'screen' ? ` ${styles.tabActive}` : ''}`}
-          onClick={() => setTab('screen')}
-          data-testid="strategies-tab-screen"
-        >
-          选股
-        </button>
-      </div>
-
       {loadErrors.length > 0 && (
         <div className={styles.warning} role="status" data-testid="strategies-load-errors">
           {loadErrors.length} 个策略文件加载失败：
-          {loadErrors.map((e) => `${e.file}（${e.error}）`).join('；')}
+          {loadErrors.map((e) => e.file + '（' + e.error + '）').join('；')}
         </div>
       )}
 
@@ -352,151 +242,115 @@ export default function StrategiesPage() {
         </div>
       )}
 
-      {tab === 'pool' ? (
-        <>
-          <div className={styles.filters}>
-            <input
-              type="search"
-              className={styles.search}
-              placeholder="搜索策略名 / 描述 / 标签"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="搜索策略"
-              data-testid="strategies-search"
-            />
-            <select
-              className={styles.select}
-              value={category}
-              onChange={(e) => setCategory(e.target.value as '' | StrategyCategory)}
-              aria-label="类型筛选"
-              data-testid="strategies-category"
-            >
-              <option value="">全部类型</option>
-              {CATEGORY_OPTIONS.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-            <select
-              className={styles.select}
-              value={source}
-              onChange={(e) => setSource(e.target.value as '' | 'builtin' | 'custom')}
-              aria-label="来源筛选"
-              data-testid="strategies-source"
-            >
-              <option value="">全部来源</option>
-              <option value="builtin">内置</option>
-              <option value="custom">自定义</option>
-            </select>
-            {tags.length > 0 && (
-              <select
-                className={styles.select}
-                value={tag}
-                onChange={(e) => setTag(e.target.value)}
-                aria-label="标签筛选"
-                data-testid="strategies-tag"
-              >
-                <option value="">全部标签</option>
-                {tags.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <StrategyPoolTable
-            strategies={poolItems}
-            onRun={(id) => run.mutate(id)}
-            onToggleStar={(s) => toggleStar.mutate(s)}
-            onDuplicate={(id) => duplicate.mutate(id)}
-            onDelete={(s) => remove.mutate(s)}
-          />
-        </>
-      ) : (
-        <>
-          <div className={styles.filters}>
-            <div className={styles.segment}>
-              {(['stock', 'etf'] as AssetType[]).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={`${styles.segmentButton}${
-                    assetType === value ? ` ${styles.segmentActive}` : ''
-                  }`}
-                  onClick={() => setAssetType(value)}
-                  data-testid={`asset-${value}`}
-                >
-                  {value === 'stock' ? '股票' : 'ETF'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className={styles.grid} data-testid="strategies-grid">
+      <div className={styles.filters}>
+        <div className={styles.segment}>
+          {(['stock', 'etf'] as AssetType[]).map((value) => (
             <button
+              key={value}
               type="button"
-              className={`${styles.allCard}${selected === ALL ? ` ${styles.allCardActive}` : ''}`}
-              onClick={() => runAll.mutate()}
-              data-testid="strategy-card-all"
+              className={
+                styles.segmentButton +
+                (assetType === value ? ' ' + styles.segmentActive : '')
+              }
+              onClick={() => setAssetType(value)}
+              data-testid={'asset-' + value}
             >
-              <span className={styles.allCardTitle}>全部</span>
-              <span className={styles.allCardDesc}>
-                {Object.values(counts).reduce((sum, c) => sum + c.total, 0)} 只 · 合并结果
-              </span>
+              {value === 'stock' ? '股票' : 'ETF'}
             </button>
-            {screenItems.map((strategy) => (
-              <StrategyCard
-                key={strategy.id}
-                id={strategy.id}
-                name={strategy.name}
-                description={strategy.description}
-                total={counts[strategy.id]?.total ?? null}
-                running={run.isPending && run.variables === strategy.id}
-                active={selected === strategy.id}
-                onSelect={(id) => run.mutate(id)}
-                onSettings={(id) => setSettingsId(id)}
-              />
-            ))}
+          ))}
+        </div>
+      </div>
+
+      <div className={styles.grid} data-testid="strategies-grid">
+        <button
+          type="button"
+          className={
+            styles.allCard + (selected === ALL ? ' ' + styles.allCardActive : '')
+          }
+          onClick={() => runAll.mutate(undefined)}
+          data-testid="strategy-card-all"
+        >
+          <span className={styles.allCardTitle}>全部</span>
+          <span className={styles.allCardDesc}>
+            {Object.values(counts).reduce((sum, c) => sum + c.total, 0)} 只 · 合并结果
+          </span>
+        </button>
+        {screenItems.map((strategy) => (
+          <StrategyCard
+            key={strategy.id}
+            id={strategy.id}
+            name={strategy.name}
+            description={strategy.description}
+            total={counts[strategy.id]?.total ?? null}
+            running={run.isPending && run.variables === strategy.id}
+            active={selected === strategy.id}
+            onSelect={(id) => run.mutate(id)}
+            onSettings={(id) => setSettingsId(id)}
+          />
+        ))}
+      </div>
+
+      <section className={styles.results}>
+        <div className={styles.resultsHeader}>
+          <h2 className={styles.resultsTitle}>{selectedName}</h2>
+          <div className={styles.resultsControls}>
+            <label className={styles.control}>
+              排序
+              <select
+                value={sortKey}
+                onChange={(e) => setSortKey(e.target.value as SortKey)}
+                data-testid="strategies-sort"
+              >
+                <option value="score">评分</option>
+                <option value="change_pct">涨跌幅</option>
+                <option value="amount">成交额</option>
+              </select>
+            </label>
+            <span className={styles.count}>{sorted.length} 条</span>
           </div>
+        </div>
 
-          <section className={styles.results}>
-            <div className={styles.resultsHeader}>
-              <h2 className={styles.resultsTitle}>{selectedName}</h2>
-              <div className={styles.resultsControls}>
-                <label className={styles.control}>
-                  排序
-                  <select
-                    value={sortKey}
-                    onChange={(e) => setSortKey(e.target.value as SortKey)}
-                    data-testid="strategies-sort"
-                  >
-                    <option value="score">评分</option>
-                    <option value="change_pct">涨跌幅</option>
-                    <option value="amount">成交额</option>
-                  </select>
-                </label>
-                <span className={styles.count}>{sorted.length} 条</span>
-              </div>
-            </div>
+        {selected === null ? (
+          <div className={styles.empty} data-testid="strategies-no-selection">
+            点击一张策略卡片查看选股结果
+          </div>
+        ) : (
+          <StrategyResultsTable
+            rows={sorted}
+            sources={selected === ALL ? sources : undefined}
+            strategyName={selectedName}
+            onAddToWatchlist={(code) => addToWatchlist.mutate(code)}
+            watchlisted={watchlisted}
+          />
+        )}
+      </section>
 
-            {selected === null ? (
-              <div className={styles.empty} data-testid="strategies-no-selection">
-                点击一张策略卡片查看选股结果
-              </div>
-            ) : (
-              <StrategyResultsTable
-                rows={sorted}
-                sources={selected === ALL ? sources : undefined}
-                strategyName={selectedName}
-                onAddToWatchlist={(code) => addToWatchlist.mutate(code)}
-                watchlisted={watchlisted}
-              />
-            )}
-          </section>
-        </>
+      {createOpen && (
+        <CreateStrategyDialog
+          onClose={() => setCreateOpen(false)}
+          onCreated={(id) => {
+            setCreateOpen(false);
+            void queryClient.invalidateQueries({ queryKey: ['strategies'] });
+            navigate('/strategies/' + id + '?mode=edit');
+          }}
+          existingIds={items.map((s) => s.id)}
+        />
+      )}
+
+      {poolOpen && (
+        <StrategyPoolDialog
+          strategies={items}
+          counts={counts}
+          onClose={() => setPoolOpen(false)}
+          onConfirm={(ids) => {
+            setPoolOpen(false);
+            runAll.mutate(ids);
+          }}
+          onOpenDetail={(id) => {
+            setPoolOpen(false);
+            navigate('/strategies/' + id);
+          }}
+        />
       )}
 
       {settingsId && detail.data && (

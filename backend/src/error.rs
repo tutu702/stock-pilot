@@ -37,8 +37,44 @@ pub enum AppError {
     #[error("必填字段缺失")]
     ValidationRequired,
 
+    /// The task ran out of its time budget (方案 §8.6 第 4 条 · §9.3).
+    ///
+    /// ★ 单独一个错误码 —— 「超时」与「失败」是两件事：失败是策略或
+    ///   数据出了问题，超时是**时间预算**用完了。前端要能分开显示。
+    #[error("回测超时：超过任务的时间预算")]
+    BacktestTimeout,
+
+    /// The task is (or was) cancelled —— 方案 §9.3 的 `task.cancelled`。
+    ///
+    /// ★ 两个地方用同一个码（**口径只有一处**）：
+    ///   - 任务行上的 `error.code`（被取消不是「失败」—— 前端要分开显示）；
+    ///   - 取消一个**已经结束**的任务 → **409**（取消一个已经跑完的任务
+    ///     **不是**成功：用户以为停下了，其实它早就跑完了 —— 必须说清楚）。
+    ///
+    /// ★ 码名与变体名**按方案 §9.3**（`BacktestCancelled` / `task.cancelled`）
+    ///   —— 初稿写的是 499，nginx 的 499 是「客户端主动断开」的内部码，
+    ///   `http::StatusCode` 也没有 499 常量，被代理层吞掉。改 409。
+    #[error("任务已结束，无法取消")]
+    BacktestCancelled,
+
+    /// The backtest is too big to run —— 区间 / 票池 / 面板内存超护栏
+    /// （方案 §9.3 的 `validation.backtest_range` · §8.6 第 3 条）。
+    ///
+    /// ★ 单独一个错误码 —— 「范围太大」不是「数据不完整」：前者让用户
+    ///   缩小区间或票池，后者让用户再同步一次。提示词不同，处理不同。
+    #[error("回测范围过大：{0}")]
+    BacktestRangeTooLarge(String),
+
     #[error("数值越界")]
     ValidationOutOfRange,
+
+    /// 日期参数不合法 —— `validation.date_range`（400）。
+    ///
+    /// 看板的 `?date=` 走它: 格式不对、或要看**未来**的行情(还没有的数据)。
+    /// 单独一个码 —— 用户要分得清「日期写错了」与「那天没数据」
+    /// (后者是 409 `data.insufficient`)。
+    #[error("日期不合法：{0}")]
+    ValidationDateRange(String),
 
     /// K 线周期不在白名单里(`1m`/`5m`/`15m`/`30m`/`1h`/`day`/`week`/`month`)。
     ///
@@ -142,6 +178,15 @@ pub enum AppError {
     ///   方案 §8.3 的"缺覆盖 → 明确报错,不静默用不复权价"就落在这里。
     #[error("数据不完整：{0}")]
     DataInsufficient(String),
+
+    /// 那天的行情**正在从数据源拉**（409）。
+    ///
+    /// ★ 与 `DataInsufficient` 分开：前者是「拉完了也没有 / 拉失败了」,
+    ///   后者是「正在拉,等一会儿就好」—— 前端要区别对待：前者显示错误,
+    ///   后者显示「正在同步」并继续轮询。混成一个码, 用户只会看到一句
+    ///   「数据不完整」, 而真相是「再等 10 秒就有了」。
+    #[error("正在同步行情：{0}")]
+    DataSyncing(String),
 
     // --- auth.* (400 / 401 / 409 / 423) -------------------------------------
     #[error("邮箱或密码错误")]
@@ -274,7 +319,11 @@ impl AppError {
             Self::ValidationInvalidEmail => "validation.invalid_email",
             Self::ValidationWeakPassword => "validation.weak_password",
             Self::ValidationRequired => "validation.required",
+            Self::BacktestTimeout => "timeout.task",
+            Self::BacktestCancelled => "task.cancelled",
+            Self::BacktestRangeTooLarge(_) => "validation.backtest_range",
             Self::ValidationOutOfRange => "validation.out_of_range",
+            Self::ValidationDateRange(_) => "validation.date_range",
             Self::ValidationInvalidPeriod(_) => "validation.invalid_period",
             Self::ValidationPriceBasis(_) => "validation.price_basis",
             Self::ValidationStrategyConfig(_) => "validation.strategy_config",
@@ -296,6 +345,7 @@ impl AppError {
             Self::StrategyLoadFailed(_) => "strategy.load_failed",
             Self::StrategyNoMarketData => "strategy.no_market_data",
             Self::DataInsufficient(_) => "data.insufficient",
+            Self::DataSyncing(_) => "data.syncing",
 
             Self::AuthInvalidCredentials => "auth.invalid_credentials",
             Self::AuthEmailNotRegistered => "auth.email_not_registered",
@@ -351,6 +401,7 @@ impl AppError {
             | Self::ValidationWeakPassword
             | Self::ValidationRequired
             | Self::ValidationOutOfRange
+            | Self::ValidationDateRange(_)
             | Self::ValidationInvalidPeriod(_)
             | Self::ValidationPriceBasis(_)
             | Self::ValidationStrategyConfig(_)
@@ -366,6 +417,7 @@ impl AppError {
             | Self::SignalDisabled(_)
             | Self::SignalArchived(_)
             | Self::ValidationTooLarge(_)
+            | Self::BacktestRangeTooLarge(_)
             | Self::ValidationPromptTooLong(_)
             | Self::StrategyLoadFailed(_)
             | Self::StrategyNoMarketData
@@ -407,7 +459,9 @@ impl AppError {
             | Self::ConflictDuplicate
             | Self::ConflictAlreadyInWatchlist
             | Self::FactorReferenced(_)
-            | Self::DataInsufficient(_) => StatusCode::CONFLICT,
+            | Self::DataInsufficient(_)
+            | Self::DataSyncing(_)
+            | Self::BacktestCancelled => StatusCode::CONFLICT,
 
             // 423
             Self::AuthAccountLocked => StatusCode::LOCKED,
@@ -425,6 +479,8 @@ impl AppError {
 
             // 504
             Self::UpstreamLlmTimeout => StatusCode::GATEWAY_TIMEOUT,
+            // ★ 任务级超时也是 504 —— 「上游没在时间内答」是同一件事。
+            Self::BacktestTimeout => StatusCode::GATEWAY_TIMEOUT,
 
             // 500
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -497,6 +553,13 @@ mod tests {
                 400,
             ),
             (AppError::ValidationRequired, "validation.required", 400),
+            (AppError::BacktestTimeout, "timeout.task", 504),
+            (AppError::BacktestCancelled, "task.cancelled", 409),
+            (
+                AppError::BacktestRangeTooLarge("universe".into()),
+                "validation.backtest_range",
+                400,
+            ),
             (
                 AppError::ValidationOutOfRange,
                 "validation.out_of_range",
@@ -556,6 +619,11 @@ mod tests {
             ),
             (AppError::FeatureDisabled, "feature.disabled", 403),
             (AppError::NotFoundStock, "not_found.stock", 404),
+            (
+                AppError::ValidationDateRange("x".into()),
+                "validation.date_range",
+                400,
+            ),
             (AppError::NotFoundStrategy, "not_found.strategy", 404),
             (
                 AppError::NotFoundConversation,
@@ -656,6 +724,11 @@ mod tests {
                 "data.insufficient",
                 409,
             ),
+            (
+                AppError::DataSyncing("2026-12-10".into()),
+                "data.syncing",
+                409,
+            ),
             (AppError::Internal("boom".into()), "internal", 500),
         ];
 
@@ -668,8 +741,10 @@ mod tests {
                 err
             );
         }
-        // 55 cases total — 涵盖所有错误类别 + rate_limit + internal fallback。
-        assert_eq!(cases.len(), 55);
+        // 60 cases total — 涵盖所有错误类别 + rate_limit + internal fallback
+        // + timeout.task（任务级超时）+ task.cancelled（取消）+ validation.backtest_range（范围护栏）
+        // + validation.date_range（看板的日期参数）+ data.syncing（按天补齐中）。
+        assert_eq!(cases.len(), 60);
     }
 
     #[test]

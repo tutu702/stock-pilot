@@ -209,6 +209,20 @@ export interface StrategyRow {
   market_cap: number | null;
   score: number;
   reasons: string[];
+  /**
+   * The strategy's **own scoring factors' values** for this symbol.
+   *
+   * The results table shows them as columns (RSI14 / 60D 动量 …) — the
+   * very numbers the ranking used, so the table and the order can never
+   * disagree. `null` = the factor could not be computed (warm-up).
+   */
+  factors?: Record<string, number | null>;
+  /** 量比 —— `daily_metrics.vol_ratio_5d` (same day as the price). */
+  vol_ratio?: number | null;
+  /** 连板 —— `daily_metrics.consecutive_limit_ups`. */
+  limit_ups?: number | null;
+  /** The entry signals that fired for this symbol. */
+  signals?: string[];
 }
 
 /** The result of one strategy run. */
@@ -291,11 +305,45 @@ export interface RunRequest {
   descending?: boolean;
 }
 
+/** One gate's verdict — the six gates of §7.6. */
+export interface StrategyGateResult {
+  gate: number;
+  name: string;
+  ok: boolean;
+  problems: string[];
+}
+
+/**
+ * What one AI generation attempt produced.
+ *
+ * ★ The source is **not** on disk yet —— the user confirms it first
+ *   (方案 §7.6: AI 生成不自动落盘).
+ */
+export interface AiGenerateResult {
+  /** The generated .py source. */
+  code: string;
+  /** The strategy id the source declares. */
+  slug: string;
+  /** How many attempts it took (1 = no self-heal needed). */
+  attempts: number;
+  /** The gate results of the accepted attempt. */
+  gates: StrategyGateResult[];
+  /** Non-fatal remarks. */
+  warnings: string[];
+}
+
 /** The body of a batch run request. */
 export interface RunAllRequest {
   asset_type?: string;
   timeframe?: string;
   as_of?: string;
+  /**
+   * ★ 只跑**这些**策略（方案 §10.3）。
+   *
+   * 不给 = 全部匹配的；给了 = 只跑列表里的（顺序 = 扫描次序）；
+   * 空数组 = **一个都不跑** —— 空集与「没给」是两件事。
+   */
+  strategy_ids?: string[];
 }
 
 /** The outcome of a batch run. */
@@ -418,6 +466,22 @@ export const strategyApi = {
     api.post<FromFactorResponse>('/strategies/from-factor', body),
 
   run: (body: RunRequest) => api.post<RunResult>('/strategies/run', body),
+
+  /**
+   * AI 生成 .py 源码（方案 §7.6）—— **不自动落盘**。
+   *
+   * 生成物要走 saveCode 才写进仓库（写-验-撤）。
+   */
+  aiGenerate: (body: {
+    prompt: string;
+    slug?: string;
+    name?: string;
+    asset_types?: string[];
+  }) =>
+    // ★ A deadline: the model may take a while, but the request must
+    //   **settle** — a promise that never resolves leaves the button at
+    //   「生成中…」with no error and no way out.
+    api.post<AiGenerateResult>('/strategies/ai/generate', body, { timeoutMs: 180_000 }),
 
   runAll: (body: RunAllRequest) =>
     api.post<RunAllResponse>('/strategies/run_all', body),

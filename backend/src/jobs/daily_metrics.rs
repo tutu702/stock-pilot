@@ -212,6 +212,44 @@ pub async fn rebuild_daily_metrics(db: &PgPool) -> AppResult<u64> {
     .fetch_all(db)
     .await
     .map_err(|e| AppError::Internal(format!("daily_metrics: load dates: {e}")))?;
+    rebuild_window(db, &dates, None).await
+}
+
+/// 只重算**指定的几天** —— 按天补齐(`services::market_backfill`)用。
+///
+/// ★ 窗口照旧往前取 `WINDOW_DAYS` 个交易日(算 MA60 / 60 日高低 /
+///   连板都要历史), 但**只写**那几天的行 —— 全量重算是 49 万行,
+///   按天补齐只要几千行, 差两个数量级。
+///
+/// 窗口以**目标日**为界(不是「今天」)—— 补的是哪一天, 就以那一天
+/// 结尾往前取窗口, 否则补 2024 年的某一天时窗口全是最近的行情,
+/// MA60 会算成另一段历史的。
+pub async fn rebuild_daily_metrics_for(db: &PgPool, targets: &[NaiveDate]) -> AppResult<u64> {
+    let Some(max_target) = targets.iter().copied().max() else {
+        return Ok(0);
+    };
+    let dates: Vec<NaiveDate> = sqlx::query_scalar(
+        "SELECT DISTINCT trade_date FROM daily_bars WHERE trade_date <= $1
+         ORDER BY trade_date DESC LIMIT $2",
+    )
+    .bind(max_target)
+    .bind(WINDOW_DAYS)
+    .fetch_all(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("daily_metrics: load window dates: {e}")))?;
+    rebuild_window(db, &dates, Some(targets)).await
+}
+
+/// 指标宽表的重算内核 —— 窗口 + 要写的日子。
+///
+/// `write_targets = None` ⇒ 写整个窗口(全量重算);
+/// `Some(days)` ⇒ 只写那几天(按天补齐)。
+async fn rebuild_window(
+    db: &PgPool,
+    window_dates: &[NaiveDate],
+    write_targets: Option<&[NaiveDate]>,
+) -> AppResult<u64> {
+    let dates = window_dates;
     if dates.is_empty() {
         return Ok(0);
     }
@@ -233,7 +271,7 @@ pub async fn rebuild_daily_metrics(db: &PgPool) -> AppResult<u64> {
                 close::float8, volume, amount::float8
          FROM daily_bars WHERE trade_date = ANY($1) ORDER BY code, trade_date",
     )
-    .bind(&dates)
+    .bind(dates)
     .fetch_all(db)
     .await
     .map_err(|e| AppError::Internal(format!("daily_metrics: load bars: {e}")))?;
@@ -290,6 +328,11 @@ pub async fn rebuild_daily_metrics(db: &PgPool) -> AppResult<u64> {
             float_shares,
             &bars,
         ));
+    }
+
+    // 只写要的那几天 —— 全量重算写 49 万行, 按天补齐只写几千行。
+    if let Some(targets) = write_targets {
+        metrics.retain(|row| targets.contains(&row.trade_date));
     }
 
     let written = upsert_metrics(db, &metrics).await?;

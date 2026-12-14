@@ -89,9 +89,14 @@ function renderPage() {
   );
 }
 
-/** Open the 选股 tab — the card grid lives there. */
-async function openScreenTab() {
-  fireEvent.click(await screen.findByTestId('strategies-tab-screen'));
+/**
+ * Open the strategy pool dialog.
+ *
+ * ★ The pool is a **dialog**, not a page tab (方案 §10.3): the header's
+ *   "策略池 N" button opens it, and the card grid is always on the page.
+ */
+async function openPool() {
+  fireEvent.click(await screen.findByTestId('strategies-pool'));
 }
 
 beforeEach(() => {
@@ -123,11 +128,22 @@ afterEach(() => {
 describe('策略池', () => {
   it('lists the strategies with their metadata', async () => {
     renderPage();
-    const row = await screen.findByTestId('strategy-pool-row-breakout_ma20');
+    await openPool();
+    const row = await screen.findByTestId('pool-row-breakout_ma20');
     expect(row).toHaveTextContent('放量突破 20 日均线');
-    expect(row).toHaveTextContent('技术');
-    expect(row).toHaveTextContent('系统');
-    expect(row).toHaveTextContent('突破');
+    expect(row).toHaveTextContent('创 20 日新高且放量');
+    // ★ 行里**只有名称 + 描述**（来源 / 分类 / 标签 / id / 作者 / 时间都去掉了）。
+    expect(row).not.toHaveTextContent('技术');
+    expect(row).not.toHaveTextContent('系统');
+    expect(row).not.toHaveTextContent('breakout_ma20');
+  });
+
+  it('drops the source and group filters', async () => {
+    renderPage();
+    await openPool();
+    await screen.findByTestId('pool-row-breakout_ma20');
+    expect(screen.queryByTestId('pool-source-all')).toBeNull();
+    expect(screen.queryByTestId('pool-group-all')).toBeNull();
   });
 
   it('filters the pool by the search box', async () => {
@@ -139,28 +155,32 @@ describe('策略池', () => {
       load_errors: [],
     });
     renderPage();
-    await screen.findByTestId('strategy-pool-row-breakout_ma20');
+    await openPool();
+    await screen.findByTestId('pool-row-breakout_ma20');
 
-    fireEvent.change(screen.getByTestId('strategies-search'), {
+    fireEvent.change(screen.getByTestId('pool-search'), {
       target: { value: 'MACD' },
     });
     await waitFor(() => {
-      expect(screen.queryByTestId('strategy-pool-row-breakout_ma20')).toBeNull();
+      expect(screen.queryByTestId('pool-row-breakout_ma20')).toBeNull();
     });
-    expect(screen.getByTestId('strategy-pool-row-other')).toBeInTheDocument();
+    expect(screen.getByTestId('pool-row-other')).toBeInTheDocument();
   });
 
-  it('stars a strategy', async () => {
-    vi.mocked(strategyApi.star).mockResolvedValue({
-      strategy_id: STRATEGY.id,
-      starred: true,
-      star_count: 3,
-    });
+  it('shows nothing but the name and the description in a row', async () => {
     renderPage();
-    fireEvent.click(await screen.findByTestId('strategy-star-breakout_ma20'));
-    await waitFor(() => {
-      expect(strategyApi.star).toHaveBeenCalledWith('breakout_ma20');
-    });
+    await openPool();
+    const row = await screen.findByTestId('pool-row-breakout_ma20');
+    // ★ 行里**只有名称 + 描述** —— 悬停也不再冒出「选股 / 收藏 / 复制 /
+    //   删除」：悬停才出现的东西等于藏起来，用户既不知道有、也点不准。
+    expect(row.querySelector('[data-testid^="pool-run-"]')).toBeNull();
+    expect(row.querySelector('[data-testid^="pool-star-"]')).toBeNull();
+    expect(row.querySelector('[data-testid^="pool-duplicate-"]')).toBeNull();
+    expect(row.querySelector('[data-testid^="pool-delete-"]')).toBeNull();
+    expect(row).not.toHaveTextContent('选股');
+    expect(row).not.toHaveTextContent('复制');
+    // 名称本身是「打开详情」的入口（收藏 / 复制 / 删除 都在详情页）。
+    expect(row.querySelector('[data-testid="pool-open-breakout_ma20"]')).not.toBeNull();
   });
 
   it('reports the files that failed to load', async () => {
@@ -177,7 +197,6 @@ describe('策略池', () => {
 describe('StrategyCard', () => {
   it('shows 「待计算」 when the strategy has never run', async () => {
     renderPage();
-    await openScreenTab();
     expect(
       await screen.findByTestId('strategy-awaiting-breakout_ma20'),
     ).toBeInTheDocument();
@@ -191,7 +210,6 @@ describe('StrategyCard', () => {
       updated_at: null,
     });
     renderPage();
-    await openScreenTab();
     const total = await screen.findByTestId('strategy-total-breakout_ma20');
     expect(total).toHaveTextContent('12 只');
     expect(screen.queryByTestId('strategy-awaiting-breakout_ma20')).toBeNull();
@@ -220,7 +238,6 @@ describe('StrategyCard', () => {
     });
 
     renderPage();
-    await openScreenTab();
     fireEvent.click(await screen.findByTestId('strategy-select-breakout_ma20'));
 
     await waitFor(() => {

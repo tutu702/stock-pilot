@@ -603,6 +603,12 @@ pub struct AppStateInner {
     /// ★ 契约的所有者是业务层（`services/backtest/engine.rs`，方案 §8.1）；
     ///   `AppState` 只持有 trait object，换引擎不动任何调用方。
     pub backtest_engine: Arc<dyn crate::services::backtest::engine::BacktestEngine>,
+    /// The in-process task orchestration (方案 §8.6): the **cancel**
+    /// registry and the **single-flight** registry.
+    ///
+    /// ★ 单体服务 ⇒ 进程内共享就够了（§7.5 的同款纪律：**不引入
+    ///   分布式锁**）。
+    pub backtest_orchestration: Arc<crate::services::backtest::flight::Orchestration>,
     /// The in-memory store of the parameter-optimization results (§8.10).
     ///
     /// ★ 结果**只存内存**（TTL 5 分钟）+ 导出 CSV，**不落**
@@ -765,6 +771,9 @@ impl AppState {
                 strategy_runtime,
                 backtest_engine,
                 // ★ 优化结果只存内存（TTL 5 分钟）—— 进程级共享（§8.10）。
+                backtest_orchestration: Arc::new(
+                    crate::services::backtest::flight::Orchestration::default(),
+                ),
                 optimize_store: Arc::new(
                     crate::services::backtest::optimize_store::OptimizeStore::new(),
                 ),
@@ -854,6 +863,9 @@ impl AppState {
                 strategy_dir: std::path::PathBuf::from("data/strategies"),
                 signal_dir: std::path::PathBuf::from("data/signals"),
                 strategy_runtime: Arc::new(crate::adapters::strategy_runtime::DisabledRuntime),
+                backtest_orchestration: Arc::new(
+                    crate::services::backtest::flight::Orchestration::default(),
+                ),
                 optimize_store: Arc::new(
                     crate::services::backtest::optimize_store::OptimizeStore::new(),
                 ),
@@ -916,6 +928,13 @@ impl AppConfig {
             backtest_engine_python: "python3".to_string(),
             backtest_engine_script: std::path::PathBuf::from("strategy_runtime/akquant_engine.py"),
             backtest_engine_timeout_secs: 300,
+            backtest_task_timeout_secs: 900,
+            backtest_max_trading_days: 500,
+            backtest_max_universe: 5_200,
+            factor_panel_max_rows: 2_600_000,
+            factor_cache_mb: 256,
+            factor_warm_enabled: false,
+            factor_warm_days: 180,
             env: "test".into(),
         }
     }

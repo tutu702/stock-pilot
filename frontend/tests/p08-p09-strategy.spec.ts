@@ -75,6 +75,58 @@ test.describe('P08 strategy pool', () => {
       fullPage: true,
     });
   });
+
+  /**
+   * ★ 弹窗里的列表**不许溢出弹窗**（用户报的真缺陷）。
+   *
+   *   根因是 CSS 的自动最小尺寸：grid track 是 `auto`（= 内容高度），
+   *   子项又没写 `min-height: 0` ⇒ 列表把面板顶出 `max-height`。
+   *   这条断言盯的是**几何**：列表底边必须在面板底边之内。
+   */
+  test('the pool list stays inside the dialog', async ({ page }) => {
+    await seedSession(page);
+    const items = Array.from({ length: 12 }, (_, index) => ({
+      id: `s${index}`,
+      name: `策略 ${index}`,
+      description: '一个用于撑满列表的演示策略',
+      category: 'custom',
+      category_label: '自定义',
+      tags: ['演示'],
+      author: 'tester',
+      source: 'custom',
+      is_public: false,
+      can_edit: true,
+      star_count: 0,
+      starred: false,
+      last_run_at: null,
+      updated_at: '2026-01-01T00:00:00Z',
+      asset_types: ['stock'],
+      timeframes: ['1d'],
+      research_only: false,
+      params: [],
+      scoring: {},
+      scoring_directions: {},
+    }));
+    await mockStrategiesApi(page, 200, {
+      items,
+      page: 1,
+      page_size: 20,
+      total: items.length,
+    });
+
+    await page.goto('/strategies');
+    await page.getByTestId('strategies-pool').click();
+    const list = page.getByTestId('pool-list');
+    await expect(list).toBeVisible();
+
+    const panel = page.locator('[role="dialog"] > div').first();
+    const listBox = await list.boundingBox();
+    const panelBox = await panel.boundingBox();
+    expect(listBox).not.toBeNull();
+    expect(panelBox).not.toBeNull();
+    // 列表底边不许越过面板底边（超出 = 溢出弹窗）。
+    expect(listBox!.y + listBox!.height).toBeLessThanOrEqual(panelBox!.y + panelBox!.height + 1);
+  });
 });
 
 test.describe('P09 strategy detail', () => {

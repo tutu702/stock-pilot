@@ -16,12 +16,14 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::adapters::strategy_runtime::StrategyRuntime;
@@ -34,6 +36,7 @@ use crate::services::backtest::candidates;
 use crate::services::backtest::data;
 use crate::services::backtest::engine::{BacktestEngine, EngineBar, EngineSpec};
 use crate::services::backtest::engine_run;
+use crate::services::backtest::flight::{Done, Flight, Outcome, Slot, SlotState};
 use crate::services::backtest::metrics;
 use crate::services::backtest::rules;
 use crate::services::backtest::spec;
@@ -58,6 +61,13 @@ pub struct RunDeps {
     /// ★ 关掉时证据链里会记明「审计已关闭」—— **不许静默跳过**：
     ///   一条没跑的审计不能被当成「审计通过」。
     pub lookahead_audit: bool,
+    /// The **task** budget —— 主回测的硬超时（方案 §8.6 第 4 条）。
+    ///
+    /// ★ **前视审计不计入**这个预算：正式回测要额外跑 3 次，总成本约
+    ///   4 倍，900s 很可能不够。
+    pub task_timeout: Duration,
+    /// The resource guards of one run (方案 §8.6 第 3 条).
+    pub limits: Limits,
     /// The in-memory store of the optimization results (§8.10).
     ///
     /// ★ 优化结果**只存内存**（TTL 5 分钟）+ 导出 CSV，**不落**
@@ -84,7 +94,39 @@ pub struct ResolvedStrategy {
 ///   `Vec<Option<f64>>` —— 每列 50MB，每列都撑不住。超了**直接报错**
 ///   并让用户缩小股票池，**不许**静默截断（截断会让「回测的是哪段
 ///   数据」变得不可知）。
-pub const MAX_PANEL_CELLS: usize = 2_000_000;
+pub const MAX_PANEL_CELLS: usize = 2_600_000;
+
+/// The **resource guards** of one run (方案 §8.6 第 3 条).
+///
+/// ★ 三条护栏是**一条联合条件**，单看任何一条都不够：
+///   - `max_trading_days` —— 区间护栏（`end − start ≤ 500 交易日`）；
+///   - `max_universe` —— 票池上限（`≤ 5200` 只）；
+///   - `max_panel_rows` —— 面板行数上限（标的 × 交易日）。
+///
+/// ★ 它们**必须自洽**：500 日 × 5200 票 = 2,600,000 —— 面板上限比它
+///   紧 ⇒「允许的最大回测」被自己的护栏拒掉（§8.6 第 3 条的原文）。
+///
+/// ★ 超限**直接报错**（`validation.backtest_range`），**不许静默截断**：
+///   截断会让「回测的是哪一段」变得不可知（§8.6 第 3 条）。
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// The interval guard — trading days per run.
+    pub max_trading_days: usize,
+    /// The universe guard — symbols per run.
+    pub max_universe: usize,
+    /// The panel guard — (symbol, date) cells per run.
+    pub max_panel_rows: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_trading_days: MAX_TRADING_DAYS,
+            max_universe: MAX_UNIVERSE,
+            max_panel_rows: MAX_PANEL_CELLS,
+        }
+    }
+}
 
 /// Resolve the strategy a run refers to.
 pub async fn resolve(
@@ -242,6 +284,7 @@ pub async fn resolve_universe(
     db: &PgPool,
     user_id: Uuid,
     req: &CreateBacktestRequest,
+    limits: &Limits,
 ) -> AppResult<Vec<String>> {
     if !req.universe.is_empty() {
         let mut codes: Vec<String> = req
@@ -252,6 +295,7 @@ pub async fn resolve_universe(
             .collect();
         codes.sort();
         codes.dedup();
+        guard_universe(codes.len(), limits)?;
         return Ok(codes);
     }
 
@@ -261,7 +305,62 @@ pub async fn resolve_universe(
             .fetch_all(db)
             .await
             .map_err(|e| AppError::Internal(format!("load watchlist: {e}")))?;
-    Ok(rows.into_iter().map(|(code,)| code).collect())
+    let codes: Vec<String> = rows.into_iter().map(|(code,)| code).collect();
+    guard_universe(codes.len(), limits)?;
+    Ok(codes)
+}
+
+/// The universe guard (方案 §8.6 第 3 条) —— **纯函数**。
+///
+/// ★ 超了**直接报错**，让用户缩小股票池 —— 不许静默截断（截断会让
+///   「回测的是哪一段」变得不可知）。
+fn guard_universe(size: usize, limits: &Limits) -> AppResult<()> {
+    if size > limits.max_universe {
+        return Err(AppError::BacktestRangeTooLarge(format!(
+            "股票池 {size} 只，超过上限 {} —— 请缩小股票池或缩短区间",
+            limits.max_universe
+        )));
+    }
+    Ok(())
+}
+
+/// The **universe** cap (方案 §8.6 第 3 条) —— 默认值（可由
+/// `BACKTEST_MAX_UNIVERSE` 覆盖，真实上限走 `Limits.max_universe`）。
+///
+/// ★ 5000 票 × 1250 日 = 625 万格 —— 面板撑不住。与「区间护栏」是
+///   **一条联合条件**（区间交易日 × 票池 ≤ MAX_PANEL_CELLS）：单看
+///   票池或单看区间都不够。
+pub const MAX_UNIVERSE: usize = 5_200;
+
+/// The **interval** cap (方案 §8.6 第 3 条) —— 默认值（可由
+/// `BACKTEST_MAX_TRADING_DAYS` 覆盖，真实上限走 `Limits.max_trading_days`）。
+pub const MAX_TRADING_DAYS: usize = 500;
+
+/// The single-flight key (方案 §8.6 第 2 条).
+///
+/// ★ 键**必须**覆盖「哪份代码」与「哪份数据」：
+///   - 规范化后的请求（含参数、区间、口径、锚点）；
+///   - **解析后**的票池（请求里票池为空 = 用户的自选股 —— 用请求的
+///     原文会把两个不同用户的自选股算成同一个键）；
+///   - 策略代码的 sha256；
+///   - 数据代次。
+///     少覆盖一项，就会出现「代码变了却复用了旧结果」—— 那比不单飞更糟。
+///
+/// ★ `force` 掺在键里 ⇒ `force=true` 的请求**永远**自己跑。
+pub fn job_key(
+    req: &CreateBacktestRequest,
+    universe: &[String],
+    code_sha256: Option<&str>,
+    revisions: &BTreeMap<String, i64>,
+) -> String {
+    let payload = json!({
+        "request": req,
+        "universe": universe,
+        "code_sha256": code_sha256,
+        "revisions": revisions,
+        "force": req.force,
+    });
+    spec::sha256_of(&spec::canonical_json(&payload))
 }
 
 /// The bare 6-digit ticker of any spelling.
@@ -422,14 +521,15 @@ struct ChainRunner<'a> {
 #[async_trait]
 impl AuditRunner for ChainRunner<'_> {
     async fn rerun(&self, market: MarketData, bars: Vec<EngineBar>) -> AppResult<BacktestReport> {
-        let (panel, entry, exit) = crate::services::strategy::engine::evaluate_python_masks(
-            self.runtime,
-            &market,
-            self.def,
-            self.params,
-            self.signals,
-        )
-        .await?;
+        let (panel, entry, exit, _fired) =
+            crate::services::strategy::engine::evaluate_python_masks(
+                self.runtime,
+                &market,
+                self.def,
+                self.params,
+                self.signals,
+            )
+            .await?;
         let matrix = candidates::build(
             &panel,
             &entry,
@@ -439,7 +539,7 @@ impl AuditRunner for ChainRunner<'_> {
             self.spec.top_n,
         )?;
         let run =
-            engine_run::run(self.engine, &bars, &matrix.signals, self.spec, &self.boards).await?;
+            engine_run::run(self.engine, &bars, &matrix.signals, self.spec, self.boards).await?;
         Ok(run.report)
     }
 }
@@ -456,75 +556,206 @@ const PROGRESS_CANDIDATES: i32 = 75;
 const PROGRESS_ENGINE: i32 = 90;
 const PROGRESS_AUDIT: i32 = 96;
 
+/// The in-process handles one worker needs (方案 §8.6).
+///
+/// ★ 成组传 —— 这四样是**同一条链**上的东西（预算 / 取消 / 单飞），
+///   散着传迟早会传错顺序（编译器不拦「预算传成取消」这种事）。
+pub struct RunHandles {
+    /// The single-flight registry —— 结果发布到 slot。
+    pub flight: Arc<Flight>,
+    /// This run's slot in the registry.
+    pub slot: Slot,
+    /// The cancellation signal.
+    pub cancel: CancellationToken,
+    /// The task's time budget (§8.6 第 4 条).
+    pub budget: Duration,
+}
+
 /// The background worker — drives one task from queued to success/failed.
+///
+/// ★ 三样进程内的东西挂在这条链上（方案 §8.6）：
+///   - **预算**：主回测跑在 budget 里 —— **前视审计不计入**（第 4 条）；
+///   - **取消**：每个检查点看 cancel —— 用户点「停止」就收工（第 1 条）；
+///   - **单飞**：结果发布到 slot，后来的请求搭车或复用（第 2 条）。
 pub async fn run_worker(
     db: PgPool,
     deps: RunDeps,
     user_id: Uuid,
     task_id: Uuid,
     req: CreateBacktestRequest,
+    handles: RunHandles,
 ) {
-    // 1. Flip to running.
+    let RunHandles {
+        flight,
+        slot,
+        cancel,
+        budget,
+    } = handles;
+    // 1. Flip to running —— **除非**它已经被取消了（取消先到的那一边赢）。
     let _ = sqlx::query(
         "UPDATE backtest_tasks SET status = 'running', started_at = $2, progress = 0
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'queued'",
     )
     .bind(task_id)
     .bind(Utc::now())
     .execute(&db)
     .await;
 
-    // 2. Resolve the strategy.
-    let resolved = match resolve(&db, &deps, user_id, &req).await {
-        Ok(resolved) => resolved,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-    set_progress(&db, task_id, PROGRESS_RESOLVED).await;
-
-    // 3. The universe.
-    let universe = match resolve_universe(&db, user_id, &req).await {
-        Ok(universe) => universe,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-
-    // 4. The real market data.
-    let ctx = match data::load(
-        &db,
-        &universe,
-        req.start_date,
-        req.end_date,
-        &resolved.def.asset_types,
-        effective_price_basis(&req),
-        effective_price_anchor(&req),
+    // 2. The main phase —— 在**预算**里。
+    let main = match tokio::time::timeout(
+        budget,
+        main_phase(&db, &deps, user_id, task_id, &req, &cancel, &slot),
     )
     .await
     {
-        Ok(ctx) => ctx,
-        Err(err) => {
+        Ok(Ok(main)) => main,
+        Ok(Err(PhaseStop::Failed(err))) => {
             fail_task(&db, task_id, user_id, &err).await;
+            flight
+                .finish(
+                    &slot,
+                    Outcome::Failed {
+                        code: err.code().to_string(),
+                        message: err.to_string(),
+                    },
+                )
+                .await;
+            return;
+        }
+        Ok(Err(PhaseStop::Cancelled)) => {
+            mark_cancelled(&db, task_id).await;
+            flight.finish(&slot, Outcome::Cancelled).await;
+            return;
+        }
+        Err(_) => {
+            // ★ 超时 = **时间预算用完**，不是「策略错了」—— 单独的码。
+            let err = AppError::BacktestTimeout;
+            fail_task(&db, task_id, user_id, &err).await;
+            flight
+                .finish(
+                    &slot,
+                    Outcome::Failed {
+                        code: err.code().to_string(),
+                        message: err.to_string(),
+                    },
+                )
+                .await;
             return;
         }
     };
-    set_progress(&db, task_id, PROGRESS_DATA).await;
 
-    // 5. The strategy masks — the Python sidecar evaluates the carrier.
-    //    The signals are resolved **first** (方案 §7.1): a strategy that
+    // 3. The lookahead audit (§8.7) —— **不计入**任务预算（§8.6 第 4 条）。
+    //
+    //   ★ 正式回测要额外跑 3 次（截断 / 扰动 / 重复），总成本约 4 倍，
+    //   900s 很可能不够 —— 所以审计在预算**之外**。
+    //   ★ 审计失败**只打标**（suspected_lookahead），**不推翻主结果**。
+    set_progress(&db, task_id, PROGRESS_AUDIT).await;
+    slot.progress(PROGRESS_AUDIT as u8);
+    let lookahead = if deps.lookahead_audit {
+        let runner = ChainRunner {
+            runtime: deps.runtime.as_ref(),
+            engine: deps.engine.as_ref(),
+            def: &main.resolved.def,
+            params: &main.resolved.params,
+            spec: &main.engine_spec,
+            signals: &main.signals,
+            boards: &main.ctx.boards,
+        };
+        match audit::run(&runner, &main.ctx.market, &main.ctx.bars, &main.report).await {
+            Ok(audit) => audit,
+            Err(err) => audit::LookaheadAudit::failed(&format!("前视审计未能完成: {err}")),
+        }
+    } else {
+        // ★ 关掉了就说关掉了 —— 一条**没跑**的审计不能被当成「审计通过」。
+        audit::LookaheadAudit::skipped("前视审计已被配置项 BACKTEST_LOOKAHEAD_AUDIT 关闭")
+    };
+
+    // 4. Persist —— 报告行 + 成功状态 + 站内通知。
+    let done = build_done(&main, &lookahead, &req);
+    persist_done(&db, task_id, user_id, &done).await;
+
+    // 5. Publish —— 后来的请求搭车或复用（§8.6 第 2 条）。
+    flight.finish(&slot, Outcome::Done(Box::new(done))).await;
+}
+
+/// Why a phase stopped.
+enum PhaseStop {
+    /// It failed.
+    Failed(AppError),
+    /// The user cancelled it (§8.6 第 1 条).
+    Cancelled,
+}
+
+/// The main phase's product —— 审计与落库都要用它。
+///
+/// ★ 拆成两段只有一个原因：**前视审计不计入任务预算**（§8.6 第 4 条）。
+struct Main {
+    resolved: ResolvedStrategy,
+    engine_spec: EngineSpec,
+    signals: crate::services::strategy::signal::SignalSet,
+    ctx: data::DataCtx,
+    report: BacktestReport,
+    run: engine_run::EngineRun,
+    entries: usize,
+    exits: usize,
+    lock_hash: String,
+    spec_json: serde_json::Value,
+}
+
+/// The main phase —— 解析 → 数据 → 掩码 → 候选 → 撮合 → 指纹。
+///
+/// ★ 每个昂贵阶段**之前**都看一眼取消信号 —— 用户点了「停止」，
+///   就不该再开一次 Python 子进程。
+async fn main_phase(
+    db: &PgPool,
+    deps: &RunDeps,
+    user_id: Uuid,
+    task_id: Uuid,
+    req: &CreateBacktestRequest,
+    cancel: &CancellationToken,
+    slot: &Slot,
+) -> Result<Main, PhaseStop> {
+    // 1. Resolve the strategy.
+    let resolved = resolve(db, deps, user_id, req)
+        .await
+        .map_err(PhaseStop::Failed)?;
+    set_progress(db, task_id, PROGRESS_RESOLVED).await;
+    slot.progress(PROGRESS_RESOLVED as u8);
+    check_cancel(cancel)?;
+
+    // 2. The universe.
+    let universe = resolve_universe(db, user_id, req, &deps.limits)
+        .await
+        .map_err(PhaseStop::Failed)?;
+
+    // 3. The real market data.
+    let ctx = data::load(
+        db,
+        &universe,
+        req.start_date,
+        req.end_date,
+        &data::LoadSpec {
+            asset_types: &resolved.def.asset_types,
+            price_basis: effective_price_basis(req),
+            price_anchor_date: effective_price_anchor(req),
+            limits: &deps.limits,
+        },
+    )
+    .await
+    .map_err(PhaseStop::Failed)?;
+    set_progress(db, task_id, PROGRESS_DATA).await;
+    slot.progress(PROGRESS_DATA as u8);
+    check_cancel(cancel)?;
+
+    // 4. The signals —— resolved **first** (方案 §7.1): a strategy that
     //    references a signal nobody can see must fail loudly, not run
     //    without it.
-    let signals = match crate::services::strategy::signal::resolve_for(&db, &resolved.def).await {
-        Ok(signals) => signals,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-    let (panel, entry, exit) = match crate::services::strategy::engine::evaluate_python_masks(
+    let signals = crate::services::strategy::signal::resolve_for(db, &resolved.def)
+        .await
+        .map_err(PhaseStop::Failed)?;
+
+    // 5. The strategy masks —— the Python sidecar evaluates the carrier.
+    let (panel, entry, exit, _fired) = crate::services::strategy::engine::evaluate_python_masks(
         deps.runtime.as_ref(),
         &ctx.market,
         &resolved.def,
@@ -532,40 +763,33 @@ pub async fn run_worker(
         &signals,
     )
     .await
-    {
-        Ok(masks) => masks,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-    set_progress(&db, task_id, PROGRESS_MASK).await;
+    .map_err(PhaseStop::Failed)?;
+    set_progress(db, task_id, PROGRESS_MASK).await;
+    slot.progress(PROGRESS_MASK as u8);
+    check_cancel(cancel)?;
 
-    // 6. The candidate sets — the Rust scoring kernel.
-    let matrix = match candidates::build(
+    // 6. The candidate sets —— the Rust scoring kernel.
+    let matrix = candidates::build(
         &panel,
         &entry,
         exit.as_ref(),
         &resolved.def.scoring,
         &resolved.def.scoring_directions,
         req.max_holdings as usize,
-    ) {
-        Ok(matrix) => matrix,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-    set_progress(&db, task_id, PROGRESS_CANDIDATES).await;
+    )
+    .map_err(PhaseStop::Failed)?;
+    set_progress(db, task_id, PROGRESS_CANDIDATES).await;
+    slot.progress(PROGRESS_CANDIDATES as u8);
+    check_cancel(cancel)?;
 
     // 7. The engine.
-    let mut engine_spec = build_spec(&req);
-    // ★ `max_hold_days = 0` = 用策略自己声明的 `MAX_HOLD_DAYS`（§7.0 的
+    let mut engine_spec = build_spec(req);
+    // ★ max_hold_days = 0 = 用策略自己声明的 MAX_HOLD_DAYS（§7.0 的
     //   契约常量）；请求里给了就以请求为准（用户的显式选择）。
     if engine_spec.max_hold_days == 0 {
         engine_spec.max_hold_days = resolved.def.max_hold_days.unwrap_or(0).max(0);
     }
-    let run = match engine_run::run(
+    let run = engine_run::run(
         deps.engine.as_ref(),
         &ctx.bars,
         &matrix.signals,
@@ -573,23 +797,16 @@ pub async fn run_worker(
         &ctx.boards,
     )
     .await
-    {
-        Ok(run) => run,
-        Err(err) => {
-            fail_task(&db, task_id, user_id, &err).await;
-            return;
-        }
-    };
-    set_progress(&db, task_id, PROGRESS_ENGINE).await;
+    .map_err(PhaseStop::Failed)?;
+    set_progress(db, task_id, PROGRESS_ENGINE).await;
+    slot.progress(PROGRESS_ENGINE as u8);
 
-    // 7.5 The factor attribution + the per-symbol breakdown (方案 §3.8 /
+    // 8. The factor attribution + the per-symbol breakdown (方案 §3.8 /
     //     §11.3 的「因子归因」与「分标的」).
     //
     // ★ 归因的因子值来自**面板**（Rust 侧物化好的列）—— 策略不得重算
-    //   因子（§7.2 第五条）。这里只是把胜/亏两笔单在**入场信号日**的
-    //   因子取值取出来求均值（零额外计算）。
-    // ★ 配对用 `metrics::round_trips` —— 与报告里的胜率**同一份**口径，
-    //   否则「归因的盈利单占比」与「指标卡的胜率」会对不上。
+    //   因子（§7.2 第五条）。配对用 metrics::round_trips —— 与报告里的
+    //   胜率**同一份**口径。
     let trips = metrics::round_trips(&run.report.trades);
     let scoring_factors: Vec<String> = resolved.def.scoring.keys().cloned().collect();
     let mut report = run.report.clone();
@@ -601,53 +818,86 @@ pub async fn run_worker(
     ));
     report.holdings_summary.by_symbol = metrics::by_symbol(&run.report.trades);
 
-    // 8. The run spec —— the fingerprint of the run (§8.2).
+    // 9. The run spec —— the fingerprint of the run (§8.2).
     //
     // ★ lock_hash 必须覆盖「跑的是哪份代码」与「跑的是哪份数据」：
     //   .py 是可执行代码，数据会换代 —— 少覆盖一项，就有一类
     //   「结果变了但说不清为什么」的场景（§8.2 / §14）。
-    let run_spec =
-        match build_run_spec(&db, &req, &resolved, &universe, &engine_spec, &signals).await {
-            Ok(run_spec) => run_spec,
-            Err(err) => {
-                fail_task(&db, task_id, user_id, &err).await;
-                return;
-            }
-        };
+    let run_spec = build_run_spec(db, req, &resolved, &universe, &engine_spec, &signals)
+        .await
+        .map_err(PhaseStop::Failed)?;
     let lock_hash = run_spec.lock_hash();
     let _ = sqlx::query("UPDATE backtest_tasks SET lock_hash = $2 WHERE id = $1")
         .bind(task_id)
         .bind(&lock_hash)
-        .execute(&db)
+        .execute(db)
         .await;
 
-    // 9. The lookahead audit (§8.7).
-    //
-    // ★ **审计不计入超时预算**（§8.6 第 4 条），而且**审计失败只打标**
-    //   （suspected_lookahead），**不推翻主结果** —— 一条前视警报不该
-    //   把用户已经拿到的回测抹掉。
-    set_progress(&db, task_id, PROGRESS_AUDIT).await;
-    let lookahead = if deps.lookahead_audit {
-        let runner = ChainRunner {
-            runtime: deps.runtime.as_ref(),
-            engine: deps.engine.as_ref(),
-            def: &resolved.def,
-            params: &resolved.params,
-            spec: &engine_spec,
-            signals: &signals,
-            boards: &ctx.boards,
-        };
-        match audit::run(&runner, &ctx.market, &ctx.bars, &report).await {
-            Ok(audit) => audit,
-            Err(err) => audit::LookaheadAudit::failed(&format!("前视审计未能完成: {err}")),
-        }
-    } else {
-        // ★ 关掉了就说关掉了 —— 一条**没跑**的审计不能被当成「审计通过」。
-        audit::LookaheadAudit::skipped("前视审计已被配置项 BACKTEST_LOOKAHEAD_AUDIT 关闭")
-    };
+    // ★ spec_json **就是** RunSpec（§8.2）：不多不少。
+    let mut spec_json = run_spec.canonical();
+    if let serde_json::Value::Object(map) = &mut spec_json {
+        map.insert("lock_hash".to_string(), json!(lock_hash));
+        map.insert("strategy_ref".to_string(), json!(resolved.reference));
+    }
 
-    // 10. Persist the report.
-    let report_dto = crate::models::backtest::BacktestReportDto::from_report(&report);
+    Ok(Main {
+        resolved,
+        engine_spec,
+        signals,
+        ctx,
+        report,
+        run,
+        entries: matrix.entries,
+        exits: matrix.exits,
+        lock_hash,
+        spec_json,
+    })
+}
+
+/// Look at the cancellation signal —— 用户点了「停止」就收工。
+fn check_cancel(cancel: &CancellationToken) -> Result<(), PhaseStop> {
+    if cancel.is_cancelled() {
+        Err(PhaseStop::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// 报告 + 证据链 —— **可以落库**的东西（§8.2 / §8.7）。
+fn build_done(main: &Main, lookahead: &audit::LookaheadAudit, req: &CreateBacktestRequest) -> Done {
+    let evidence = json!({
+        "engine_version": main.run.engine_version,
+        "engine_metrics": main.run.engine_metrics,
+        "metric_mismatches": main.run.mismatches,
+        "metrics_skipped": main.run.skipped,
+        "cross_check": engine_run::cross_check_summary(&main.run),
+        "semantics_version": SEMANTICS_VERSION,
+        "symbols": data::symbols_of(&main.ctx),
+        "dates": main.ctx.dates.len(),
+        "entries": main.entries,
+        "exits": main.exits,
+        "no_reference_price_days": main.ctx.no_reference_price_days,
+        "strategy_code_sha256": main.resolved.def.code_sha256,
+        "lock_hash": main.lock_hash,
+        // ★ The lookahead audit (§8.7) —— 前端据此渲染红条。
+        "lookahead_audit": lookahead,
+        "limitations": limitations(req, &main.ctx, lookahead),
+    });
+    Done {
+        report: main.report.clone(),
+        evidence,
+        spec_json: main.spec_json.clone(),
+        lock_hash: main.lock_hash.clone(),
+        strategy_name: main.resolved.def.name.clone(),
+    }
+}
+
+/// 落库 —— 报告行 + 成功状态 + 站内通知。
+///
+/// ★ 状态更新带 AND status <> 'cancelled'：**取消先到的那一边赢** ——
+///   一个被取消的任务不能又变成「成功」。
+async fn persist_done(db: &PgPool, task_id: Uuid, user_id: Uuid, done: &Done) {
+    let report_dto = crate::models::backtest::BacktestReportDto::from_report(&done.report);
     let metrics = serde_json::to_value(&report_dto.metrics).unwrap_or_else(|_| json!({}));
     let equity_curve = serde_json::to_value(&report_dto.equity_curve).unwrap_or_else(|_| json!([]));
     let trades = serde_json::to_value(&report_dto.trades).unwrap_or_else(|_| json!([]));
@@ -656,39 +906,18 @@ pub async fn run_worker(
     let attribution_json =
         serde_json::to_value(&report_dto.attribution).unwrap_or_else(|_| json!(null));
 
-    let evidence = json!({
-        "engine_version": run.engine_version,
-        "engine_metrics": run.engine_metrics,
-        "metric_mismatches": run.mismatches,
-        "metrics_skipped": run.skipped,
-        "cross_check": engine_run::cross_check_summary(&run),
-        "semantics_version": SEMANTICS_VERSION,
-        "symbols": data::symbols_of(&ctx),
-        "dates": ctx.dates.len(),
-        "entries": matrix.entries,
-        "exits": matrix.exits,
-        "no_reference_price_days": ctx.no_reference_price_days,
-        "strategy_code_sha256": resolved.def.code_sha256,
-        "lock_hash": lock_hash,
-        // ★ The lookahead audit (§8.7) —— 前端据此渲染红条。
-        "lookahead_audit": lookahead,
-        "limitations": limitations(&req, &ctx, &lookahead),
-    });
-    // ★ spec_json **就是** RunSpec（§8.2）：不多不少 —— 少一个字段就是
-    //   少一类「这个结果是怎么来的」的答案；多一个「有字段但没生效」
-    //   的字段更坏（§18.16.9）。
-    let mut spec_json = run_spec.canonical();
-    if let serde_json::Value::Object(map) = &mut spec_json {
-        map.insert("lock_hash".to_string(), json!(lock_hash));
-        map.insert("strategy_ref".to_string(), json!(resolved.reference));
-    }
-
+    // ★ 报告行也带同样的守卫：被取消的任务**不留报告** ——
+    //   留一份「其实跑完了」的报告，与「已取消」自相矛盾。
     let insert = sqlx::query(
         "INSERT INTO backtest_reports
          (task_id, metrics, equity_curve, holdings_summary, trades, heatmap,
           attribution, spec_json, evidence_json, semantics_version, engine_id)
-         VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb,
-                 $7::jsonb, $8::jsonb, $9::jsonb, $10, $11)
+         SELECT $1, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb,
+                $7::jsonb, $8::jsonb, $9::jsonb, $10, $11
+         WHERE EXISTS (
+             SELECT 1 FROM backtest_tasks
+             WHERE id = $1 AND status <> 'cancelled'
+         )
          ON CONFLICT (task_id) DO UPDATE
          SET metrics = EXCLUDED.metrics,
              equity_curve = EXCLUDED.equity_curve,
@@ -708,15 +937,15 @@ pub async fn run_worker(
     .bind(&trades)
     .bind(&heatmap)
     .bind(&attribution_json)
-    .bind(&spec_json)
-    .bind(&evidence)
+    .bind(&done.spec_json)
+    .bind(&done.evidence)
     .bind(SEMANTICS_VERSION)
     .bind("akquant")
-    .execute(&db)
+    .execute(db)
     .await;
     if let Err(err) = insert {
         fail_task(
-            &db,
+            db,
             task_id,
             user_id,
             &AppError::Internal(format!("report insert: {err}")),
@@ -726,29 +955,99 @@ pub async fn run_worker(
     }
 
     // 9. Success + the notification.
+    //
+    // ★ lock_hash **在这里也写一遍**：发起方在主回测阶段就写了它，
+    //   但**搭车者 / 复用者**只拿到结果 —— 他们的行也要有同一个指纹
+    //   （§8.2：证据链要能回答「这个结果是怎么来的」）。
+    let _ = sqlx::query("UPDATE backtest_tasks SET lock_hash = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(&done.lock_hash)
+        .execute(db)
+        .await;
+
     let _ = sqlx::query(
         "UPDATE backtest_tasks
          SET status = 'success', progress = 100, finished_at = $2, error = NULL
-         WHERE id = $1",
+         WHERE id = $1 AND status <> 'cancelled'",
     )
     .bind(task_id)
     .bind(Utc::now())
-    .execute(&db)
+    .execute(db)
     .await;
 
     let _ = crate::services::messages::insert_notification(
-        &db,
+        db,
         user_id,
         crate::models::messages::MessageCategory::BacktestDone,
-        &format!("回测已完成：策略 {}", resolved.def.name),
+        &format!("回测已完成：策略 {}", done.strategy_name),
         Some(&format!(
             "总收益 {:.2}% · 最大回撤 {:.2}% · 成交 {} 笔",
-            report.metrics.total_return * 100.0,
-            report.metrics.max_drawdown * 100.0,
-            report.metrics.trade_count
+            done.report.metrics.total_return * 100.0,
+            done.report.metrics.max_drawdown * 100.0,
+            done.report.metrics.trade_count
         )),
         Some(&format!("/backtest/{task_id}")),
     )
+    .await;
+}
+
+/// 落一个**共享**结果 —— 搭车者与复用者都要用它。
+pub async fn apply_outcome(db: &PgPool, task_id: Uuid, user_id: Uuid, outcome: Outcome) {
+    match outcome {
+        Outcome::Done(done) => persist_done(db, task_id, user_id, &done).await,
+        Outcome::Failed { code, message } => {
+            fail_task_raw(db, task_id, user_id, &code, &message).await
+        }
+        Outcome::Cancelled => mark_cancelled(db, task_id).await,
+    }
+}
+
+/// 搭车 —— 订阅别人的计算，等它出结果（方案 §8.6 第 2 条）。
+///
+/// ★ 进度**跟着走**（新订阅者先回放已产生的进度）：槽位的每次进度
+///   更新都镜像到**自己的**任务行。
+/// ★ 结果**各写各的**：报告落在自己的 task_id 下（user_id 各自）。
+pub async fn ride(db: PgPool, user_id: Uuid, task_id: Uuid, mut rx: watch::Receiver<SlotState>) {
+    loop {
+        let state = rx.borrow().clone();
+        if state.progress > 0 {
+            set_progress(&db, task_id, state.progress as i32).await;
+        }
+        if let Some(outcome) = state.outcome {
+            apply_outcome(&db, task_id, user_id, outcome).await;
+            return;
+        }
+        if rx.changed().await.is_err() {
+            // 发布者没了还没出结果 —— 那一侧出事了（不能当成成功）。
+            fail_task_raw(
+                &db,
+                task_id,
+                user_id,
+                "internal",
+                "共享计算没有产出结果（发起方中途失败）",
+            )
+            .await;
+            return;
+        }
+    }
+}
+
+/// 把任务标成「已取消」（方案 §8.6 第 1 条）。
+async fn mark_cancelled(db: &PgPool, task_id: Uuid) {
+    let _ = sqlx::query(
+        "UPDATE backtest_tasks
+         SET status = 'cancelled', finished_at = $2,
+             cancel_requested = true,
+             error_code = $3,
+             error = $4
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(task_id)
+    .bind(Utc::now())
+    // ★ 被取消**不是**「失败」—— 前端要分开显示（§9.3 的 `task.cancelled`）。
+    .bind(AppError::BacktestCancelled.code())
+    .bind("回测已被取消")
+    .execute(db)
     .await;
 }
 
@@ -821,16 +1120,22 @@ async fn set_progress(db: &PgPool, task_id: Uuid, progress: i32) {
 
 /// Mark the task failed and notify the owner.
 async fn fail_task(db: &PgPool, task_id: Uuid, user_id: Uuid, err: &AppError) {
-    let message = err.to_string();
-    let code = err.code().to_string();
+    fail_task_raw(db, task_id, user_id, err.code(), &err.to_string()).await;
+}
+
+/// Mark the task failed with an explicit code + message.
+///
+/// ★ 状态更新带 AND status <> 'cancelled'：**取消先到的那一边赢** ——
+///   一个被取消的任务不能又变成「失败」。
+pub async fn fail_task_raw(db: &PgPool, task_id: Uuid, user_id: Uuid, code: &str, message: &str) {
     let _ = sqlx::query(
         "UPDATE backtest_tasks
          SET status = 'failed', error = $2, error_code = $3, finished_at = $4
-         WHERE id = $1",
+         WHERE id = $1 AND status <> 'cancelled'",
     )
     .bind(task_id)
-    .bind(&message)
-    .bind(&code)
+    .bind(message)
+    .bind(code)
     .bind(Utc::now())
     .execute(db)
     .await;
@@ -839,7 +1144,7 @@ async fn fail_task(db: &PgPool, task_id: Uuid, user_id: Uuid, err: &AppError) {
         user_id,
         crate::models::messages::MessageCategory::BacktestDone,
         "回测失败",
-        Some(&message),
+        Some(message),
         Some(&format!("/backtest/{task_id}")),
     )
     .await;
@@ -874,6 +1179,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         }
     }
 

@@ -203,7 +203,7 @@ async fn run_one(
     top_n: usize,
     signals: &crate::services::strategy::signal::SignalSet,
 ) -> AppResult<BacktestReport> {
-    let (panel, entry, exit) = crate::services::strategy::engine::evaluate_python_masks(
+    let (panel, entry, exit, _fired) = crate::services::strategy::engine::evaluate_python_masks(
         deps.runtime.as_ref(),
         &ctx.market,
         def,
@@ -266,7 +266,7 @@ pub async fn optimize_worker(
             return;
         }
     };
-    let universe = match task::resolve_universe(&db, user_id, &req.base).await {
+    let universe = match task::resolve_universe(&db, user_id, &req.base, &deps.limits).await {
         Ok(universe) => universe,
         Err(err) => {
             fail(&db, task_id, user_id, &err).await;
@@ -278,9 +278,12 @@ pub async fn optimize_worker(
         &universe,
         req.base.start_date,
         req.base.end_date,
-        &resolved.def.asset_types,
-        task::effective_price_basis(&req.base),
-        task::effective_price_anchor(&req.base),
+        &data::LoadSpec {
+            asset_types: &resolved.def.asset_types,
+            price_basis: task::effective_price_basis(&req.base),
+            price_anchor_date: task::effective_price_anchor(&req.base),
+            limits: &deps.limits,
+        },
     )
     .await
     {
@@ -550,7 +553,7 @@ pub async fn walk_forward_worker(
             return;
         }
     };
-    let universe = match task::resolve_universe(&db, user_id, &req.base).await {
+    let universe = match task::resolve_universe(&db, user_id, &req.base, &deps.limits).await {
         Ok(universe) => universe,
         Err(err) => {
             fail(&db, task_id, user_id, &err).await;
@@ -589,11 +592,14 @@ pub async fn walk_forward_worker(
             &universe,
             fold.train_start,
             fold.test_end,
-            &resolved.def.asset_types,
-            // ★ 锚点用**整次运行**的那个（不是折的末日）—— 换锚点就是
-            //   换价系，折与折之间必须可比。
-            task::effective_price_basis(&req.base),
-            task::effective_price_anchor(&req.base),
+            &data::LoadSpec {
+                asset_types: &resolved.def.asset_types,
+                // ★ 锚点用**整次运行**的那个（不是折的末日）—— 换锚点就是
+                //   换价系，折与折之间必须可比。
+                price_basis: task::effective_price_basis(&req.base),
+                price_anchor_date: task::effective_price_anchor(&req.base),
+                limits: &deps.limits,
+            },
         )
         .await
         {
@@ -920,6 +926,7 @@ mod tests {
             max_holdings: 20,
             price_basis: "qfq".into(),
             price_anchor_date: None,
+            force: false,
         }
     }
 

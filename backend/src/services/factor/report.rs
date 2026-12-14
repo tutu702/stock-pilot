@@ -15,17 +15,20 @@
 //!   再把**列**喂给 `validate` —— `validate` 是纯 Rust，不碰 polars，
 //!   两侧不可能算出不一样的数。
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
+use redis::aio::ConnectionManager;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::services::factor::materialize;
 use crate::services::factor::panel::Panel;
 use crate::services::factor::validate::{
     self, CostModel, GroupWeighting, Rebalance, Sample, ValidationConfig,
 };
+use crate::services::factor::{cache, materialize};
 use crate::services::factor::{registry, store};
 
 /// 批量检验的护栏（方案 §6.6：≤ 96 因子 / ≤ 1000 标的 / 默认 180 交易日）。
@@ -112,10 +115,43 @@ pub async fn run_report(
     db: &PgPool,
     user_id: Uuid,
     req: &ReportRequest,
+    redis: Option<&ConnectionManager>,
 ) -> AppResult<ReportOutcome> {
-    let (config, samples, fingerprint) = prepare(db, user_id, req).await?;
+    let config = build_config(db, user_id, req).await?;
+    let definition = factor_definition(db, user_id, &req.factor_id).await?;
+    let spec = FingerprintSpec::of_config(&config, &req.symbols, &definition);
+
+    // 数据代次（**指纹里必须有它** —— 否则「同一份报告是不是同一份数据
+    // 算的」答不出来，§6.6 的字段契约就落空了）。
+    let snapshot = dataset_revisions(db).await;
+    let fingerprint = fingerprint_of(&spec, &snapshot);
+
+    // 报告热缓存（`factor:report:{fp}`，TTL 1h）—— 命中就跳过整条计算链。
+    let cache_key = report_cache_key(&fingerprint);
+    if let Some(report) = cached_report(redis, &cache_key).await {
+        let id =
+            crate::repositories::factor::insert_report(db, user_id, &report, &fingerprint).await?;
+        return Ok(ReportOutcome {
+            id,
+            fingerprint,
+            report,
+        });
+    }
+
+    // 现算。
+    let panel = load_panel(db, req.symbols.as_deref(), req.start, req.end).await?;
+    let samples = materialize_samples(&panel, &req.factor_id, user_id, db, redis).await?;
     let report = validate::validate(&config, &samples);
+
+    // ★ 指纹用**面板真实的代次**（代次在装载期间可能又变了）—— 证据链
+    //   描述的必须是「这份报告是用哪一版数据算的」。
+    let fingerprint = fingerprint_of(&spec, panel.revisions());
     let id = crate::repositories::factor::insert_report(db, user_id, &report, &fingerprint).await?;
+
+    // 回写热缓存。
+    let cache_key = report_cache_key(&fingerprint);
+    write_report_cache(redis, &cache_key, &report).await;
+
     Ok(ReportOutcome {
         id,
         fingerprint,
@@ -131,6 +167,7 @@ pub async fn run_batch_report(
     db: &PgPool,
     user_id: Uuid,
     req: &BatchReportRequest,
+    redis: Option<&ConnectionManager>,
 ) -> AppResult<BatchOutcome> {
     if req.factor_ids.is_empty() {
         return Err(AppError::ValidationRequired);
@@ -171,8 +208,9 @@ pub async fn run_batch_report(
     let panel = load_panel(db, req.symbols.as_deref(), start, end).await?;
 
     let mut reports: Vec<validate::FactorReport> = Vec::new();
+    let mut definitions: Vec<String> = Vec::new();
     for factor_id in &req.factor_ids {
-        let samples = materialize_samples(&panel, factor_id, user_id, db).await?;
+        let definition = factor_definition(db, user_id, factor_id).await?;
         let config = ValidationConfig {
             factor_id: factor_id.clone(),
             factor_version: factor_version(db, user_id, factor_id).await?,
@@ -185,7 +223,22 @@ pub async fn run_batch_report(
             weighting: req.weighting,
             cost: req.cost,
         };
-        reports.push(validate::validate(&config, &samples));
+        // ★ 报告热缓存 —— 缓存里存的是**FDR 之前**的结论（`q_value` 恒为
+        //   `None`）：批内的 q 值必须**统一**重算，缓存里的旧 q 值是别的
+        //   批算出来的，混进来就是**假的口径**。
+        let spec = FingerprintSpec::of_config(&config, &req.symbols, &definition);
+        let cache_key = report_cache_key(&fingerprint_of(&spec, panel.revisions()));
+        let report = match cached_report(redis, &cache_key).await {
+            Some(report) => report,
+            None => {
+                let samples = materialize_samples(&panel, factor_id, user_id, db, redis).await?;
+                let report = validate::validate(&config, &samples);
+                write_report_cache(redis, &cache_key, &report).await;
+                report
+            }
+        };
+        reports.push(report);
+        definitions.push(definition);
     }
 
     // 批内统一做 FDR 校正，然后才落库（q 值要进 payload）。
@@ -193,8 +246,11 @@ pub async fn run_batch_report(
 
     let mut outcomes = Vec::with_capacity(reports.len());
     let mut q_values = std::collections::BTreeMap::new();
-    for report in reports {
-        let fingerprint = fingerprint_of(&FingerprintSpec::of_report(&report, &req.symbols));
+    for (report, definition) in reports.into_iter().zip(definitions) {
+        let fingerprint = fingerprint_of(
+            &FingerprintSpec::of_report(&report, &req.symbols, &definition),
+            panel.revisions(),
+        );
         let id =
             crate::repositories::factor::insert_report(db, user_id, &report, &fingerprint).await?;
         q_values.insert(report.factor_id.clone(), report.significance.q_value);
@@ -211,12 +267,12 @@ pub async fn run_batch_report(
     })
 }
 
-/// 准备一次检验的输入：配置 + 样本 + 指纹。
-async fn prepare(
+/// 校验请求并组装检验配置（**便宜的**部分 —— 只有一次因子版本查询）。
+async fn build_config(
     db: &PgPool,
     user_id: Uuid,
     req: &ReportRequest,
-) -> AppResult<(ValidationConfig, Vec<Sample>, String)> {
+) -> AppResult<ValidationConfig> {
     if req.start > req.end {
         return Err(AppError::ValidationRequired);
     }
@@ -236,9 +292,7 @@ async fn prepare(
         }
     }
 
-    let panel = load_panel(db, req.symbols.as_deref(), req.start, req.end).await?;
-    let samples = materialize_samples(&panel, &req.factor_id, user_id, db).await?;
-    let config = ValidationConfig {
+    Ok(ValidationConfig {
         factor_id: req.factor_id.clone(),
         factor_version: factor_version(db, user_id, &req.factor_id).await?,
         asset_type: req.asset_type.clone(),
@@ -249,9 +303,73 @@ async fn prepare(
         n_groups: req.n_groups,
         weighting: req.weighting,
         cost: req.cost,
+    })
+}
+
+/// 因子**定义**的指纹 —— 检验指纹必须带上它。
+///
+/// ★★ **用户因子必须带公式**：两个用户可以各有一个 `uf_momentum`，
+///   公式不同、版本都是 1 ⇒ 只用「id + 版本」的指纹**完全一样** ⇒
+///   报告会**互相串**（用户 B 拿到用户 A 的结论）。这是**跨用户**的
+///   静默错误，PG 落库那一层看不出来（指纹一样而已）。
+///
+/// ★ 内置因子用注册表的定义指纹（注册表版本 + 基础 id + 参数）—— 改口径
+///   就换指纹（§6.7「定义变更 → 键自然失效」）。
+async fn factor_definition(db: &PgPool, user_id: Uuid, factor_id: &str) -> AppResult<String> {
+    if let Some(definition) = registry::definition_fingerprint(factor_id) {
+        return Ok(definition);
+    }
+    let Some(row) = crate::repositories::factor::get(db, user_id, factor_id).await? else {
+        // 因子不存在 —— 真正的报错交给物化层（`NotFoundFactor`），
+        // 这里不抢着报错（错误码要统一）。
+        return Ok(String::new());
     };
-    let fingerprint = fingerprint_of(&FingerprintSpec::of_config(&config, &req.symbols));
-    Ok((config, samples, fingerprint))
+    Ok(format!(
+        "reg={}|user={}|v={}",
+        registry::REGISTRY_REVISION,
+        row.formula_text,
+        row.version
+    ))
+}
+
+/// 数据代次快照（§9.1 的 `dataset_revision`）。
+async fn dataset_revisions(db: &PgPool) -> BTreeMap<String, i64> {
+    crate::repositories::dataset_revision::snapshot(db)
+        .await
+        .unwrap_or_default()
+}
+
+/// 报告热缓存的键（`factor:report:{fp}`，方案 §9.4）。
+fn report_cache_key(fingerprint: &str) -> String {
+    cache::report_key(fingerprint)
+}
+
+/// 读报告热缓存 —— `None` = 没命中**或**出错了（**fail-open**）。
+async fn cached_report(
+    redis: Option<&ConnectionManager>,
+    key: &str,
+) -> Option<validate::FactorReport> {
+    let body = cache::get_report(redis, key).await?;
+    match serde_json::from_str::<validate::FactorReport>(&body) {
+        Ok(report) => Some(report),
+        Err(err) => {
+            // 缓存里的东西解不开 ⇒ 当作没命中（缓存不是权威，PG 才是）。
+            tracing::warn!(err = %err, key = %key, "factor report cache: decode failed, ignoring");
+            None
+        }
+    }
+}
+
+/// 写报告热缓存 —— **fail-open**（写不进就算了，不影响主流程）。
+async fn write_report_cache(
+    redis: Option<&ConnectionManager>,
+    key: &str,
+    report: &validate::FactorReport,
+) {
+    let Ok(body) = serde_json::to_string(report) else {
+        return;
+    };
+    cache::put_report(redis, key, &body).await;
 }
 
 /// 装载检验用的长表面板。
@@ -275,12 +393,19 @@ async fn materialize_samples(
     factor_id: &str,
     user_id: Uuid,
     db: &PgPool,
+    redis: Option<&ConnectionManager>,
 ) -> AppResult<Vec<Sample>> {
     // 内置目录因子 → 走注册表；用户因子 → 走表达式编译。
     let df = if registry::resolve(factor_id).is_some() {
-        let out = materialize::materialize(panel, std::slice::from_ref(&factor_id.to_string()))
-            .map_err(|e| AppError::Internal(format!("materialize factor {factor_id}: {e}")))?;
-        out.df
+        // ★ Redis 单列缓存（`factor:column:{fp}`，TTL 24h）—— 命中就跳过
+        //   整条物化链。**fail-open**：读不到就现算。
+        let spec = materialize::builtin_column_spec(factor_id);
+        let requested = factor_id.to_string();
+        materialize::cached_column(panel, spec.as_ref(), redis, || {
+            materialize::materialize(panel, std::slice::from_ref(&requested)).map(|out| out.df)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("materialize factor {factor_id}: {e}")))?
     } else {
         // 用户因子：读定义 → 编译表达式 → 物化。
         let Some(row) = crate::repositories::factor::get(db, user_id, factor_id).await? else {
@@ -305,8 +430,15 @@ async fn materialize_samples(
                 .join("; ");
             return Err(AppError::FactorFormula(format!("{factor_id}: {detail}")));
         };
-        materialize::materialize_compiled(panel, &compiled, factor_id)
-            .map_err(|e| AppError::Internal(format!("materialize factor {factor_id}: {e}")))?
+        // 用户因子：版本 = 定义版本；公式 = 定义文本。
+        let version = row.version.max(1) as u32;
+        let spec = materialize::user_column_spec(factor_id, version, &def.formula_text, &compiled);
+        let alias = factor_id.to_string();
+        materialize::cached_column(panel, spec.as_ref(), redis, || {
+            materialize::materialize_compiled(panel, &compiled, &alias)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("materialize factor {factor_id}: {e}")))?
     };
 
     // 抽出 (symbol, date, factor, close)。
@@ -381,11 +513,16 @@ async fn recent_trading_dates(db: &PgPool, days: usize) -> AppResult<Vec<NaiveDa
 ///
 /// 指纹进 `factor_reports.fingerprint`，让「同一份报告是不是同一份数据算的」
 /// 可判定（方案 §6.6 的字段契约）。
-fn fingerprint_of(spec: &FingerprintSpec) -> String {
+///
+/// ★ **数据代次必须进指纹** —— 少了它，「同一份报告是不是同一份数据算的」
+///   根本答不出来（配置一样、数据换代了，指纹却一样）。
+fn fingerprint_of(spec: &FingerprintSpec, revisions: &BTreeMap<String, i64>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(spec.factor_id.as_bytes());
     hasher.update(b"|v");
     hasher.update(spec.factor_version.to_string().as_bytes());
+    hasher.update(b"|d");
+    hasher.update(spec.definition.as_bytes());
     hasher.update(b"|");
     hasher.update(spec.start.to_string().as_bytes());
     hasher.update(b"|");
@@ -412,15 +549,24 @@ fn fingerprint_of(spec: &FingerprintSpec) -> String {
         }
         None => hasher.update(b"all"),
     }
+    hasher.update(b"|rev=");
+    for (table, rev) in revisions {
+        hasher.update(table.as_bytes());
+        hasher.update(b"=");
+        hasher.update(rev.to_string().as_bytes());
+        hasher.update(b";");
+    }
     let digest = hasher.finalize();
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 指纹的输入（配置 + 标的池）。
+/// 指纹的输入（配置 + 标的池 + 因子定义）。
 #[derive(Debug, Clone)]
 struct FingerprintSpec {
     factor_id: String,
     factor_version: u32,
+    /// ★ 因子**定义**的指纹 —— 见 [`factor_definition`]。
+    definition: String,
     start: NaiveDate,
     end: NaiveDate,
     horizon: u32,
@@ -432,10 +578,15 @@ struct FingerprintSpec {
 }
 
 impl FingerprintSpec {
-    fn of_config(config: &ValidationConfig, symbols: &Option<Vec<String>>) -> Self {
+    fn of_config(
+        config: &ValidationConfig,
+        symbols: &Option<Vec<String>>,
+        definition: &str,
+    ) -> Self {
         Self {
             factor_id: config.factor_id.clone(),
             factor_version: config.factor_version,
+            definition: definition.to_string(),
             start: config.start,
             end: config.end,
             horizon: config.horizon,
@@ -447,10 +598,15 @@ impl FingerprintSpec {
         }
     }
 
-    fn of_report(report: &validate::FactorReport, symbols: &Option<Vec<String>>) -> Self {
+    fn of_report(
+        report: &validate::FactorReport,
+        symbols: &Option<Vec<String>>,
+        definition: &str,
+    ) -> Self {
         Self {
             factor_id: report.factor_id.clone(),
             factor_version: report.factor_version,
+            definition: definition.to_string(),
             start: report.start,
             end: report.end,
             horizon: report.horizon,
@@ -460,5 +616,69 @@ impl FingerprintSpec {
             round_trip: report.cost.round_trip,
             symbols: symbols.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> FingerprintSpec {
+        FingerprintSpec {
+            factor_id: "ma20".to_string(),
+            factor_version: 1,
+            definition: "reg=r1|def=ma|params=period=20".to_string(),
+            start: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+            end: NaiveDate::from_ymd_opt(2024, 6, 30).unwrap(),
+            horizon: 5,
+            rebalance: validate::Rebalance::Weekly,
+            n_groups: 5,
+            weighting: validate::GroupWeighting::Equal,
+            round_trip: 0.001,
+            symbols: None,
+        }
+    }
+
+    /// ★★ **数据代次必须进指纹** —— 少了它，「同一份报告是不是同一份数据
+    ///   算的」根本答不出来（配置一样、数据换代了，指纹却一样）。
+    #[test]
+    fn the_report_fingerprint_follows_the_data_revision() {
+        let first = BTreeMap::from([("daily_bars".to_string(), 7_i64)]);
+        let second = BTreeMap::from([("daily_bars".to_string(), 8_i64)]);
+        assert_ne!(
+            fingerprint_of(&spec(), &first),
+            fingerprint_of(&spec(), &second)
+        );
+        // 同样的代次 ⇒ 同样的指纹（可复算）。
+        assert_eq!(
+            fingerprint_of(&spec(), &first),
+            fingerprint_of(&spec(), &first)
+        );
+        // 指纹是 64 位 hex（`factor_reports.fingerprint` 是 varchar(64)）。
+        assert_eq!(fingerprint_of(&spec(), &first).len(), 64);
+    }
+
+    /// ★★ **跨用户的用户因子不能撞指纹**：两个用户可以各有一个
+    ///   `uf_momentum`，公式不同、版本都是 1 —— 只用「id + 版本」的指纹
+    ///   **完全一样** ⇒ 报告会互相串（用户 B 拿到用户 A 的结论）。
+    #[test]
+    fn the_report_fingerprint_follows_the_factor_definition() {
+        let mut first = spec();
+        first.factor_id = "uf_momentum".to_string();
+        let mut second = first.clone();
+        second.definition = "reg=r1|user=close / close.shift(20)|v=1".to_string();
+        let revisions = BTreeMap::from([("daily_bars".to_string(), 7_i64)]);
+        assert_ne!(
+            fingerprint_of(&first, &revisions),
+            fingerprint_of(&second, &revisions)
+        );
+    }
+
+    /// ★ 报告热缓存的键是**三段式**（AGENTS.md §3）。
+    #[test]
+    fn the_report_cache_key_is_three_segments() {
+        let key = report_cache_key("abc");
+        assert_eq!(key, "factor:report:abc");
+        assert_eq!(key.split(':').count(), 3);
     }
 }

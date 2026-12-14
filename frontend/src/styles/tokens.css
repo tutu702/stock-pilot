@@ -40,6 +40,10 @@
   --color-danger: #d92d20;
   --color-danger-bg: #fde9e7;
   --color-success: #1fa654;
+  /* The success tint — a badge / hint that says "this passed".
+     ★ Its own token (not --color-down-bg): the green of "passed" must
+     not borrow the green of "price down" (A-share red-up/green-down). */
+  --color-success-bg: #e8f8ee;
   --color-info: #1e5eff;
   --color-info-bg: #e6f0ff;
 
@@ -240,6 +244,7 @@
   --color-info-bg: rgba(30, 94, 255, 0.18);
   --color-warning-bg: rgba(245, 166, 35, 0.18);
   --color-danger-bg: rgba(217, 45, 32, 0.18);
+  --color-success-bg: rgba(31, 166, 84, 0.18);
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.45);

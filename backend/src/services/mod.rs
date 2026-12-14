@@ -18,6 +18,8 @@ pub mod instruments;
 pub mod kline;
 pub mod levels;
 pub mod market;
+pub mod market_backfill;
+pub mod market_history;
 pub mod market_overview;
 pub mod messages;
 pub mod news;

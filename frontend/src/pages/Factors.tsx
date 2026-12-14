@@ -34,7 +34,10 @@ export default function FactorsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const catalog = useQuery({
-    queryKey: ['factors', 'catalog'],
+    // ★ key 里带上「要不要含已归档」—— 否则策略详情页（不含归档）与本页
+    //   （含归档）共用同一个缓存条目，**后写的赢**：谁先打开决定另一页
+    //   看到的数据（形状一样、内容不同 ⇒ 静默地少一截）。
+    queryKey: ['factors', 'catalog', 'archived'],
     queryFn: () => factorsApi.list({ include_archived: true }),
     retry: false,
   });
@@ -99,6 +102,7 @@ export default function FactorsPage() {
         <FactorDiscovery
           factor={selected}
           factors={factors}
+          onPick={(id) => onPick(id)}
           onReported={() => {
             void catalog.refetch();
           }}

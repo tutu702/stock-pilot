@@ -76,12 +76,6 @@ const BACKTEST_ICON = (
     <path d="M4 18h16" />
   </svg>
 );
-const OPTIMIZE_ICON = (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M4 18h4l3-8 3 5 2-3h4" />
-    <circle cx="8" cy="18" r="1.2" fill="currentColor" />
-  </svg>
-);
 const FACTOR_ICON = (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
     <path d="M4 19h16" />
@@ -124,7 +118,6 @@ const PRIMARY_NAV: NavEntry[] = [
   { to: '/strategies', label: '策略', icon: STRATEGY_ICON },
   { to: '/factors', label: '因子', icon: FACTOR_ICON },
   { to: '/backtest', label: '回测', icon: BACKTEST_ICON },
-  { to: '/optimize', label: '优化', icon: OPTIMIZE_ICON },
   { to: '/news', label: '资讯', icon: NEWS_ICON },
   { to: '/messages', label: '消息', icon: BELL_ICON },
 ];

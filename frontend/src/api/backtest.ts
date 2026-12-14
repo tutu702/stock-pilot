@@ -51,6 +51,11 @@ export interface BacktestCost {
 
 export interface BacktestRequest {
   /**
+   * ★ Bypass the single-flight (方案 §8.6 第 2 条): `true` = this run
+   *   computes on its own — no riding along, no reusing a finished result.
+   */
+  force?: boolean;
+  /**
    * The DB strategy id — **optional**: a file strategy has no row in the
    * `strategy` table, so it is referenced by `strategy_ref` instead
    * (方案 §8.9 的「修复 ③」).
@@ -331,6 +336,16 @@ export const backtestApi = {
 
   remove: (id: string) =>
     api.delete<void>(`/backtest/${encodeURIComponent(id)}`),
+
+  /**
+   * Cancel a queued or running backtest (方案 §8.6 第 1 条).
+   *
+   * ★ A task that already finished cannot be cancelled — the backend
+   *   answers 409 `task.cancelled` (a "cancelled" that
+   *   did not stop anything would be a lie).
+   */
+  cancel: (id: string) =>
+    api.post<BacktestTask>(`/backtest/${encodeURIComponent(id)}/cancel`, {}),
 };
 
 /** Stream the PDF export for download. Returns the object URL so the

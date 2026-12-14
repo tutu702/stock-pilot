@@ -15,8 +15,10 @@
  *   │  ✨ 点击右上角「生成复盘」开始      │                           │
  *   └──────────────────────────────────┴───────────────────────────┘
  *
- * 开始界面（还没有报告）时左栏是引导空态；生成之后换成报告正文，
- * 并在其上方补一条概览条 —— 概览条里的数字就是报告引用的那批数字。
+ * 开始界面（还没有报告）时左栏是引导空态；生成之后换成报告正文。
+ * 页头下面是一条**数据带**（情绪温度 + 指数 / 涨跌 / 涨停 / 成交）——
+ * 不生成复盘也在，它说的是当前交易日的盘面；数据带里的数字就是报告
+ * 引用的那批数字（同一份 overview，同一个 as_of）。
  * 报告正文是 SSE 流式 + 前端打字机实时出字，不读缓存。
  */
 
@@ -244,8 +246,10 @@ export default function RecapView() {
 
   const ov = overview.data;
   const asOf = ov?.as_of ?? state.meta?.as_of ?? null;
-  const score = meta?.emotion_score ?? ov?.emotion.score ?? 50;
-  const scoreLabel = meta?.emotion_label || ov?.emotion.label || '—';
+  // ★ 情绪口径只有一处 —— 与数据带同源（同一个 as_of 的 overview）。
+  //   归档报告自己的情绪分在历史列表与报告摘要里, 不混进当前数据带:
+  //   拿别的日期的分跟今天的盘面并排, 就是混口径。
+  const scoreLabel = ov?.emotion.label || meta?.emotion_label || '—';
 
   const canSave = !isStreaming && body.trim().length > 0 && asOf != null;
 
@@ -271,10 +275,17 @@ export default function RecapView() {
     if (!ov) return null;
     return (
       <div className={styles.overview} data-testid="recap-overview">
-        <div className={styles.scoreBadge + ' ' + scoreClass(score)}>
-          <span className={styles.scoreValue}>{score}</span>
+        {/* ★ 情绪温度与下面的指数 / 涨跌 / 涨停 / 成交**同属一块数据带**
+           —— 它们说的是同一天的盘面，分开放就是两组口径。
+           数值取 overview 的情绪分（与这一带其余数字同源）。 */}
+        <div
+          className={styles.scoreBadge + ' ' + scoreClass(ov.emotion.score)}
+          data-testid="recap-score"
+        >
+          <span className={styles.scoreValue}>{ov.emotion.score}</span>
           <span className={styles.scoreLabel}>情绪温度</span>
         </div>
+        <span className={styles.ovDivider} />
         <div className={styles.ovStat}>
           <span className={styles.ovKey}>指数</span>
           <span className={styles.ovVal}>
@@ -324,11 +335,11 @@ export default function RecapView() {
         )}
       </div>
     );
-  }, [ov, score]);
+  }, [ov]);
 
-  // The overview strip quotes the numbers the report is built from — it
-  // only makes sense once there is a report to quote. The start screen
-  // (nothing generated yet) shows the guide instead.
+  // The data band quotes the numbers the report is built from. It is a
+  // live market snapshot, so it shows whether or not a report exists —
+  // the start screen shows it too (the guide pane lives next to it).
   const hasReport = isStreaming || body.trim().length > 0;
 
   return (
@@ -376,6 +387,14 @@ export default function RecapView() {
         </div>
       </header>
 
+      {/* ★ 整条数据带放在**标题下面**(关注点行上面) —— 大盘复盘的数据
+         跟标题在一起, 不用往下翻才看得到。
+         ★ 情绪温度也在这一带里 —— 跟指数 / 涨跌 / 涨停 / 成交同属一天
+           的盘面, 不用单独占一行。
+         ★ **不用点「生成复盘」也在** —— 它是当天的行情快照, 不是报告
+           的附属品。 */}
+      {overviewBlock}
+
       <div className={styles.focusRow}>
         <span className={styles.focusIcon} aria-hidden="true">
           ✎
@@ -389,8 +408,6 @@ export default function RecapView() {
           onChange={(e) => setFocus(e.target.value)}
         />
       </div>
-
-      {hasReport && overviewBlock}
 
       {state.error && <p className={styles.error}>{state.error}</p>}
 

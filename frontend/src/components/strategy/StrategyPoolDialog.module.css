@@ -1,0 +1,356 @@
+/**
+ * The strategy pool dialog (方案 §10.3).
+ *
+ * ★ Only tokens — no hard-coded colours or pixel sizes (AGENTS.md §5).
+ */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6) var(--space-4);
+  overflow: auto;
+  z-index: 40;
+}
+
+.panel {
+  width: 100%;
+  max-width: 1120px;
+  max-height: 88vh;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.subtitle {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}
+
+.iconButton {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  font-size: var(--font-size-base);
+  cursor: pointer;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+}
+
+.iconButton:hover {
+  background: var(--color-n-100);
+  color: var(--body-text);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--space-4);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.tab {
+  padding: var(--space-2) 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.tabActive {
+  color: var(--color-primary-600);
+  border-bottom-color: var(--color-primary-500);
+  font-weight: var(--font-weight-medium);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--content-width-side-panel);
+  /* ★ The row must be able to **shrink** — a grid row is `auto` by
+     default, so its height is the content's height and the list pushes
+     the panel past its `max-height`（列表溢出弹窗）。`minmax(0, 1fr)`
+     says「这一行可以被压缩」，列表于是自己在内部滚动。 */
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-height: 0;
+  flex: 1;
+}
+
+.left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  /* ★ Same discipline as the row above: without `min-height: 0` the
+     grid item's automatic minimum size is its content height. */
+  min-height: 0;
+}
+
+.toolbar {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.search {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-base);
+  background: var(--body-bg);
+  color: var(--body-text);
+}
+
+.select {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  font-size: var(--font-size-sm);
+  background: var(--body-bg);
+  color: var(--body-text);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-bg);
+}
+
+.rowPicked {
+  border-color: var(--color-primary-300);
+  background: var(--color-primary-50);
+}
+
+.checkbox {
+  width: var(--space-4);
+  height: var(--space-4);
+  margin-top: var(--space-1);
+  accent-color: var(--color-primary-500);
+  flex-shrink: 0;
+}
+
+.rowMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1;
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.rowName {
+  /* The name opens the strategy detail -- but the row shows **only** the
+   * name and the description, so it still reads as plain text until the
+   * pointer lands on it.
+   */
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.rowName:hover {
+  color: var(--color-primary-600);
+  text-decoration: underline;
+}
+
+.rowName:focus-visible {
+  outline: 2px solid var(--color-primary-500);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.rowDesc {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}
+
+.right {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-left: 1px solid var(--border-color);
+  padding-left: var(--space-4);
+  min-height: 0;
+}
+
+.rightHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.rightTitle {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.rightHint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.pickedList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.pickedRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--body-bg);
+}
+
+.grip {
+  color: var(--body-text-muted);
+  cursor: grab;
+}
+
+.pickedIndex {
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pickedName {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  color: var(--body-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--body-text-muted);
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+}
+
+.mini:hover:not(:disabled) {
+  background: var(--color-n-100);
+  color: var(--body-text);
+}
+
+.mini:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-6);
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-top: 1px solid var(--border-color);
+  padding-top: var(--space-3);
+}
+
+.footerCount {
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+}
+
+.link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.link:hover {
+  color: var(--body-text);
+}
+
+.primary {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.primary:hover {
+  background: var(--color-primary-600);
+}

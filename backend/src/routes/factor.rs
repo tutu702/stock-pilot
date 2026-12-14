@@ -522,8 +522,14 @@ async fn trial_handler(
 
     // 重活在 blocking 线程上跑。
     let db = state.db.clone();
+    let redis = state.redis.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        futures::executor::block_on(factor_report::run_report(&db, user_id, &req))
+        futures::executor::block_on(factor_report::run_report(
+            &db,
+            user_id,
+            &req,
+            redis.as_ref(),
+        ))
     })
     .await
     .map_err(|e| AppError::Internal(format!("trial task join: {e}")))??;
@@ -584,9 +590,10 @@ async fn report_handler(
 
     // 后台跑 —— 请求立即返回。
     let db = state.db.clone();
+    let redis = state.redis.clone();
     tokio::spawn(async move {
         let _ = factor_task::mark_running(&db, task_id).await;
-        match factor_report::run_report(&db, user_id, &req).await {
+        match factor_report::run_report(&db, user_id, &req, redis.as_ref()).await {
             Ok(outcome) => {
                 let factor_id = outcome.report.factor_id.clone();
                 let payload = json!({
@@ -682,9 +689,10 @@ async fn batch_report_handler(
     .await?;
 
     let db = state.db.clone();
+    let redis = state.redis.clone();
     tokio::spawn(async move {
         let _ = factor_task::mark_running(&db, task_id).await;
-        match factor_report::run_batch_report(&db, user_id, &req).await {
+        match factor_report::run_batch_report(&db, user_id, &req, redis.as_ref()).await {
             Ok(outcome) => {
                 let reports: Vec<Value> = outcome
                     .reports

@@ -1187,3 +1187,177 @@ async fn e2e_the_report_carries_the_factor_attribution_and_the_symbol_breakdown(
     // 别把假行情留在开发库里。
     drop_attrib_fixture(&pool).await;
 }
+
+/// ★ 取消（方案 §8.6 第 1 条）。
+///
+/// 三条口径：
+///   - **排队中**的任务 ⇒ 取消成功，状态翻成 `cancelled`；
+///   - **已结束**的任务 ⇒ 取消**失败**（409）—— 「取消成功」会让用户
+///     以为停下了，其实它早就跑完了；
+///   - 别人家的任务 ⇒ 403。
+#[tokio::test]
+#[ignore = "requires live Postgres + Redis"]
+async fn e2e_a_queued_task_can_be_cancelled_and_a_finished_one_cannot() {
+    let _ = dotenvy::dotenv();
+    let cfg = stock_pilot::AppConfig::from_env().expect("config");
+    let pool = PgPoolOptions::new()
+        .connect(&cfg.database_url)
+        .await
+        .expect("pool");
+    let user_id = make_user(&pool, FIXTURE_EMAIL).await;
+    let strategy_id = make_strategy(&pool, user_id).await;
+    let state = stock_pilot::AppState::new(cfg).await.expect("state");
+    let app = build_app(state);
+
+    let (login_status, token) = login(app.clone(), FIXTURE_EMAIL).await;
+    assert_eq!(login_status, StatusCode::OK, "login failed");
+
+    // ① 一行**排队中**的任务 —— 直接落库，省得跟 worker 抢时间。
+    let queued: Uuid = sqlx::query_scalar(
+        "INSERT INTO backtest_tasks
+         (user_id, strategy_id, params, cost, start_date, end_date,
+          initial_cash, benchmark, rebalance, weight_method,
+          max_position_pct, stop_loss_pct, take_profit_pct, max_holdings,
+          status, progress, engine_id)
+         VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb, '2024-01-01', '2024-01-31',
+                 '100000.0000', 'SH000300', 'daily', 'equal',
+                 '0.10', '0.08', '0.30', 5, 'queued', 0, 'akquant')
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind(strategy_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert queued task");
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/backtest/{queued}/cancel"))
+        .header(AUTHORIZATION.as_str(), bearer(&token))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let (status, body) = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "cancel returned: {body}");
+    assert_eq!(body["status"], "cancelled", "the task must be cancelled");
+
+    // 取消**已经结束**的任务 ⇒ 409（不是一个「取消成功」）。
+    let done: Uuid = sqlx::query_scalar(
+        "INSERT INTO backtest_tasks
+         (user_id, strategy_id, params, cost, start_date, end_date,
+          initial_cash, benchmark, rebalance, weight_method,
+          max_position_pct, stop_loss_pct, take_profit_pct, max_holdings,
+          status, progress, engine_id, finished_at)
+         VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb, '2024-01-01', '2024-01-31',
+                 '100000.0000', 'SH000300', 'daily', 'equal',
+                 '0.10', '0.08', '0.30', 5, 'success', 100, 'akquant', now())
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind(strategy_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert finished task");
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/backtest/{done}/cancel"))
+        .header(AUTHORIZATION.as_str(), bearer(&token))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let (status, body) = body_json(resp).await;
+    assert_eq!(status, StatusCode::CONFLICT, "cancel returned: {body}");
+    // ★ 码按方案 §9.3：`task.cancelled`（409，不是 499）。
+    assert_eq!(body["code"], "task.cancelled");
+}
+
+/// ★ 单飞（方案 §8.6 第 2 条）：同样的请求 ⇒ **同一次计算**。
+///
+/// 两个一模一样的请求 ⇒ 两个 task id（**各写各的行**）、**同一个
+/// lock_hash**、两个都成功 —— 后来的那个搭车或复用，不重算。
+#[tokio::test]
+#[ignore = "requires live Postgres + Redis"]
+async fn e2e_two_identical_requests_share_one_computation() {
+    let _ = dotenvy::dotenv();
+    let cfg = stock_pilot::AppConfig::from_env().expect("config");
+    let pool = PgPoolOptions::new()
+        .connect(&cfg.database_url)
+        .await
+        .expect("pool");
+    let user_id = make_user(&pool, FIXTURE_EMAIL).await;
+    let strategy_id = make_strategy(&pool, user_id).await;
+    let state = stock_pilot::AppState::new(cfg).await.expect("state");
+    let app = build_app(state);
+
+    let (login_status, token) = login(app.clone(), FIXTURE_EMAIL).await;
+    assert_eq!(login_status, StatusCode::OK, "login failed");
+
+    let body = json!({
+        "strategy_id": strategy_id,
+        "params": {},
+        "universe": ["600001", "600002", "600003"],
+        "start_date": "2024-01-01",
+        "end_date":   "2024-01-31",
+        "initial_cash": "100000.0000",
+        "cost": { "commission": "0.00025", "stamp_tax": "0.0005", "slippage": "0.0005" },
+        "rebalance": "daily",
+        "weight_method": "equal",
+        "max_position_pct": "0.10",
+        "stop_loss_pct": "0.08",
+        "take_profit_pct": "0.30",
+        "max_holdings": 5,
+        "price_basis": "raw"
+    });
+
+    let mut task_ids = Vec::new();
+    for _ in 0..2 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/backtest")
+            .header("content-type", "application/json")
+            .header(AUTHORIZATION.as_str(), bearer(&token))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let (status, created) = body_json(resp).await;
+        assert_eq!(status, StatusCode::CREATED, "create returned: {created}");
+        task_ids.push(created["task_id"].as_str().unwrap().to_string());
+    }
+    // ★ 两个**不同的** task 行 —— 搭车者也要有自己的行（§8.6 第 2 条）。
+    assert_ne!(
+        task_ids[0], task_ids[1],
+        "each request gets its own task row"
+    );
+
+    // 等两个都跑完。
+    let mut hashes = Vec::new();
+    for task_id in &task_ids {
+        let mut last_status = String::new();
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/backtest/{task_id}"))
+                .header(AUTHORIZATION.as_str(), bearer(&token))
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let (status, got) = body_json(resp).await;
+            assert_eq!(status, StatusCode::OK);
+            last_status = got["task"]["status"].as_str().unwrap_or("").to_string();
+            if last_status == "success" || last_status == "failed" {
+                hashes.push(got["task"]["lock_hash"].as_str().unwrap_or("").to_string());
+                break;
+            }
+        }
+        assert_eq!(last_status, "success", "task {task_id} did not succeed");
+    }
+
+    // ★ 同一个 lock_hash —— 同一次计算（数据与代码都没变）。
+    assert_eq!(
+        hashes[0], hashes[1],
+        "the same request must produce the same fingerprint: {hashes:?}"
+    );
+    assert!(!hashes[0].is_empty(), "the lock_hash must be written");
+}

@@ -501,6 +501,8 @@ async fn run_all_handler(
         input.asset_type.as_deref(),
         input.timeframe.as_deref(),
         input.as_of.as_deref(),
+        // 策略池弹窗里勾选的策略（None = 全部匹配的）。
+        input.strategy_ids.as_deref(),
     )
     .await?;
     Ok(Json(RunAllResponse {
@@ -699,7 +701,20 @@ async fn data_sync_handler(
     let _user = parse_uuid(&ctx.user_id)?;
     let summary =
         crate::jobs::daily_sync::sync_once(&state.db, state.data_sources.as_ref()).await?;
-    Ok(Json(serde_json::to_value(summary).unwrap_or_default()))
+    // ★ 指标宽表(`daily_metrics`)是**派生**的 —— 只同步 bars 不同步 metrics,
+    //   看板的**历史视图**(按日期取数)就还停在同步前的那一天:
+    //   用户选昨天, 后端却只能给出前天的数据(或者干脆 409)。
+    //   手动同步是用户主动点的, 必须把派生表一并刷新。
+    let metrics = crate::jobs::daily_metrics::rebuild_daily_metrics(&state.db)
+        .await
+        .unwrap_or(0);
+    Ok(Json(serde_json::json!({
+        "instruments": summary.instruments,
+        "profiles": summary.profiles,
+        "bars": summary.bars,
+        "boards": summary.boards,
+        "daily_metrics_rows": metrics,
+    })))
 }
 
 /// Drop the parts of an override that are identical to the strategy's own

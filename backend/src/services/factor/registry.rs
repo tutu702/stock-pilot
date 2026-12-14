@@ -1492,6 +1492,60 @@ impl ResolvedFactor {
     }
 }
 
+/// 注册表的**版本号** —— 内置因子目录改了就递增（方案 §6.7）。
+///
+/// ★ 缓存键里必须带上它：因子定义改了（公式、参数口径、依赖列），
+///   而 id / version / 数据代次都没变 ⇒ 旧缓存会被复用 ⇒ **静默**
+///   拿到旧口径的因子值。递增是唯一的失效手段（§6.7「用户因子状态变化
+///   / 定义变更 → 注册表 revision 递增 → 键自然失效」）。
+pub const REGISTRY_REVISION: &str = "r1";
+
+/// 一个因子**递归依赖的底层列**（面板里的行情列，不是因子列）。
+///
+/// ★ 缓存键的依赖段**只能用这个**：
+///   - 用「本次装载的全部列」⇒ 无关列一变，所有因子的缓存全废；
+///   - 用「因子列」⇒ 因子列自己还没算出来，键算不出来。
+pub fn dependency_columns(id: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![id.to_string()];
+    while let Some(current) = stack.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let Some(resolved) = resolve(&current) else {
+            continue;
+        };
+        for column in resolved.def.columns {
+            out.insert((*column).to_string());
+        }
+        for dep in resolved.factor_deps() {
+            stack.push(dep);
+        }
+    }
+    out
+}
+
+/// 一个内置因子的**定义指纹** —— 缓存键的「公式」段。
+///
+/// ★ 口径写死：基础 id + **排序后**的参数 + 注册表版本。参数顺序不是
+///   身份（`ma(close, 20)` 与 `ma(close, 20)` 只差参数顺序），但参数的
+///   **取值**是 —— 键里必须能看出 `period=20` 与 `period=10` 的区别。
+pub fn definition_fingerprint(id: &str) -> Option<String> {
+    let resolved = resolve(id)?;
+    let params: Vec<String> = resolved
+        .params
+        .as_map()
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    Some(format!(
+        "reg={REGISTRY_REVISION}|def={}|params={}",
+        resolved.def.id,
+        params.join(",")
+    ))
+}
+
 /// Resolve a factor id.
 ///
 /// 三种写法都认（既有 8 个内置策略用的就是前两种）：
@@ -1770,6 +1824,39 @@ pub fn plan(ids: &[String]) -> Result<EvalPlan, FactorError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ★ 缓存键的依赖段必须是**递归的底层列**（行情列），不是因子列 ——
+    ///   因子叠因子（`mom_accel_20_60` → `momentum_20/60`）时，直接依赖是
+    ///   因子列，而因子列**还没算出来**，键就算不出来。
+    #[test]
+    fn the_dependency_columns_reach_the_bottom_columns() {
+        // 直接依赖行情列的因子。
+        assert_eq!(
+            dependency_columns("ma3"),
+            BTreeSet::from(["close".to_string()])
+        );
+        // 因子叠因子 ⇒ 必须**递归**到行情列。
+        assert_eq!(
+            dependency_columns("mom_accel_20_60"),
+            BTreeSet::from(["close".to_string()])
+        );
+        // 多列依赖。
+        let atr = dependency_columns("atr14");
+        assert!(atr.contains("high") && atr.contains("low") && atr.contains("close"));
+    }
+
+    /// ★ 定义指纹必须区分「不同的参数」与「不同的因子」—— 缓存键靠它
+    ///   区分「改了口径」与「没改口径」。
+    #[test]
+    fn the_definition_fingerprint_follows_the_parameters() {
+        let ma10 = definition_fingerprint("ma10").expect("ma10");
+        let ma20 = definition_fingerprint("ma20").expect("ma20");
+        assert_ne!(ma10, ma20);
+        // 同一个因子 ⇒ 同一个指纹（可复算）。
+        assert_eq!(ma10, definition_fingerprint("ma10").expect("ma10"));
+        // 注册表版本进指纹（改了定义就换指纹）。
+        assert!(ma10.contains(REGISTRY_REVISION));
+    }
 
     #[test]
     fn the_three_id_spellings_resolve_to_the_same_factor() {

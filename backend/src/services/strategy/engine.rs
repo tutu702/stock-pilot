@@ -22,7 +22,7 @@ use super::eval::{evaluate, EvalOutcome};
 use super::factors::FactorCtx;
 use super::filters::{passes, InstrumentFacts};
 use super::overrides::{self, OverridePayload};
-use super::registry::Registry;
+use super::registry::{RegisteredStrategy, Registry};
 use super::scoring;
 use super::types::{
     BasicFilter, Comparator, Params, ScoreDirection, StrategyCondition, StrategyDefinition,
@@ -51,6 +51,26 @@ pub struct StrategyRow {
     pub market_cap: Option<f64>,
     pub score: f64,
     pub reasons: Vec<String>,
+    /// The strategy's **scoring factors' values** for this symbol.
+    ///
+    /// ★ 表里按**因子**列展示（参考图里的 RSI14 / 60D 动量 那些列）——
+    ///   那些列就是**策略自己的评分因子**，不是另算一套口径。值直接取自
+    ///   打分时用的那一份（`scan` 里 `ctx.latest` 算的），所以表里的因子
+    ///   值与排序用的分数**必然**同源。
+    #[serde(default)]
+    pub factors: BTreeMap<String, Option<f64>>,
+    /// 量比（`daily_metrics.vol_ratio_5d`）—— 当日成交量 / 前五日均量。
+    #[serde(default)]
+    pub vol_ratio: Option<f64>,
+    /// 连板（`daily_metrics.consecutive_limit_ups`）。
+    #[serde(default)]
+    pub limit_ups: Option<i32>,
+    /// The **entry signals** that fired for this symbol (last bar).
+    ///
+    /// ★ 入场信号是 **AND**（§7.1）—— 命中的那条策略自身条件之外，
+    ///   这里列出**哪些信号**也为真，用户才知道「为什么是它」。
+    #[serde(default)]
+    pub signals: Vec<String>,
 }
 
 /// The result of one strategy run.
@@ -204,14 +224,27 @@ pub async fn run_with_market(
     // ★ 信号在 Rust 侧解析并编译（方案 §7.1）—— 引用了不存在的信号
     //   直接报错，**不**当成「没有信号」继续跑。
     let signals = super::signal::resolve_for(db, def).await?;
-    let mask = if def.code_sha256.is_some() {
-        Some(evaluate_python_mask(runtime, market, def, &config.params, &signals).await?)
+    let (mask, fired) = if def.code_sha256.is_some() {
+        let (mask, fired) =
+            evaluate_python_mask(runtime, market, def, &config.params, &signals).await?;
+        (Some(mask), fired)
     } else {
-        None
+        (None, BTreeMap::new())
     };
 
-    let candidates = scan(market, def, config, mask.as_ref())?;
+    let mut candidates = scan(market, def, config, mask.as_ref())?;
     let total = candidates.len();
+
+    // ★ 表里的展示列：**量比 / 连板**（`daily_metrics`）与**命中的信号**。
+    //   量比 / 连板只查**命中的票**（不是全市场）—— 表里就这些行。
+    //   ★ `daily_metrics` 是日更派生的：缺行 ⇒ `None` ⇒ 前端显示「—」
+    //   （**不拿别的日期的值顶**，那是混口径）。
+    attach_daily_metrics(db, prepared.as_of, &mut candidates).await?;
+    for candidate in &mut candidates {
+        if let Some(list) = fired.get(&candidate.code) {
+            candidate.signals = list.clone();
+        }
+    }
 
     let values: Vec<BTreeMap<String, Option<f64>>> =
         candidates.iter().map(|c| c.factors.clone()).collect();
@@ -282,8 +315,40 @@ pub struct RunAllError {
     pub error: String,
 }
 
+/// Narrow the scan to the strategies the user picked (方案 §10.3).
+///
+/// ★ 纯函数（零 IO）—— 这条口径能单测钉死：
+///   - `None`  = 全部匹配的（没给筛选 = 不筛）；
+///   - `Some(ids)` = **只**跑列表里的，且**按 ids 的顺序** ——
+///     「策略池」弹窗里排的次序就是扫描次序；
+///   - `Some([])` = 一个都不跑（空集与「没给」是两件事）。
+fn select_for_scan<'a>(
+    strategies: Vec<&'a RegisteredStrategy>,
+    ids: Option<&[String]>,
+) -> Vec<&'a RegisteredStrategy> {
+    let Some(ids) = ids else {
+        return strategies;
+    };
+    let wanted: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+    let mut picked: Vec<&'a RegisteredStrategy> = strategies
+        .into_iter()
+        .filter(|s| wanted.contains(&s.def.id.as_str()))
+        .collect();
+    picked.sort_by_key(|s| {
+        wanted
+            .iter()
+            .position(|id| *id == s.def.id.as_str())
+            .unwrap_or(usize::MAX)
+    });
+    picked
+}
+
 /// Run every strategy that matches the filters. A failing strategy does
 /// not stop the others.
+///
+/// ★ `strategy_ids` 把范围**收窄**到用户勾选的那些（方案 §10.3）：
+///   `None` = 全部匹配的；`Some(ids)` = 只跑列表里的（顺序按 ids 的
+///   顺序 —— 「策略池」弹窗里拖出来的次序就是扫描次序）。
 pub async fn run_all(
     db: &PgPool,
     registry: &Registry,
@@ -292,8 +357,9 @@ pub async fn run_all(
     asset_type: Option<&str>,
     timeframe: Option<&str>,
     as_of: Option<&str>,
+    strategy_ids: Option<&[String]>,
 ) -> AppResult<RunAllOutcome> {
-    let strategies = registry.list(asset_type, timeframe, false);
+    let strategies = select_for_scan(registry.list(asset_type, timeframe, false), strategy_ids);
     let mut results = BTreeMap::new();
     let mut errors = Vec::new();
     let mut last_date = None;
@@ -371,6 +437,12 @@ struct Candidate {
     market_cap: Option<f64>,
     reasons: Vec<String>,
     factors: BTreeMap<String, Option<f64>>,
+    /// 量比（`daily_metrics`）—— 扫描后统一挂上。
+    vol_ratio: Option<f64>,
+    /// 连板（`daily_metrics`）—— 扫描后统一挂上。
+    limit_ups: Option<i32>,
+    /// 命中的入场信号 —— 扫描后统一挂上。
+    signals: Vec<String>,
 }
 
 impl Candidate {
@@ -385,6 +457,10 @@ impl Candidate {
             market_cap: self.market_cap.and_then(finite),
             score: finite(score).unwrap_or(0.0),
             reasons: self.reasons,
+            factors: self.factors,
+            vol_ratio: self.vol_ratio,
+            limit_ups: self.limit_ups,
+            signals: self.signals,
         }
     }
 }
@@ -492,10 +568,52 @@ fn scan(
                 market_cap: facts.market_cap,
                 reasons: outcome.reasons,
                 factors,
+                vol_ratio: None,
+                limit_ups: None,
+                signals: Vec::new(),
             })
         })
         .collect::<Vec<_>>();
     Ok(candidates)
+}
+
+/// 把 `daily_metrics` 的**量比 / 连板**挂到命中的票上（一次查询）。
+///
+/// ★ 只查**命中的票** + **当天的**那一行：
+///   - 全市场查一遍是白费（表里就这些行）；
+///   - 取别的日期的值 = 混口径（价格是当天的、量比是三天前的）——
+///     **宁可显示「—」**。
+async fn attach_daily_metrics(
+    db: &PgPool,
+    as_of: NaiveDate,
+    candidates: &mut [Candidate],
+) -> AppResult<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let codes: Vec<String> = candidates.iter().map(|c| c.code.clone()).collect();
+    let rows: Vec<(String, Option<f64>, Option<i32>)> = sqlx::query_as(
+        "SELECT code, vol_ratio_5d::float8, consecutive_limit_ups
+           FROM daily_metrics
+          WHERE code = ANY($1) AND trade_date = $2",
+    )
+    .bind(&codes)
+    .bind(as_of)
+    .fetch_all(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("load daily metrics extras: {e}")))?;
+
+    let mut extras: BTreeMap<String, (Option<f64>, Option<i32>)> = BTreeMap::new();
+    for (code, vol_ratio, limit_ups) in rows {
+        extras.insert(code, (vol_ratio, limit_ups));
+    }
+    for candidate in candidates.iter_mut() {
+        if let Some((vol_ratio, limit_ups)) = extras.get(&candidate.code) {
+            candidate.vol_ratio = *vol_ratio;
+            candidate.limit_ups = *limit_ups;
+        }
+    }
+    Ok(())
 }
 
 /// The entry mask of a \`.py\` strategy -- computed by the Python runtime.
@@ -511,7 +629,7 @@ pub async fn evaluate_python_daily_mask(
     params: &Params,
     signals: &super::signal::SignalSet,
 ) -> AppResult<(super::panel::LongPanel, BTreeMap<String, Vec<bool>>)> {
-    let (panel, entry, _exit) =
+    let (panel, entry, _exit, _fired) =
         evaluate_python_masks(runtime, market, def, params, signals).await?;
     Ok((panel, entry))
 }
@@ -531,6 +649,7 @@ pub async fn evaluate_python_masks(
     super::panel::LongPanel,
     BTreeMap<String, Vec<bool>>,
     Option<BTreeMap<String, Vec<bool>>>,
+    BTreeMap<String, Vec<String>>,
 )> {
     // ★ 信号的依赖列进面板（方案 §7.1）—— 少了它们，信号的表达式会缺列。
     let mut panel = super::panel::build_long_panel(market, def, params, &signals.columns());
@@ -602,6 +721,15 @@ pub async fn evaluate_python_masks(
     let entry_signals = super::signal::entry_mask(&panel, &series, &entry_refs)?;
     let exit_signals = super::signal::exit_mask(&panel, &series, &exit_refs)?;
 
+    // ★ 每个标的**命中了哪些入场信号**（最后一根 bar 为真的那些）——
+    //   选股结果表的「信号」列就是它（参考图的同一列）。
+    //   ★ 取**最后一根 bar**：选股看的是最新一根，信号的历史值没有意义。
+    let fired = fired_entry_signals(
+        &panel,
+        &series,
+        &entry_refs.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+    );
+
     let outcome = runtime.evaluate(&request).await?;
     if outcome.entry_mask.len() != panel.len() {
         return Err(AppError::UpstreamStrategyRuntime(format!(
@@ -637,7 +765,33 @@ pub async fn evaluate_python_masks(
         (None, true) => None,
         (None, false) => Some(exit_signals),
     };
-    Ok((panel, entry, exit))
+    Ok((panel, entry, exit, fired))
+}
+
+/// 每个标的命中的**入场信号**（最后一根 bar 为真的那些）。
+///
+/// ★ 入场信号是 **AND**（§7.1）—— 组合出来的掩码只说「全中」，说不出
+///   「哪几条中了」。表里要显示的就是后者。
+///
+/// ★ 取**最后一根 bar**：选股看的是最新一根；信号的历史值没有意义。
+fn fired_entry_signals(
+    panel: &super::panel::LongPanel,
+    series: &super::signal::SignalSeries,
+    entry: &[String],
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for signal in entry {
+        let Some(values) = series.get(signal) else {
+            continue;
+        };
+        let flags: Vec<bool> = values.iter().map(|v| v.unwrap_or(false)).collect();
+        for (symbol, mask) in panel.per_symbol_mask(&flags) {
+            if mask.last().copied().unwrap_or(false) {
+                out.entry(symbol).or_default().push(signal.clone());
+            }
+        }
+    }
+    out
 }
 
 /// 两个「每只票一条序列」的掩码的合成 —— **AND** 或 **OR**。
@@ -679,9 +833,9 @@ async fn evaluate_python_mask(
     def: &StrategyDefinition,
     params: &Params,
     signals: &super::signal::SignalSet,
-) -> AppResult<BTreeMap<String, bool>> {
-    let (panel, per_symbol) =
-        evaluate_python_daily_mask(runtime, market, def, params, signals).await?;
+) -> AppResult<(BTreeMap<String, bool>, BTreeMap<String, Vec<String>>)> {
+    let (panel, per_symbol, _exit, fired) =
+        evaluate_python_masks(runtime, market, def, params, signals).await?;
     let mut out = BTreeMap::new();
     for (symbol, series) in per_symbol {
         let hit = series.last().copied().unwrap_or(false);
@@ -692,7 +846,7 @@ async fn evaluate_python_mask(
     for row in &panel.rows {
         out.entry(row.symbol.clone()).or_insert(false);
     }
-    Ok(out)
+    Ok((out, fired))
 }
 
 /// The entry point the strategy declares -- the expression backend by default.
@@ -801,6 +955,59 @@ mod tests {
         }
     }
 
+    /// ★ 表里的「信号」列 = **最后一根 bar 为真**的那些入场信号。
+    ///
+    ///   入场信号是 **AND**（§7.1）—— 合成出来的掩码只说「全中」，
+    ///   答不出「哪几条中了」。取**最后一根 bar**：选股看的是最新一根。
+    #[test]
+    fn the_fired_signals_are_the_ones_true_on_the_last_bar() {
+        use chrono::NaiveDate;
+        let d = |day: u32| NaiveDate::from_ymd_opt(2024, 1, day).unwrap();
+        let panel = super::super::panel::LongPanel {
+            rows: vec![
+                super::super::panel::PanelRow {
+                    symbol: "AAA".into(),
+                    date: d(1),
+                    bar_index: 0,
+                },
+                super::super::panel::PanelRow {
+                    symbol: "AAA".into(),
+                    date: d(2),
+                    bar_index: 1,
+                },
+                super::super::panel::PanelRow {
+                    symbol: "BBB".into(),
+                    date: d(1),
+                    bar_index: 0,
+                },
+                super::super::panel::PanelRow {
+                    symbol: "BBB".into(),
+                    date: d(2),
+                    bar_index: 1,
+                },
+            ],
+            columns: BTreeMap::new(),
+        };
+        let mut series: super::super::signal::SignalSeries = BTreeMap::new();
+        // s1：AAA 的最后一根是 false，BBB 的最后一根是 true。
+        series.insert(
+            "s1".to_string(),
+            vec![Some(true), Some(false), Some(true), Some(true)],
+        );
+        // s2：只在 BBB 的**第一根**为真 —— 不是最后一根 ⇒ 不算命中。
+        series.insert(
+            "s2".to_string(),
+            vec![Some(false), Some(false), Some(true), Some(false)],
+        );
+        let fired = fired_entry_signals(&panel, &series, &["s1".to_string(), "s2".to_string()]);
+        assert_eq!(fired.get("AAA"), None, "AAA 的最后一根没命中任何信号");
+        assert_eq!(
+            fired.get("BBB").map(|v| v.as_slice()),
+            Some(&["s1".to_string()][..]),
+            "只有最后一根为真的信号才算命中"
+        );
+    }
+
     #[test]
     fn request_parameters_win_over_stored_ones() {
         let d = def();
@@ -863,6 +1070,38 @@ mod tests {
     fn as_of_must_be_a_date() {
         assert!(parse_as_of("2024-01-02").is_ok());
         assert!(parse_as_of("not-a-date").is_err());
+    }
+
+    /// ★ 「策略池」弹窗勾选的策略 = 扫描的范围（方案 §10.3）。
+    ///
+    /// 三条口径：**没给 = 不筛** · **给了 = 只跑这些** · **空集 = 一个都不跑**
+    /// —— 空集与「没给」是两件事，混淆了就会「取消了勾选却全跑了」。
+    #[test]
+    fn the_scan_scope_is_narrowed_by_the_picked_ids() {
+        fn one(id: &str) -> RegisteredStrategy {
+            let mut d = def();
+            d.id = id.to_string();
+            RegisteredStrategy {
+                def: d,
+                source: super::super::types::StrategySource::Custom,
+                path: std::path::PathBuf::from(format!("/tmp/{id}.py")),
+            }
+        }
+        let a = one("a");
+        let b = one("b");
+        let c = one("c");
+        let pool = vec![&a, &b, &c];
+
+        // 没给 → 全跑。
+        assert_eq!(select_for_scan(pool.clone(), None).len(), 3);
+
+        // 给了 → 只跑这些，且**按 ids 的顺序**（扫描次序 = 弹窗里排的次序）。
+        let picked = select_for_scan(pool.clone(), Some(&["c".to_string(), "a".to_string()]));
+        let ids: Vec<&str> = picked.iter().map(|s| s.def.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a"]);
+
+        // 空集 → 一个都不跑（不是「全跑」）。
+        assert!(select_for_scan(pool, Some(&[])).is_empty());
     }
 
     // ── csg_* 列必须随面板下发给 Python 侧（方案 §7.1 第一条硬约定）──

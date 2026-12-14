@@ -279,9 +279,13 @@ describe('Home 工作台', () => {
     expect(hero.textContent).not.toContain('明日计划');
     expect(hero.textContent).toContain('点击右上角「生成复盘」开始');
 
-    // No report yet — no pane head and no overview strip.
+    // No report yet — no pane head.
     expect(screen.queryByText('大盘复盘报告')).toBeNull();
-    expect(screen.queryByTestId('recap-overview')).toBeNull();
+
+    // ★ 概览条是**当天的行情快照**, 不是报告的附属品 —— 不用点
+    //   「生成复盘」也在。
+    const strip = await screen.findByTestId('recap-overview');
+    expect(strip.textContent).toContain('指数');
 
     // The focus row sits above the two-column body.
     expect(
@@ -340,7 +344,7 @@ describe('Home 工作台', () => {
     expect(screen.getByText(/11-30|11-3/)).toBeTruthy();
   });
 
-  it('打开历史报告后才出现报告栏与概览条', async () => {
+  it('打开历史报告后才出现报告栏（概览条一直都在）', async () => {
     render(<HomePage />, { wrapper: makeWrapper() });
 
     fireEvent.click(await screen.findByText('强势'));
@@ -351,6 +355,33 @@ describe('Home 工作台', () => {
     // The lagging local store is called out.
     expect(strip.textContent).toContain('数据滞后');
     expect(strip.textContent).toContain('2026-11-10');
+  });
+
+  it('情绪温度与指数 / 涨跌 / 涨停 / 成交同在一条数据带里', async () => {
+    render(<HomePage />, { wrapper: makeWrapper() });
+
+    // ★ 不用点「生成复盘」, 数据带就已经在标题下面了。
+    const strip = await screen.findByTestId('recap-overview');
+
+    // 情绪温度就在这一带里 —— 跟指数 / 涨跌 / 涨停 / 成交同属一天的盘面。
+    const badge = await screen.findByTestId('recap-score');
+    expect(badge.textContent).toContain('情绪温度');
+    // 温度取的是 overview 的口径（62）—— 与带子里的其它数字同源。
+    expect(badge.textContent).toContain('62');
+    // 徽章在**数据带里面**（不是数据带上面单独一行）。
+    expect(strip.contains(badge)).toBe(true);
+    // 它是带子里的**第一项** —— 情绪温度当头条，指数 / 涨跌 / 涨停 /
+    // 成交依次跟在后面。
+    expect(strip.firstElementChild).toBe(badge);
+
+    // ★ 整条数据带在**标题下面**、关注点行**上面** —— 数据跟标题在一起,
+    //   不用往下翻才看得到。
+    const focus = screen.getByPlaceholderText(
+      '可选:补充大盘复盘关注点,如「半导体板块持续性如何」「量能是否持续」',
+    );
+    expect(
+      strip.compareDocumentPosition(focus) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('个股分析视图按参考界面给出标题、副标题与工具行', () => {

@@ -568,6 +568,25 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
             "ok": False,
             "errors": [{"code": exc.code, "message": exc.message}],
         }
+    except ModuleNotFoundError as exc:
+        # ★ The interpreter is missing a dependency (usually `polars`).
+        #   That is an **environment** problem, not a strategy problem —
+        #   a traceback wall tells the user nothing they can act on, so
+        #   say what is missing and how to get it.
+        missing = exc.name or "(unknown)"
+        return {
+            "ok": False,
+            "errors": [
+                {
+                    "code": "E_STRATEGY_DEPS",
+                    "message": (
+                        f"策略运行时缺少 Python 依赖 {missing} —— "
+                        "在 backend/ 目录执行 make backend-venv"
+                        "（或 pip install -r strategy_runtime/requirements.txt）"
+                    ),
+                }
+            ],
+        }
     except Exception as exc:  # noqa: BLE001
         return {
             "ok": False,

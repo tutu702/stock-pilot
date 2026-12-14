@@ -27,7 +27,7 @@
 }
 
 .table td {
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-color);
   color: var(--body-text);
   white-space: nowrap;
@@ -42,8 +42,19 @@
 }
 
 .code {
+  /* 标的列：代码 + 名称 + 「+ 自选」按钮挤在一行（参考图的排法）。 */
+  white-space: nowrap;
+}
+
+.symbolCode {
   font-family: var(--font-mono, ui-monospace, monospace);
   color: var(--body-text-muted);
+  margin-right: var(--space-2);
+}
+
+.symbolName {
+  color: var(--body-text);
+  margin-right: var(--space-2);
 }
 
 .num {
@@ -69,8 +80,51 @@
   font-size: 12px;
 }
 
-.action {
-  text-align: right;
+/* 策略 / 信号的标签 —— 参考图里的那种小色块。 */
+.tag {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  margin-right: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-50, var(--color-n-50));
+  border: 1px solid var(--color-warning-500, var(--border-color));
+  color: var(--color-warning-700, var(--body-text));
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.signalTag {
+  display: inline-block;
+  padding: 1px var(--space-1);
+  margin-right: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-n-100, var(--color-n-50));
+  color: var(--body-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.signals {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 连板：> 0 才上色 —— 0 板不需要强调。 */
+.limitUp {
+  display: inline-block;
+  min-width: 20px;
+  text-align: center;
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-50, var(--color-n-50));
+  color: var(--color-danger-600, var(--up));
+  font-weight: var(--font-weight-semibold);
+  font-size: 12px;
+}
+
+.factor {
+  color: var(--body-text);
 }
 
 .addButton {

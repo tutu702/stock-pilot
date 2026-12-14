@@ -5,9 +5,33 @@
  */
 
 .wrap {
+  /* ★ 两列（参考图）：左边「选因子 + 参数」，右边「结论」。
+     `minmax(0, 1fr)` 让右列可以被压缩（否则宽表格会把整页撑破）。 */
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* 窄屏：单列（左列在上，右列在下）。 */
+@media (max-width: 1024px) {
+  .wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.side {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .config,
@@ -183,33 +207,6 @@
   background: var(--color-danger-bg);
 }
 
-.batchList {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  max-height: 280px;
-  overflow-y: auto;
-}
-
-.batchItem {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
-  color: var(--body-text);
-}
-
-.batchLabel {
-  color: var(--body-text);
-}
-
-.batchId {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-xs);
-  color: var(--body-text-muted);
-}
-
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -237,4 +234,220 @@
   background: var(--color-danger-bg);
   color: var(--body-text);
   font-size: var(--font-size-sm);
+}
+
+/* ── 选择因子（左栏） ───────────────────────────────────────────── */
+
+.picker {
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.pickerHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.pickerHead .panelTitle {
+  margin: 0;
+}
+
+.pickerCount {
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin-left: auto;
+  font-size: var(--font-size-xs);
+  color: var(--color-primary-600);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.link:hover {
+  color: var(--color-primary-700);
+}
+
+.chipsRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--body-text-muted);
+  border-radius: var(--radius-pill);
+  padding: 1px var(--space-3);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--color-primary-500);
+  color: var(--color-primary-700);
+}
+
+.chipActive {
+  background: var(--color-primary-500);
+  border-color: var(--color-primary-500);
+  color: var(--color-n-0);
+}
+
+.chipActive:hover {
+  color: var(--color-n-0);
+}
+
+.search {
+  width: 100%;
+  appearance: none;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--body-bg);
+  color: var(--body-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  padding: var(--space-2) var(--space-3);
+}
+
+.pickerList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.pickerGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pickerGroupHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.pickerGroupName {
+  font-weight: var(--font-weight-medium);
+  color: var(--body-text);
+}
+
+.pickerGroupCount {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--body-text);
+  padding: 1px 0;
+}
+
+.pickerLabel {
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerLabel:hover {
+  color: var(--color-primary-600);
+}
+
+/* ── 主按钮（左栏底部） ─────────────────────────────────────────── */
+
+.blockPrimary {
+  appearance: none;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--color-primary-500);
+  color: var(--color-n-0);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+}
+
+.blockPrimary:hover:not(:disabled) {
+  background: var(--color-primary-600);
+}
+
+.blockPrimary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ── 空态（右栏） ───────────────────────────────────────────────── */
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  text-align: center;
+  min-height: 320px;
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.emptyIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-50);
+  font-size: var(--font-size-xl);
+}
+
+.emptyTitle {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--body-text);
+}
+
+.emptyText {
+  margin: 0;
+  max-width: 46ch;
+  font-size: var(--font-size-sm);
+  color: var(--body-text-muted);
+  line-height: 1.6;
+}
+
+.emptyHint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--body-text-muted);
 }

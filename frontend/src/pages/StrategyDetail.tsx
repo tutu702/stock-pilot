@@ -88,6 +88,8 @@ export default function StrategyDetailPage() {
 
   // The factors the ⚡ button offers（策略 → 因子）。
   const factorCatalog = useQuery({
+    // ★ 「含已归档」是**另一份数据** ⇒ 另一个 key（因子页用
+    //   ['factors','catalog','archived']）。共用一个条目 ⇒ 两页互相覆盖。
     queryKey: ['factors', 'catalog'],
     queryFn: () => factorsApi.list(),
     retry: false,

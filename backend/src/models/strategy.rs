@@ -141,6 +141,13 @@ pub struct RunAllRequest {
     pub timeframe: Option<String>,
     #[serde(default)]
     pub as_of: Option<String>,
+    /// ★ 只跑**这些**策略（方案 §10.3 的 `screener/run_all` 契约）。
+    ///
+    ///   `None` = 跑全部匹配的策略；`Some(vec![])` = **一个都不跑**
+    ///   （空集与「没给」是两件事 —— 前端「策略池」弹窗里取消了勾选，
+    ///   就该什么都不跑，而不是退化成「全跑」）。
+    #[serde(default)]
+    pub strategy_ids: Option<Vec<String>>,
 }
 
 /// Response of `POST /strategies/run_all`.

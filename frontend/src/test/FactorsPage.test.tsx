@@ -104,6 +104,15 @@ beforeEach(() => {
     warmup_bars: 20,
     errors: [],
   });
+  vi.mocked(factorsApi.batchReport).mockResolvedValue({
+    task_id: 'task-1',
+    status: 'queued',
+  });
+  vi.mocked(factorsApi.task).mockResolvedValue({
+    task_id: 'task-1',
+    status: 'success',
+    progress: 100,
+  } as never);
 });
 
 afterEach(() => {
@@ -178,5 +187,59 @@ describe('Factors page', () => {
     });
     expect(screen.getByText('E002')).toBeInTheDocument();
     expect(screen.getByText('未知的函数: no_such_fn')).toBeInTheDocument();
+  });
+
+  /**
+   * ★ 右栏的空态（参考图）：没有结论时给一条**能点的路**——
+   *   「立即筛「快捷体检」」= 每个分组取 1 个代表因子（最多 7 个）开跑。
+   */
+  it('offers a quick screening from the empty state', async () => {
+    render(<FactorsPage />, { wrapper: makeWrapper() });
+
+    const empty = await screen.findByTestId('factor-empty');
+    expect(empty).toHaveTextContent('三步找到有效因子');
+    // 目录先到（否则「每组一个」没有组可取）。
+    await screen.findByTestId('factor-pick-rsi14');
+
+    fireEvent.click(screen.getByTestId('factor-quick-screen'));
+    await waitFor(() => {
+      expect(factorsApi.batchReport).toHaveBeenCalled();
+    });
+    // 每个分组一个代表因子（目录里两个分组 ⇒ 两个因子）。
+    const body = vi.mocked(factorsApi.batchReport).mock.calls[0][0];
+    expect(body.factor_ids).toEqual(['rsi14', 'uf_my_factor']);
+  });
+
+  /**
+   * ★ 左栏的选择器：分组 chip + 搜索 + 勾选；主按钮上写着**勾了几个**。
+   */
+  it('picks the factors in the left panel and shows the count', async () => {
+    render(<FactorsPage />, { wrapper: makeWrapper() });
+
+    await screen.findByTestId('factor-pick-rsi14');
+    expect(screen.getByTestId('factor-picker-count')).toHaveTextContent('0/2');
+
+    fireEvent.click(screen.getByTestId('factor-pick-rsi14'));
+    await waitFor(() => {
+      expect(screen.getByTestId('factor-picker-count')).toHaveTextContent('1/2');
+    });
+    expect(screen.getByTestId('factor-batch-report')).toHaveTextContent('1');
+
+    fireEvent.click(screen.getByTestId('factor-batch-report'));
+    await waitFor(() => {
+      expect(factorsApi.batchReport).toHaveBeenCalled();
+    });
+    expect(vi.mocked(factorsApi.batchReport).mock.calls[0][0].factor_ids).toEqual([
+      'rsi14',
+    ]);
+
+    // 搜索框能收窄清单。
+    fireEvent.change(screen.getByTestId('factor-picker-search'), {
+      target: { value: '我的' },
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('factor-pick-rsi14')).toBeNull();
+    });
+    expect(screen.getByTestId('factor-pick-uf_my_factor')).toBeInTheDocument();
   });
 });

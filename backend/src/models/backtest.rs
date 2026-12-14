@@ -121,7 +121,7 @@ impl StrategyRef {
 // POST /backtest input — matches SPEC §4.8 verbatim.
 // ============================================================================
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateBacktestRequest {
     /// The DB strategy id — **optional** since 方案 §8.9 的「修复 ③」:
     /// the file registry's builtin strategies have **no row** in the
@@ -193,6 +193,12 @@ pub struct CreateBacktestRequest {
     ///   所以锚点必须进 lock_hash（§8.2 / §14 的「qfq 依赖锚点」）。
     #[serde(default)]
     pub price_anchor_date: Option<NaiveDate>,
+    /// ★ **绕开单飞**（方案 §8.6 第 2 条）：true = 这一次**自己跑**，
+    ///   不搭车、不复用 —— 即使同键的计算正在进行或刚完成。
+    ///
+    ///   键里掺了它 ⇒ force 的请求永远不会撞上别人的结果。
+    #[serde(default)]
+    pub force: bool,
 }
 
 fn default_benchmark() -> String {

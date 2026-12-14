@@ -13,6 +13,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
@@ -45,6 +46,9 @@ pub fn router(state: AppState) -> axum::Router<AppState> {
             get(walk_forward_export_handler),
         )
         .route("/:id", get(get_handler).delete(delete_handler))
+        // ★ 取消（方案 §8.6 第 1 条）—— 静态段在参数路由旁边，matchit
+        //   按「静态 > 动态」匹配，两条路径互不吃掉。
+        .route("/:id/cancel", post(cancel_handler))
         .route("/:id/report", get(report_handler))
         .route("/:id/export.pdf", get(export_pdf_handler))
         .with_state(state)
@@ -59,7 +63,14 @@ async fn create_handler(
 ) -> AppResult<(StatusCode, Json<BacktestQueuedResponse>)> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let deps = deps_for(&state);
-    let resp = svc::create_task(&state.db, &deps, user_id, req).await?;
+    let resp = svc::create_task(
+        &state.db,
+        &deps,
+        &state.backtest_orchestration,
+        user_id,
+        req,
+    )
+    .await?;
     // 201 Created — the endpoint creates a task resource. The task itself
     // runs asynchronously; the body carries its id and the queued status.
     Ok((StatusCode::CREATED, Json(resp)))
@@ -194,6 +205,18 @@ async fn report_handler(
     Ok(Json(r))
 }
 
+/// POST /api/v1/backtest/:id/cancel —— 取消一个进行中的回测。
+async fn cancel_handler(
+    State(state): State<AppState>,
+    axum::Extension(ctx): axum::Extension<UserContext>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let user_id = parse_uuid(&ctx.user_id)?;
+    let task_id = parse_uuid(&id)?;
+    let task = svc::cancel_task(&state.db, &state.backtest_orchestration, user_id, task_id).await?;
+    Ok(Json(serde_json::to_value(task).unwrap_or(Value::Null)))
+}
+
 async fn delete_handler(
     State(state): State<AppState>,
     axum::Extension(ctx): axum::Extension<UserContext>,
@@ -235,7 +258,14 @@ async fn optimize_handler(
 ) -> AppResult<(StatusCode, Json<OptimizeQueuedResponse>)> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let deps = deps_for(&state);
-    let resp = svc::create_optimize_task(&state.db, &deps, user_id, req).await?;
+    let resp = svc::create_optimize_task(
+        &state.db,
+        &deps,
+        &state.backtest_orchestration,
+        user_id,
+        req,
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
@@ -279,7 +309,14 @@ async fn walk_forward_handler(
 ) -> AppResult<(StatusCode, Json<OptimizeQueuedResponse>)> {
     let user_id = parse_uuid(&ctx.user_id)?;
     let deps = deps_for(&state);
-    let resp = svc::create_walk_forward_task(&state.db, &deps, user_id, req).await?;
+    let resp = svc::create_walk_forward_task(
+        &state.db,
+        &deps,
+        &state.backtest_orchestration,
+        user_id,
+        req,
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
@@ -349,6 +386,13 @@ fn deps_for(state: &AppState) -> RunDeps {
         strategies: state.strategies.clone(),
         strategy_root: state.config.strategy_dir.clone(),
         lookahead_audit: state.config.backtest_lookahead_audit,
+        task_timeout: std::time::Duration::from_secs(state.config.backtest_task_timeout_secs),
+        // ★ 资源闸的三条护栏（方案 §8.6 第 3 条）—— 配置是**唯一**来源。
+        limits: crate::services::backtest::task::Limits {
+            max_trading_days: state.config.backtest_max_trading_days,
+            max_universe: state.config.backtest_max_universe,
+            max_panel_rows: state.config.factor_panel_max_rows,
+        },
         optimize_store: state.optimize_store.clone(),
     }
 }

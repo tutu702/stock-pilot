@@ -18,6 +18,7 @@
 //!   每个分组就是一只票的完整历史（§6.5）。
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
 use polars::prelude::*;
@@ -57,6 +58,10 @@ pub struct Panel {
     end: Option<NaiveDate>,
     /// 数据代次 —— 内容寻址缓存键的输入之一（§6.7）。
     revisions: BTreeMap<String, i64>,
+    /// 行身份摘要 —— 构造时算一次（缓存键的输入之一）。
+    row_id: String,
+    /// 列内容摘要的**记忆化**（同一块面板反复算依赖列的摘要很贵）。
+    column_hashes: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Panel {
@@ -114,12 +119,15 @@ impl Panel {
             .await
             .unwrap_or_default();
 
+        let row_id = super::cache::row_identity(&df);
         Ok(Self {
             df,
             symbols: distinct,
             start,
             end,
             revisions,
+            row_id,
+            column_hashes: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -132,12 +140,15 @@ impl Panel {
                 distinct.push(r.code.clone());
             }
         }
+        let row_id = super::cache::row_identity(&df);
         Ok(Self {
             df,
             symbols: distinct,
             start: None,
             end: None,
             revisions,
+            row_id,
+            column_hashes: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -161,6 +172,29 @@ impl Panel {
         &self.revisions
     }
 
+    /// **行身份** —— `(symbol, date)` 序列的摘要（方案 §6.7）。
+    ///
+    /// ★ 为什么行数不够：两组不同的票可能有**同样的行数**、同样的数据
+    ///   代次 ⇒ 只按行数 + 代次做键，两个面板会撞键 ⇒ 复用到别的面板的
+    ///   因子列 ⇒ **静默错位**（不是报错，是算出来的数不对）。
+    pub fn row_identity(&self) -> &str {
+        &self.row_id
+    }
+
+    /// 一列的**内容摘要** —— 缓存键的依赖段（方案 §6.7）。
+    pub fn column_hash(&self, name: &str) -> Option<String> {
+        if let Ok(map) = self.column_hashes.lock() {
+            if let Some(hit) = map.get(name) {
+                return Some(hit.clone());
+            }
+        }
+        let hash = super::cache::column_hash(&self.df, name)?;
+        if let Ok(mut map) = self.column_hashes.lock() {
+            map.insert(name.to_string(), hash.clone());
+        }
+        Some(hash)
+    }
+
     /// The content fingerprint — the input of the cache key (§6.7).
     ///
     /// ★ 必须对「**依赖列的值变了**」「**无关列变了**」「**行序变了**」
@@ -174,6 +208,9 @@ impl Panel {
         for (table, rev) in &self.revisions {
             parts.push(format!("{table}={rev}"));
         }
+        // ★ 行身份进指纹 —— 光有「票数 + 区间 + 代次」钉不住**是哪几行**
+        //   （同样 100 只票的两个面板 ⇒ 旧指纹撞车 ⇒ 拿到别人的列）。
+        parts.push(format!("rows={}", self.row_identity()));
         parts.join("|")
     }
 }
@@ -275,6 +312,18 @@ fn build_frame(rows: &[PanelRow]) -> AppResult<DataFrame> {
         Column::from(Series::new("vwap".into(), vwap)),
     ])
     .map_err(|e| AppError::Internal(format!("build factor panel: {e}")))?;
+
+    // ★ **面板的行序必须与物化结果的行序逐行一致** —— 因子列是按位置
+    //   对齐回面板的（§7.9.5「掩码按位置回填」同一纪律）。SQL 的
+    //   `ORDER BY code` 用的是数据库排序规则，与 Rust 的字节序**不一定
+    //   一样**（大小写 / 标点 / 本地化规则）⇒ 这里统一按 `(symbol, date)`
+    //   排一次，和 `materialize` 的收尾排序用**同一个** polars 排序。
+    //   不排 ⇒ 缓存命中时列与行**错位**，而且**不报错**。
+    let df = df
+        .lazy()
+        .sort(["symbol", "date"], SortMultipleOptions::default())
+        .collect()
+        .map_err(|e| AppError::Internal(format!("sort factor panel: {e}")))?;
 
     Ok(df)
 }

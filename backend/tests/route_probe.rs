@@ -338,6 +338,9 @@ async fn every_backtest_endpoint_resolves_to_a_route() {
     let cases: &[(&str, &str, &str)] = &[
         ("DELETE", "/", "/backtest"),
         ("POST", "/strategies", "/backtest/strategies"),
+        // ★ 取消（方案 §8.6 第 1 条）—— 静态段与 /:id 并存，matchit
+        //   按「静态 > 动态」匹配，两者互不吃掉。
+        ("DELETE", "/:id/cancel", "/backtest/abc/cancel"),
     ];
     for (method, relative, _absolute) in cases {
         assert_relative_paths(
@@ -395,4 +398,84 @@ async fn every_optimization_endpoint_resolves_to_a_route() {
             "{uri} did not resolve to a route (got {status})"
         );
     }
+}
+
+// ============================================================================
+// 看板的日期参数 —— 「看哪一天的行情」
+// ============================================================================
+//
+// 四个看板接口都多了一个 `?date=`(YYYY-MM-DD): 不给 = 实时, 给过去的一天
+// = 本地宽表的历史视图; 外加一个 `GET /market/trading-days` 给日期选择器
+// 定边界。
+
+/// 看板的每个接口(含带日期的写法)都要命中路由。
+///
+/// 不带 token ⇒ 命中路由就是 401(证明认证中间件跑到了这条路由);
+/// 没命中 ⇒ 404。两者都不进 handler, 所以**不需要数据库**。
+#[tokio::test]
+async fn every_market_endpoint_resolves_to_a_route() {
+    for uri in [
+        "/api/v1/market/status",
+        "/api/v1/market/indices",
+        "/api/v1/market/stats",
+        "/api/v1/market/rank/gainers",
+        "/api/v1/market/sectors",
+        "/api/v1/market/trading-days",
+        "/api/v1/market/indices?date=2026-12-09",
+        "/api/v1/market/stats?date=2026-12-09",
+        "/api/v1/market/rank/gainers?date=2026-12-09",
+        "/api/v1/market/sectors?kind=industry&date=2026-12-09",
+        "/api/v1/market/trading-days?limit=60",
+    ] {
+        let status = api_v1_status("GET", uri).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} 没有命中路由 (得到 {status})"
+        );
+    }
+}
+
+/// 未来日期 ⇒ 400 `validation.date_range` —— 在碰数据源之前就拒掉。
+#[tokio::test]
+async fn a_future_date_is_rejected_before_the_data_source_is_touched() {
+    let app = build_router(AppState::dummy());
+    // ★ 令牌要用**这个 state 的密钥**签 —— `AppState::dummy()` 的密钥是
+    //   `"a".repeat(64)`。签错了 ⇒ 中间件直接 401, 根本进不到 handler。
+    let token = parse_token(
+        &"a".repeat(64),
+        "11111111-1111-4111-8111-111111111111",
+        std::time::Duration::from_secs(60),
+        "access",
+    )
+    .unwrap();
+
+    let (status, body) =
+        probe_detail(app, "/api/v1/market/stats?date=2999-01-01", Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert!(
+        body.contains("validation.date_range"),
+        "错误码必须是 validation.date_range: {body}"
+    );
+}
+
+/// 日期格式不对 ⇒ 同一个码(拼错的日期不能悄悄变成「今天」)。
+#[tokio::test]
+async fn a_malformed_date_is_rejected() {
+    let app = build_router(AppState::dummy());
+    let token = parse_token(
+        &"a".repeat(64),
+        "11111111-1111-4111-8111-111111111111",
+        std::time::Duration::from_secs(60),
+        "access",
+    )
+    .unwrap();
+
+    let (status, body) =
+        probe_detail(app, "/api/v1/market/sectors?date=2026-12-32", Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert!(
+        body.contains("validation.date_range"),
+        "错误码必须是 validation.date_range: {body}"
+    );
 }

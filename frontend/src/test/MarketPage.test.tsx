@@ -24,6 +24,8 @@ vi.mock('../api/market', () => ({
     stats: vi.fn(),
     rank: vi.fn(),
     sectors: vi.fn(),
+    tradingDays: vi.fn(),
+    historySync: vi.fn(),
   },
 }));
 
@@ -102,6 +104,19 @@ beforeEach(() => {
   vi.mocked(marketApi.stats).mockResolvedValue(STATS);
   vi.mocked(marketApi.rank).mockResolvedValue(RANK);
   vi.mocked(marketApi.sectors).mockResolvedValue(SECTORS);
+  vi.mocked(marketApi.historySync).mockResolvedValue({
+    date: '2026-11-09',
+    status: 'ready',
+    message: '',
+    bars: 0,
+  });
+  vi.mocked(marketApi.tradingDays).mockResolvedValue({
+    items: ['2026-11-09', '2026-11-06', '2026-11-05'],
+    earliest: '2025-01-02',
+    latest: '2026-11-09',
+    // ★ 「今天」由服务端给(CST) —— 前端不拿浏览器本地时区算今天。
+    today: '2026-11-09',
+  });
 });
 
 afterEach(() => {
@@ -154,7 +169,7 @@ describe('MarketPage', () => {
       expect(screen.getByText('煤炭')).toBeInTheDocument();
     });
     expect(screen.getByText('郑州煤电')).toBeInTheDocument();
-    expect(marketApi.sectors).toHaveBeenCalledWith('all', 10);
+    expect(marketApi.sectors).toHaveBeenCalledWith('all', 10, undefined);
   });
 
   it('asks for the industry boards on the 行业 tab', async () => {
@@ -164,7 +179,7 @@ describe('MarketPage', () => {
     });
     fireEvent.click(screen.getByTestId('sector-tab-行业'));
     await waitFor(() => {
-      expect(marketApi.sectors).toHaveBeenCalledWith('industry', 10);
+      expect(marketApi.sectors).toHaveBeenCalledWith('industry', 10, undefined);
     });
   });
 
@@ -186,7 +201,7 @@ describe('MarketPage', () => {
     fireEvent.click(screen.getByTestId('stock-tab-成交额榜'));
     await waitFor(() => {
       // 成交额榜按**成交额**排，不是成交量。
-      expect(marketApi.rank).toHaveBeenCalledWith('amount', 10);
+      expect(marketApi.rank).toHaveBeenCalledWith('amount', 10, undefined);
     });
   });
 
@@ -197,7 +212,7 @@ describe('MarketPage', () => {
     });
     fireEvent.click(screen.getByTestId('stock-tab-跌幅榜'));
     await waitFor(() => {
-      expect(marketApi.rank).toHaveBeenCalledWith('losers', 10);
+      expect(marketApi.rank).toHaveBeenCalledWith('losers', 10, undefined);
     });
   });
 
@@ -208,7 +223,7 @@ describe('MarketPage', () => {
     });
     fireEvent.click(screen.getByTestId('stock-tab-换手率榜'));
     await waitFor(() => {
-      expect(marketApi.rank).toHaveBeenCalledWith('turnover', 10);
+      expect(marketApi.rank).toHaveBeenCalledWith('turnover', 10, undefined);
     });
   });
 
@@ -230,5 +245,144 @@ describe('MarketPage', () => {
     // N 日涨跌幅 —— 列名跟着后端的窗口走。
     expect(screen.getByText('5日涨跌幅')).toBeInTheDocument();
     expect(screen.getByTestId('stock-nd-change').textContent).toBe('+12.50%');
+  });
+});
+
+describe('MarketPage 的日期选择', () => {
+  /** 选中一天 —— 四块内容全部切到那一天。 */
+  it('asks for that day on every block', async () => {
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-06' } });
+
+    await waitFor(() => {
+      expect(marketApi.indices).toHaveBeenCalledWith('2026-11-06');
+      expect(marketApi.stats).toHaveBeenCalledWith('2026-11-06');
+      expect(marketApi.sectors).toHaveBeenCalledWith('all', 10, '2026-11-06');
+      expect(marketApi.rank).toHaveBeenCalledWith('gainers', 10, '2026-11-06');
+    });
+    // 历史视图要标出来 —— 用户得知道这不是实时行情。
+    expect(screen.getByTestId('history-badge')).toBeInTheDocument();
+  });
+
+  it('周末原样发给后端 —— 落点由后端说了算', async () => {
+    // 2026-11-08 是周日 —— 那天没有行情。
+    //
+    // ★ 前端**不自己**落到 11-06: 只有后端知道那天是不是交易日、
+    //   本地有没有数据(没有就去数据源拿)。前端自作主张 ⇒ 用户选了
+    //   12-10 却看到 12-09, 会被读成「日期没生效」。
+    vi.mocked(marketApi.indices).mockResolvedValue({
+      items: [],
+      // 后端把周末落到最近的有数据的交易日。
+      as_of: '2026-11-06',
+    });
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-08' } });
+
+    await waitFor(() => {
+      expect(marketApi.indices).toHaveBeenCalledWith('2026-11-08');
+    });
+    // 输入框与页头显示**后端给的**那一天 —— 显示的与看到的必须是同一天。
+    expect((input as HTMLInputElement).value).toBe('2026-11-06');
+    // 输入框「跳」到另一个交易日时要说清楚 —— 否则用户以为选错了。
+    expect(screen.getByText(/已落到最近的交易日 2026-11-06/)).toBeInTheDocument();
+  });
+
+  it('本地没有那天 ⇒ 显示「正在从数据源同步」并问进度', async () => {
+    // 后端回 409 `data.syncing` —— 本地没有, 它去数据源拿。
+    vi.mocked(marketApi.indices).mockRejectedValue(
+      new ApiError(409, {
+        code: 'data.syncing',
+        message: '正在同步行情：2026-11-08 的行情正在从数据源同步，稍后重试',
+      }),
+    );
+    vi.mocked(marketApi.stats).mockRejectedValue(
+      new ApiError(409, { code: 'data.syncing', message: '正在同步行情' }),
+    );
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-08' } });
+
+    // 「正在同步」不是「加载失败」—— 用户得知道再等一会儿就有了。
+    await waitFor(() => {
+      expect(screen.getByText(/正在从数据源同步 2026-11-08 的行情/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/加载失败/)).not.toBeInTheDocument();
+    // 进度接口被问了 —— 前端要知道那天好了没。
+    await waitFor(() => {
+      expect(marketApi.historySync).toHaveBeenCalledWith('2026-11-08');
+    });
+  });
+
+  it('补齐失败 ⇒ 说清楚为什么, 不停在「正在同步」', async () => {
+    vi.mocked(marketApi.indices).mockRejectedValue(
+      new ApiError(409, { code: 'data.syncing', message: '正在同步行情' }),
+    );
+    vi.mocked(marketApi.stats).mockRejectedValue(
+      new ApiError(409, { code: 'data.syncing', message: '正在同步行情' }),
+    );
+    vi.mocked(marketApi.historySync).mockResolvedValue({
+      date: '2026-11-08',
+      status: 'failed',
+      message: '上游拉取失败：数据源未配置',
+      bars: 0,
+    });
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-08' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/上游拉取失败/)).toBeInTheDocument();
+    });
+  });
+
+  it('选「今天」⇒ 回到实时行情', async () => {
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-06' } });
+    await waitFor(() => {
+      expect(marketApi.indices).toHaveBeenCalledWith('2026-11-06');
+    });
+
+    // 选回今天(= 服务端的 CST 今天)⇒ 实时, 不带 date=。
+    fireEvent.change(input, { target: { value: '2026-11-09' } });
+    await waitFor(() => {
+      expect(marketApi.indices).toHaveBeenCalledWith(undefined);
+    });
+    expect(screen.queryByTestId('history-badge')).not.toBeInTheDocument();
+  });
+
+  it('页头与日期选择器显示同一天', async () => {
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    const input = await screen.findByTestId('market-date-input');
+    fireEvent.change(input, { target: { value: '2026-11-06' } });
+    await waitFor(() => {
+      expect(marketApi.indices).toHaveBeenCalledWith('2026-11-06');
+    });
+    // 页头: 2026-11-06 周五;输入框: 2026-11-06 —— 两边一致。
+    expect(screen.getByText('2026-11-06 周五')).toBeInTheDocument();
+    expect((input as HTMLInputElement).value).toBe('2026-11-06');
+  });
+
+  it('后端没给的指数显示「—」 —— 不写 0(0 会被读成「没涨没跌」)', async () => {
+    vi.mocked(marketApi.indices).mockResolvedValue({
+      items: [
+        {
+          code: 'SH000001',
+          name: '上证指数',
+          price: 3634.97,
+          change: -0.1,
+          change_pct: -0.003,
+          timestamp: '2026-11-09T07:00:00Z',
+        },
+      ],
+    });
+    render(<MarketPage />, { wrapper: makeWrapper() });
+    await waitFor(() => {
+      expect(screen.getByTestId('index-price-SH000001')).toHaveTextContent('3,634.97');
+    });
+    // 上游只给了一张 ⇒ 另外三张显示「—」, 不是 0.00。
+    expect(screen.getByTestId('index-price-SZ399001')).toHaveTextContent('—');
   });
 });

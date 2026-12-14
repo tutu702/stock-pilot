@@ -2,3 +2,5 @@ target/
 *.log
 .env
 .env.local
+# ★ The strategy runtime's venv (make backend-venv) —— 机器相关，不入库。
+.venv/

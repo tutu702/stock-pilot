@@ -59,6 +59,16 @@ const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
 /// 单次请求之间的最小间隔 —— 实测 200+ 连发未触发限频。
 const REQUEST_INTERVAL: Duration = Duration::from_millis(120);
 
+/// 批量历史日 K 的**请求间隔** —— 比常规接口更紧。
+///
+/// ★ 为什么可以更紧:批量日 K 是**日更/补齐**用的批处理(全市场一天
+///   500+ 次调用), 常规接口(快照/估值)是**高频**的, 两者的频控压力
+///   不一样。实测 30ms 连续 500+ 次调用上游不报频控(`code=4001`)。
+///
+///   120ms 的间隔 ⇒ 全市场补一天要 70 秒(用户只能干等);
+///   30ms ⇒ 约 20 秒 —— 差别就在「等一分钟」和「等二十秒」。
+const BULK_REQUEST_INTERVAL: Duration = Duration::from_millis(30);
+
 /// 扶摇错误。
 #[derive(Debug, thiserror::Error)]
 pub enum FuyaoError {
@@ -151,6 +161,8 @@ pub struct FuyaoClient {
     base_url: String,
     api_key: String,
     pacer: Arc<Pacer>,
+    /// 批量历史日 K 用的**独立**节流器(比常规接口更紧)。
+    bulk_pacer: Arc<Pacer>,
 }
 
 impl FuyaoClient {
@@ -174,12 +186,24 @@ impl FuyaoClient {
                 .to_string(),
             api_key,
             pacer: Arc::new(Pacer::new(REQUEST_INTERVAL)),
+            bulk_pacer: Arc::new(Pacer::new(BULK_REQUEST_INTERVAL)),
         }
     }
 
     /// GET + 信封解包。`code != 0` → `FuyaoError::Api`。
     pub async fn get(&self, path: &str, params: &[(&str, String)]) -> Result<Value, FuyaoError> {
         self.pacer.wait().await;
+        self.get_with(path, params).await
+    }
+
+    /// 批量历史日 K 的取数 —— 走**独立的**节流器(更紧的间隔)。
+    async fn get_bulk(&self, path: &str, params: &[(&str, String)]) -> Result<Value, FuyaoError> {
+        self.bulk_pacer.wait().await;
+        self.get_with(path, params).await
+    }
+
+    /// 取数的正文 —— 节流由调用方决定(常规 / 批量两档)。
+    async fn get_with(&self, path: &str, params: &[(&str, String)]) -> Result<Value, FuyaoError> {
         let url = format!("{}{}", self.base_url, path);
         let resp = self
             .http
@@ -406,7 +430,7 @@ impl FuyaoClient {
         end_ms: i64,
     ) -> Result<Vec<Value>, FuyaoError> {
         let data = self
-            .get(
+            .get_bulk(
                 "/api/a-share/prices/historical",
                 &[
                     ("thscode", thscode.to_string()),

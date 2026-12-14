@@ -10,7 +10,7 @@
  *   POST   /strategies/:id/duplicate            → copy a strategy
  *   POST   /strategies/run                      → run one strategy
  *   POST   /strategies/run_all                  → run every applicable strategy
- *   GET    /strategies/cached                   → cached results of the latest day
+ *   GET    /strategies/cached?date=&ids=        → cached results of one day
  *   GET    /strategies/cached-summary           → the same without the rows
  *   GET    /strategies/cached-result/:id        → cached rows of one strategy
  *   POST   /strategies/config                   → save the user's overrides
@@ -21,6 +21,7 @@
  */
 
 import { api } from './client';
+import { ApiError } from './error';
 
 /** The asset classes a strategy can be applied to. */
 export type AssetType = 'stock' | 'etf';
@@ -254,6 +255,8 @@ export interface CachedEntry {
   total: number;
   elapsed_ms: number;
   rows?: StrategyRow[] | null;
+  /** The trading day this entry was computed on. */
+  trade_date?: string | null;
 }
 
 /** The cached results of the latest trading day. */
@@ -486,7 +489,22 @@ export const strategyApi = {
   runAll: (body: RunAllRequest) =>
     api.post<RunAllResponse>('/strategies/run_all', body),
 
-  cached: () => api.get<CachedResponse>('/strategies/cached'),
+  /**
+   * The merged cached view — **one day + one scope**.
+   *
+   * ★ 不给 `date` = 本地缓存里最新的一天；给了 = 就是那一天。
+   *   `strategy_ids` 收窄到某些策略 —— 合并视图里混进范围外的策略，
+   *   页面上就分不清「这次扫描的结果」与「上次的结果」。
+   */
+  cached: (params?: { date?: string | null; strategy_ids?: string[] }) =>
+    api.get<CachedResponse>('/strategies/cached', {
+      query: {
+        date: params?.date ?? undefined,
+        strategy_ids: params?.strategy_ids?.length
+          ? params.strategy_ids.join(',')
+          : undefined,
+      },
+    }),
 
   cachedSummary: () => api.get<CachedResponse>('/strategies/cached-summary'),
 
@@ -539,6 +557,33 @@ export const strategyApi = {
       '/strategies/data/sync',
       {},
     ),
+
+  // ── 策略池的勾选（扫描范围）──
+
+  /**
+   * The picked ids — the scan scope, in the pick order.
+   *
+   * ★ `null` = **从来没存过**（不是「一个都没选」）—— 两者不能混：
+   *   前者按「整个池」处理，后者就是「一个都不跑」。
+   */
+  poolSelection: async (): Promise<string[] | null> => {
+    try {
+      const res = await api.get<{ key: string; value: string[] | null }>(
+        '/settings/preferences/strategy.pool',
+      );
+      return Array.isArray(res?.value) ? res.value : null;
+    } catch (err) {
+      // 404 = 这个键还没写过 —— 不是错误。
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  /** Persist the scan scope (the pool's picks) for this user. */
+  savePoolSelection: (ids: string[]) =>
+    api.put<{ key: string; value: string[] }>('/settings/preferences/strategy.pool', {
+      value: ids,
+    }),
 };
 
 /**

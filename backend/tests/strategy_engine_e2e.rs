@@ -387,6 +387,57 @@ async fn the_batch_run_only_covers_the_picked_strategies() {
     clean(&h.pool, &h.email).await;
 }
 
+/// ★ 摘要（卡片上的命中数）按**每个策略自己的最新一次**给数。
+///
+///   「前几天跑过、今天没跑」的策略会**整张消失** —— 卡片上写「待计算」，
+///   而它其实有结果（只是旧了一天）。这一条钉住「按策略取最新」。
+///
+///   合并视图的口径是**一天 + 一个范围**：别的日期 / 范围外的策略不许混进来
+///   （价格是这天的、指标是那天的，页面上看不出来）。
+#[tokio::test]
+#[ignore = "requires live Postgres + Redis"]
+async fn the_summary_shows_each_strategys_own_latest_result() {
+    let h = harness().await;
+
+    let (status, body) = h
+        .post(
+            "/api/v1/strategies/run",
+            json!({ "strategy_id": "breakout_ma20", "as_of": "2024-01-30" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+
+    // 摘要：命中数 + 它是哪天算的。
+    let (status, body) = h.get("/api/v1/strategies/cached-summary").await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let entry = &body["results"]["breakout_ma20"];
+    assert!(
+        entry["total"].as_u64().is_some(),
+        "the summary must carry the count: {body}"
+    );
+    assert_eq!(entry["trade_date"], "2024-01-30", "body: {body}");
+
+    // 合并视图：**那一天 + 那个范围**。
+    let (status, body) = h
+        .get("/api/v1/strategies/cached?date=2024-01-30&strategy_ids=breakout_ma20")
+        .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert!(
+        body["results"]["breakout_ma20"]["total"].as_u64().is_some(),
+        "the picked strategy must be in the merged view: {body}"
+    );
+
+    // 别的日期 ⇒ 这一张是空的（不许拿别的日期冒充）。
+    let (status, body) = h.get("/api/v1/strategies/cached?date=2024-01-29").await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert!(
+        body["results"].as_object().expect("results").is_empty(),
+        "another day has no rows: {body}"
+    );
+
+    clean(&h.pool, &h.email).await;
+}
+
 #[tokio::test]
 #[ignore = "requires live Postgres + Redis"]
 async fn the_baseline_filter_drops_the_cheapest_symbols() {

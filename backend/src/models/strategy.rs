@@ -165,6 +165,12 @@ pub struct CachedStrategyEntry {
     pub elapsed_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<StrategyRow>>,
+    /// The trading day this entry was computed on.
+    ///
+    /// ★ 摘要里**每个策略的日期可以不同**（各自最近一次跑的那天）——
+    ///   没有这一条，页面上「239 只」看不出它是哪天算的。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trade_date: Option<NaiveDate>,
 }
 
 /// Response of `GET /strategies/cached`.

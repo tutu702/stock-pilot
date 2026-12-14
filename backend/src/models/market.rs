@@ -385,6 +385,20 @@ pub fn turnover_pct_of(volume_lots: i64, float_shares: Option<f64>) -> Option<f6
     Some(volume_lots as f64 * 100.0 / shares * 100.0)
 }
 
+/// 补换手率 —— **上游没给**时按本地流通股本推导。**纯函数**。
+///
+/// ★ 上游快照（扶摇 / TickFlow）**既不带换手率也不带股本** ⇒ 换手率只能
+///   由本地 `instrument_profile.float_shares` 推导（口径与参考实现一致：
+///   `换手率 = 成交量(手) × 10000 / 流通股本(股)`）。
+///   股本缺失时**留空** —— 界面显示 `—`，不拿总股本或估算值糊弄。
+///
+/// 上游给了就**以上游为准**（它是权威口径）。
+pub fn derive_turnover_pct(quote: &mut Quote, float_shares: Option<f64>) {
+    if quote.turnover_pct.is_none() {
+        quote.turnover_pct = float_shares.and_then(|s| turnover_pct_of(quote.volume, Some(s)));
+    }
+}
+
 /// N 日涨跌幅(百分数) —— 最新价 ÷ N 个交易日前的收盘价 − 1。
 ///
 /// 基准收盘价缺失或非正时返回 `None`(**不编数**)。
@@ -799,6 +813,25 @@ mod tests {
         assert_eq!(turnover_pct_of(1000, None), None);
         assert_eq!(turnover_pct_of(1000, Some(0.0)), None);
         assert_eq!(turnover_pct_of(0, Some(10_000_000.0)), None);
+    }
+
+    #[test]
+    fn the_turnover_is_derived_when_the_upstream_does_not_carry_it() {
+        // 上游没给 ⇒ 用本地流通股本推导（1000 手 / 1000 万股 ⇒ 1%）。
+        let mut q = quote("SZ000001", 1.0, 100.0, None);
+        derive_turnover_pct(&mut q, Some(10_000_000.0));
+        let pct = q.turnover_pct.expect("derived turnover");
+        assert!((pct - 1.0).abs() < 1e-9);
+
+        // 上游给了 ⇒ **以上游为准**（不拿本地口径覆盖权威值）。
+        let mut upstream = quote("SZ000001", 1.0, 100.0, Some(7.5));
+        derive_turnover_pct(&mut upstream, Some(10_000_000.0));
+        assert_eq!(upstream.turnover_pct, Some(7.5));
+
+        // 股本缺失 ⇒ 留空（界面显示「—」，不编数）。
+        let mut missing = quote("SZ000001", 1.0, 100.0, None);
+        derive_turnover_pct(&mut missing, None);
+        assert_eq!(missing.turnover_pct, None);
     }
 
     #[test]

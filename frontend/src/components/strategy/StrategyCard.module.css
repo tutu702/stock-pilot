@@ -65,6 +65,13 @@
   color: var(--color-primary-600);
 }
 
+/* 这个命中数是哪天的 —— 每个策略各自最近一次，日期可能不一样。 */
+.date {
+  margin-left: var(--space-2);
+  font-size: 11px;
+  color: var(--body-text-muted);
+}
+
 .pending {
   font-size: 13px;
   color: var(--body-text-muted);

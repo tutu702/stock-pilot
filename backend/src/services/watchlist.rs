@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::adapters::provider::Dataset;
 use crate::error::{AppError, AppResult};
 use crate::jobs::market_sampler::QuoteCache;
-use crate::models::market::Quote;
+use crate::models::market::{derive_turnover_pct, Quote};
 use crate::models::watchlist::{
     AssetType, BatchCreateWatchlistInput, CreateGroupInput, CreateWatchlistInput, EnrichedResponse,
     EnrichedRow, PatchGroupInput, PatchWatchlistInput, ReorderGroupsInput, SymbolMetrics, TabStat,
@@ -142,7 +142,16 @@ impl<'a> WatchlistService<'a> {
         //    so an ordinary watchlist stock would have no quote at all
         //    (every price column null). Symbols the sampler missed are
         //    fetched from the upstream in one batched call.
-        let (quote_map, degraded) = self.resolve_quotes(&items).await;
+        let (mut quote_map, degraded) = self.resolve_quotes(&items).await;
+
+        // 4b) 换手率 —— 上游快照**不带换手率**（扶摇 / TickFlow 都一样），
+        //     换手率由**本地流通股本**推导（与市场看板 `services/market.rs`
+        //     同一口径）。股本查不到就留空 ⇒ 界面显示「—」，不编数。
+        let float_shares = self.load_float_shares(&items).await;
+        for (symbol, quote) in quote_map.iter_mut() {
+            derive_turnover_pct(quote, float_shares.get(symbol).copied());
+        }
+
         let rows: Vec<EnrichedRow> = items
             .par_iter()
             .map(|item| {
@@ -338,6 +347,38 @@ impl<'a> WatchlistService<'a> {
                     Vec::new()
                 });
         rows.into_iter().collect()
+    }
+
+    /// The local float shares (股) of every watchlist row — the denominator
+    /// of the turnover rate.
+    ///
+    /// ★ 上游快照**既不带换手率也不带股本** —— 换手率只能由本地
+    ///   `instrument_profile.float_shares` 推导（与市场看板同一口径：
+    ///   `services/market.rs::apply_turnover_pct`）。
+    ///   查不到就返回空表 ⇒ 换手率留空（界面显示「—」，不编数）。
+    ///
+    /// The map is keyed by **symbol** (`SH600519`) — the same key the
+    /// quote map uses.
+    async fn load_float_shares(&self, items: &[WatchlistItem]) -> HashMap<String, f64> {
+        let codes: Vec<String> = items.iter().map(|i| i.code.clone()).collect();
+        if codes.is_empty() {
+            return HashMap::new();
+        }
+        let rows: Vec<(String, f64)> = match sqlx::query_as::<_, (String, f64)>(
+            "SELECT code, float_shares::float8 FROM instrument_profile
+             WHERE code = ANY($1) AND float_shares IS NOT NULL AND float_shares > 0",
+        )
+        .bind(&codes)
+        .fetch_all(self.db)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(err = %e, "loading the float shares failed — the turnover stays empty");
+                Vec::new()
+            }
+        };
+        float_shares_by_symbol(items, rows)
     }
 
     async fn resolve_quotes(&self, items: &[WatchlistItem]) -> (HashMap<String, Quote>, bool) {
@@ -1128,6 +1169,26 @@ pub fn compute_metrics(
 ///   `rt_pct` / `change_pct` are decimal fractions (0.0424 = +4.24%), while
 ///   `turnover_pct` is a percentage number (5.74 = 5.74%). The quote's
 ///   `change_pct` is a percentage number, so it is scaled down here.
+/// Map the float shares onto the watchlist rows' symbols.
+///
+/// Pure function — the DB hands out bare codes (600519) while the quote
+/// map is keyed by symbol (SH600519). Rows without a share are simply
+/// absent, so their turnover stays empty.
+pub fn float_shares_by_symbol(
+    items: &[WatchlistItem],
+    rows: Vec<(String, f64)>,
+) -> HashMap<String, f64> {
+    let by_code: HashMap<String, f64> = rows.into_iter().collect();
+    items
+        .iter()
+        .filter_map(|item| {
+            by_code
+                .get(&item.code)
+                .map(|shares| (item.symbol.clone(), *shares))
+        })
+        .collect()
+}
+
 pub fn build_enriched_row(
     item: &WatchlistItem,
     quote: Option<&Quote>,
@@ -1331,6 +1392,46 @@ mod tests {
     }
 
     // ─── apply_group_filter ────────────────────────────────────────────
+
+    // ─── 换手率：上游不给 ⇒ 用本地流通股本推导 ─────────────────────────
+
+    /// ★ 上游快照（扶摇 / TickFlow）**既不带换手率也不带股本** —— 换手率
+    ///   只能由本地 `instrument_profile.float_shares` 推导（与市场看板
+    ///   同一口径）。少了这一步，自选股的换手率永远是「—」。
+    #[test]
+    fn the_float_shares_are_keyed_by_symbol() {
+        let items = vec![
+            make_item("SH600519", "贵州茅台", "600519", vec![]),
+            make_item("SZ000001", "平安银行", "000001", vec![]),
+        ];
+        let rows = vec![("600519".to_string(), 10_000_000.0_f64)];
+        let map = float_shares_by_symbol(&items, rows);
+        assert_eq!(map.get("SH600519"), Some(&10_000_000.0));
+        // 没有股本的那只**不在表里** ⇒ 换手率留空（不编数）。
+        assert!(!map.contains_key("SZ000001"));
+    }
+
+    #[test]
+    fn the_turnover_is_derived_from_the_local_float_shares() {
+        let item = make_item("SH600519", "贵州茅台", "600519", vec![]);
+        let mut quote = make_quote(30.0, 29.0, 3.4);
+        quote.turnover_pct = None; // 上游没给
+        quote.volume = 1000; // 1000 手
+        let shares = float_shares_by_symbol(
+            std::slice::from_ref(&item),
+            vec![("600519".to_string(), 10_000_000.0_f64)],
+        );
+        derive_turnover_pct(&mut quote, shares.get("SH600519").copied());
+        let row = build_enriched_row(
+            &item,
+            Some(&quote),
+            &SymbolMetrics::default(),
+            today_bj(),
+        );
+        // 1000 手 / 1000 万股 ⇒ 1%。
+        let pct = row.turnover_pct.expect("turnover");
+        assert!((pct - 1.0).abs() < 1e-9);
+    }
 
     #[test]
     fn group_filter_none_returns_all() {

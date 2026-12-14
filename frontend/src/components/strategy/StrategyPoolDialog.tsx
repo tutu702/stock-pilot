@@ -13,6 +13,10 @@
  * ★ The dialog never runs anything by itself — 完成 hands the ids back
  *   to the page, which owns the scan.
  *
+ * ★ **受控组件**：勾选住在页面里（`picked` + `onPickChange`）——
+ *   弹窗自己的 `useState` 会让页面**不知道**用户勾了什么，策略列表页
+ *   就没法跟着变（弹窗一关，勾选全丢 ⇒ 列表页永远显示整个池）。
+ *
  * ★ 一行**只有名称 + 描述**（方案 §10.3）：上一版把「选股 / 收藏 / 复制 /
  *   删除」藏在悬停里 —— 悬停才出现的东西等于**藏起来**，用户既不知道
  *   有、也点不准（鼠标一移开就没了）。那些动作在**策略详情页**里
@@ -29,6 +33,16 @@ export interface StrategyPoolDialogProps {
   strategies: PoolStrategy[];
   /** The hits of the last run, per strategy id. */
   counts?: Record<string, { total: number }>;
+  /**
+   * The picked ids — the scan scope.
+   *
+   * ★ **受控**：勾选住在页面里（`Strategies.tsx`），弹窗只负责改它。
+   *   原来勾选是弹窗自己的 `useState` —— 页面根本不知道用户勾了什么，
+   *   策略列表页也就没法跟着变（弹窗一关，勾选全丢）。
+   */
+  picked: string[];
+  /** The page hands the new selection back — the list page follows it live. */
+  onPickChange: (ids: string[]) => void;
   /** The picked ids — the scan scope. */
   onConfirm: (ids: string[]) => void;
   /** Open the strategy detail page (收藏 / 复制 / 删除 都在那里). */
@@ -60,6 +74,8 @@ function cx(...parts: Array<string | false | null | undefined>): string {
 export default function StrategyPoolDialog({
   strategies,
   counts = {},
+  picked,
+  onPickChange,
   onConfirm,
   onOpenDetail,
   onClose,
@@ -67,7 +83,6 @@ export default function StrategyPoolDialog({
   const [search, setSearch] = useState('');
   const [timeframe, setTimeframe] = useState<TimeframeFilter>('');
   const [sort, setSort] = useState<SortKey>('default');
-  const [picked, setPicked] = useState<string[]>(strategies.map((s) => s.id));
 
   // Escape closes the dialog — a modal that traps the user is a trap.
   useEffect(() => {
@@ -107,20 +122,18 @@ export default function StrategyPoolDialog({
     .filter((s): s is PoolStrategy => Boolean(s));
 
   const toggle = (id: string) => {
-    setPicked((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    onPickChange(
+      picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id],
     );
   };
 
   const move = (index: number, delta: number) => {
-    setPicked((prev) => {
-      const next = [...prev];
-      const target = index + delta;
-      if (target < 0 || target >= next.length) return prev;
-      const moved = next.splice(index, 1)[0];
-      next.splice(target, 0, moved);
-      return next;
-    });
+    const next = [...picked];
+    const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    const moved = next.splice(index, 1)[0];
+    next.splice(target, 0, moved);
+    onPickChange(next);
   };
 
   return (
@@ -234,7 +247,7 @@ export default function StrategyPoolDialog({
               <button
                 type="button"
                 className={styles.link}
-                onClick={() => setPicked([])}
+                onClick={() => onPickChange([])}
                 data-testid="pool-clear"
               >
                 清空所选
@@ -289,7 +302,7 @@ export default function StrategyPoolDialog({
 
         <footer className={styles.footer}>
           <span className={styles.footerCount}>
-            已选 {pickedRows.length} 项 · 调整即时生效
+            已选 {pickedRows.length} 项 · 调整即时生效，完成后按此范围计算
           </span>
           <button
             type="button"

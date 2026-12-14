@@ -67,12 +67,6 @@
   cursor: default;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
 .tabs {
   display: flex;
   gap: var(--space-1);
@@ -126,35 +120,6 @@
   cursor: pointer;
 }
 
-.segment {
-  display: inline-flex;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--surface-bg);
-}
-
-.segmentButton {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--body-text-muted);
-  font: inherit;
-  font-size: 13px;
-  padding: var(--space-2) var(--space-4);
-  cursor: pointer;
-}
-
-.segmentButton:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.segmentActive {
-  background: var(--color-primary-500);
-  color: #fff;
-}
-
 .notice,
 .warning {
   padding: var(--space-2) var(--space-3);
@@ -173,6 +138,40 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--space-3);
+}
+
+/* 扫描范围 —— 策略池勾了哪些，列表页就只显示哪些。 */
+.scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  font-size: 12px;
+  color: var(--body-text-muted);
+}
+
+.scopeText {
+  color: var(--body-text);
+}
+
+.scopeEdit {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-bg);
+  color: var(--color-primary-600);
+  font: inherit;
+  font-size: 12px;
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+
+.scopeEdit:hover {
+  border-color: var(--color-primary-500);
 }
 
 .allCard {

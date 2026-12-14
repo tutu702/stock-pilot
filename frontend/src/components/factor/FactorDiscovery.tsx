@@ -610,13 +610,27 @@ export default function FactorDiscovery({
           </>
         ) : (
           <div className={styles.emptyState} data-testid="factor-empty">
-            <div className={styles.emptyIcon} aria-hidden="true">
-              🔍
+            {/* 参考图：实心主色圆里放一只白色放大镜 —— 不是 emoji（emoji 在各平台
+                渲染不一致，且不能用 token 控色）。 */}
+            <div className={styles.emptyIcon} aria-hidden="true" data-testid="factor-empty-icon">
+              <svg
+                viewBox="0 0 24 24"
+                width="22"
+                height="22"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.6-3.6" />
+              </svg>
             </div>
             <h3 className={styles.emptyTitle}>三步找到有效因子</h3>
             <p className={styles.emptyText}>
-              左侧选好因子 → 选「检验参数」→ 右侧读结论。IC 看方向与稳定性
-              （绝对值越大越稳），IR 看信噪比（越大越好）。
+              左侧选因子（或用预设）→ 点「筛选」批量检验 → 点左侧因子行看单因子详情。
+              IC 测量历史上因子值与后续涨跌的关联强度（绝对值越大关联越强），IR 是稳定度。
             </p>
             <button
               type="button"

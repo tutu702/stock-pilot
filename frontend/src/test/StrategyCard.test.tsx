@@ -40,6 +40,8 @@ vi.mock('../api/strategies', async () => {
       resetConfig: vi.fn(),
       reload: vi.fn(),
       syncData: vi.fn(),
+      poolSelection: vi.fn(),
+      savePoolSelection: vi.fn(),
     },
   };
 });
@@ -118,6 +120,17 @@ beforeEach(() => {
     items: [],
     groups: [],
     total: 0,
+  });
+  // 从来没勾过 = 按整个池处理（与旧行为一致）。
+  vi.mocked(strategyApi.poolSelection).mockResolvedValue(null);
+  vi.mocked(strategyApi.savePoolSelection).mockResolvedValue({
+    key: 'strategy.pool',
+    value: [],
+  });
+  vi.mocked(strategyApi.runAll).mockResolvedValue({
+    as_of: '2024-01-30',
+    results: {},
+    errors: [],
   });
 });
 
@@ -244,5 +257,114 @@ describe('StrategyCard', () => {
       expect(strategyApi.run).toHaveBeenCalledWith({ strategy_id: 'breakout_ma20' });
     });
     expect(await screen.findByTestId('strategy-row-600001')).toBeInTheDocument();
+  });
+});
+
+/**
+ * ★ 勾选 = 扫描范围（方案 §10.3）—— 策略池里勾了什么，**策略列表页
+ *   就只显示什么**，点「完成」后后台按这个范围算命中的个股。
+ */
+describe('策略池与策略列表页同步', () => {
+  const OTHER = { ...STRATEGY, id: 'macd_cross', name: 'MACD 金叉' };
+
+  beforeEach(() => {
+    vi.mocked(strategyApi.list).mockResolvedValue({
+      items: [STRATEGY, OTHER],
+      load_errors: [],
+    });
+  });
+
+  it('shows only the strategies the pool picked', async () => {
+    vi.mocked(strategyApi.poolSelection).mockResolvedValue(['breakout_ma20']);
+    renderPage();
+
+    expect(await screen.findByTestId('strategy-card-breakout_ma20')).toBeInTheDocument();
+    // ★ 没勾的策略**不在列表页** —— 列表页显示的就是扫描范围。
+    expect(screen.queryByTestId('strategy-card-macd_cross')).toBeNull();
+    expect(screen.getByTestId('strategies-scope')).toHaveTextContent('已选 1 项');
+  });
+
+  it('computes exactly the picked strategies when the pool is confirmed', async () => {
+    vi.mocked(strategyApi.poolSelection).mockResolvedValue(['breakout_ma20', 'macd_cross']);
+    renderPage();
+    await screen.findByTestId('strategy-card-breakout_ma20');
+
+    await openPool();
+    fireEvent.click(await screen.findByTestId('pool-check-macd_cross'));
+    fireEvent.click(screen.getByTestId('pool-confirm'));
+
+    await waitFor(() => {
+      expect(strategyApi.runAll).toHaveBeenCalledWith({
+        timeframe: '1d',
+        strategy_ids: ['breakout_ma20'],
+      });
+    });
+    // 勾选要**存到服务端** —— 刷新/换设备后列表页还是这个范围。
+    expect(strategyApi.savePoolSelection).toHaveBeenCalledWith(['breakout_ma20']);
+  });
+
+  it('says why a strategy failed to compute', async () => {
+    vi.mocked(strategyApi.poolSelection).mockResolvedValue(['breakout_ma20']);
+    vi.mocked(strategyApi.runAll).mockResolvedValue({
+      as_of: '2024-01-30',
+      results: { breakout_ma20: { total: 12, elapsed_ms: 30 } },
+      errors: [{ strategy_id: 'macd_cross', error: '策略运行时不可用：No module named polars' }],
+    });
+    renderPage();
+    await screen.findByTestId('strategy-card-breakout_ma20');
+
+    await openPool();
+    fireEvent.click(screen.getByTestId('pool-confirm'));
+
+    const notice = await screen.findByTestId('strategies-notice');
+    // ★ 「待计算」而没有原因 = 用户只能猜 —— 失败必须说人话。
+    expect(notice).toHaveTextContent('失败');
+    expect(notice).toHaveTextContent('No module named polars');
+  });
+
+  it('shows the hits the backend computed for the picked strategies', async () => {
+    vi.mocked(strategyApi.poolSelection).mockResolvedValue(['breakout_ma20']);
+    vi.mocked(strategyApi.runAll).mockResolvedValue({
+      as_of: '2024-01-30',
+      results: { breakout_ma20: { total: 1, elapsed_ms: 30 } },
+      errors: [],
+    });
+    vi.mocked(strategyApi.cached).mockResolvedValue({
+      as_of: '2024-01-30',
+      results: {
+        breakout_ma20: {
+          total: 1,
+          elapsed_ms: 30,
+          trade_date: '2024-01-30',
+          rows: [
+            {
+              code: '600001',
+              name: '测试一号',
+              price: 30,
+              change_pct: 3.2,
+              amount: 1e8,
+              turnover_pct: 2.1,
+              market_cap: 3e9,
+              score: 88.5,
+              reasons: [],
+            },
+          ],
+        },
+      },
+      updated_at: null,
+    });
+    renderPage();
+    await screen.findByTestId('strategy-card-breakout_ma20');
+
+    await openPool();
+    fireEvent.click(screen.getByTestId('pool-confirm'));
+
+    // ★ 后台算出来的命中个股要落在表里（不是只有一句「已计算」）。
+    expect(await screen.findByTestId('strategy-row-600001')).toBeInTheDocument();
+    // 合并视图按**那一天 + 那个范围**取。
+    expect(strategyApi.cached).toHaveBeenCalledWith({
+      date: '2024-01-30',
+      strategy_ids: ['breakout_ma20'],
+    });
   });
 });

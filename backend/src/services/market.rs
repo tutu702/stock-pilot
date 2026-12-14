@@ -16,8 +16,8 @@ use std::sync::Arc;
 use crate::adapters::provider::{Dataset, MarketSource};
 use crate::error::{AppError, AppResult};
 use crate::models::market::{
-    nd_change_pct, rank_quotes, turnover_pct_of, Board, Quote, RankItem, RankResponse, SectorItem,
-    SectorLeader, SectorResponse, CST, ND_WINDOW,
+    derive_turnover_pct, nd_change_pct, rank_quotes, Board, Quote, RankItem, RankResponse,
+    SectorItem, SectorLeader, SectorResponse, CST, ND_WINDOW,
 };
 use crate::services::data_source::DataSourceResolver;
 
@@ -636,11 +636,8 @@ pub async fn ranking(
 /// 股本缺失时**留空** —— 界面显示 `—`, 不拿总股本或估算值糊弄。
 pub fn apply_turnover_pct(quotes: &mut [Quote], float_shares: &HashMap<String, f64>) {
     for quote in quotes.iter_mut() {
-        if quote.turnover_pct.is_none() {
-            quote.turnover_pct = bare_of(&quote.code)
-                .and_then(|bare| float_shares.get(&bare).copied())
-                .and_then(|shares| turnover_pct_of(quote.volume, Some(shares)));
-        }
+        let shares = bare_of(&quote.code).and_then(|bare| float_shares.get(&bare).copied());
+        derive_turnover_pct(quote, shares);
     }
 }
 

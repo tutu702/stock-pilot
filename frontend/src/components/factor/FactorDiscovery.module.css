@@ -427,8 +427,10 @@
   width: 48px;
   height: 48px;
   border-radius: var(--radius-pill);
-  background: var(--color-primary-50);
-  font-size: var(--font-size-xl);
+  /* 参考图：实心主色圆 + 白色放大镜（强调引导，不淡色背景）。
+     前景色用 --surface-bg（与 .primary 按钮的文字同一口径）。 */
+  background: var(--color-primary-500);
+  color: var(--surface-bg);
 }
 
 .emptyTitle {
@@ -440,7 +442,8 @@
 
 .emptyText {
   margin: 0;
-  max-width: 46ch;
+  /* 参考图的说明块更宽（两行完）—— 46ch 对中文太窄，会撑成四行。 */
+  max-width: 64ch;
   font-size: var(--font-size-sm);
   color: var(--body-text-muted);
   line-height: 1.6;

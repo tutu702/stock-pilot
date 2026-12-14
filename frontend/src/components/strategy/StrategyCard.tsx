@@ -14,6 +14,13 @@ export interface StrategyCardProps {
   description?: string;
   /** The number of matches — `null` when the strategy has not run yet. */
   total: number | null;
+  /**
+   * The trading day that count was computed on.
+   *
+   * ★ 每个策略**各自最近一次**的日期可能不同（摘要按策略取最新，
+   *   不是全体最新的一天）—— 不标出来就分不清「239 只是哪天的」。
+   */
+  tradeDate?: string | null;
   /** The strategy is currently being computed. */
   running?: boolean;
   /** The card is the selected one. */
@@ -27,6 +34,7 @@ export default function StrategyCard({
   name,
   description,
   total,
+  tradeDate = null,
   running = false,
   active = false,
   onSelect,
@@ -55,9 +63,16 @@ export default function StrategyCard({
               待计算
             </span>
           ) : (
-            <span className={styles.total} data-testid={`strategy-total-${id}`}>
-              {total} 只
-            </span>
+            <>
+              <span className={styles.total} data-testid={`strategy-total-${id}`}>
+                {total} 只
+              </span>
+              {tradeDate && (
+                <span className={styles.date} data-testid={`strategy-date-${id}`}>
+                  {tradeDate}
+                </span>
+              )}
+            </>
           )}
         </div>
       </button>

@@ -54,47 +54,102 @@ pub async fn save(
     Ok(())
 }
 
-/// The cached results of the most recent trading day.
-pub async fn load_latest(
-    db: &PgPool,
-    user_id: Uuid,
-) -> AppResult<Option<(NaiveDate, BTreeMap<String, CachedResult>)>> {
+/// The newest trading day the user has a cached result for.
+pub async fn latest_trade_date(db: &PgPool, user_id: Uuid) -> AppResult<Option<NaiveDate>> {
     let trade_date: Option<NaiveDate> =
         sqlx::query_scalar("SELECT MAX(trade_date) FROM strategy_cache WHERE user_id = $1")
             .bind(user_id)
             .fetch_one(db)
             .await
             .map_err(|e| AppError::Internal(format!("load strategy cache: {e}")))?;
+    Ok(trade_date)
+}
 
-    let Some(trade_date) = trade_date else {
-        return Ok(None);
-    };
-
-    let rows: Vec<(String, NaiveDate, i32, Value, i32, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT strategy_id, trade_date, total, rows, elapsed_ms, as_of
-         FROM strategy_cache WHERE user_id = $1 AND trade_date = $2",
-    )
-    .bind(user_id)
-    .bind(trade_date)
-    .fetch_all(db)
-    .await
+/// The cached results of **one** trading day, optionally narrowed to a set
+/// of strategies.
+///
+/// ★ 合并视图的口径是**一天 + 一个范围** —— 混进别的日期就是「价格是
+///   这天的、指标是那天的」，页面上看不出来但数字是错的。
+pub async fn load_day(
+    db: &PgPool,
+    user_id: Uuid,
+    trade_date: NaiveDate,
+    ids: Option<&[String]>,
+) -> AppResult<BTreeMap<String, CachedResult>> {
+    let rows: Vec<(String, NaiveDate, i32, Value, i32, DateTime<Utc>)> = match ids {
+        Some(ids) if !ids.is_empty() => {
+            sqlx::query_as(
+                "SELECT strategy_id, trade_date, total, rows, elapsed_ms, as_of
+                 FROM strategy_cache
+                 WHERE user_id = $1 AND trade_date = $2 AND strategy_id = ANY($3)",
+            )
+            .bind(user_id)
+            .bind(trade_date)
+            .bind(ids.to_vec())
+            .fetch_all(db)
+            .await
+        }
+        _ => {
+            sqlx::query_as(
+                "SELECT strategy_id, trade_date, total, rows, elapsed_ms, as_of
+                 FROM strategy_cache WHERE user_id = $1 AND trade_date = $2",
+            )
+            .bind(user_id)
+            .bind(trade_date)
+            .fetch_all(db)
+            .await
+        }
+    }
     .map_err(|e| AppError::Internal(format!("load strategy cache rows: {e}")))?;
 
-    let mut map = BTreeMap::new();
-    for (strategy_id, trade_date, total, rows, elapsed_ms, as_of) in rows {
-        map.insert(
-            strategy_id.clone(),
-            CachedResult {
-                strategy_id,
-                trade_date,
-                total: total as usize,
-                rows,
-                elapsed_ms: elapsed_ms as i64,
-                updated_at: as_of,
-            },
-        );
-    }
-    Ok(Some((trade_date, map)))
+    Ok(rows.into_iter().map(into_cached).collect())
+}
+
+/// The **latest** cached result of every strategy — each strategy's own
+/// newest row, not the shared `MAX(trade_date)` batch.
+///
+/// ★ 口径：`load_latest` 取的是**所有策略里最新的一天**，于是「前几天
+///   跑过、今天没跑」的策略会**整张消失** —— 卡片上写「待计算」，而它
+///   其实有结果（只是旧了一天）。摘要（卡片上的命中数）要的是**每个
+///   策略自己的最新一次**。
+pub async fn load_latest_per_strategy(
+    db: &PgPool,
+    user_id: Uuid,
+) -> AppResult<BTreeMap<String, CachedResult>> {
+    let rows: Vec<(String, NaiveDate, i32, Value, i32, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT DISTINCT ON (strategy_id)
+                strategy_id, trade_date, total, rows, elapsed_ms, as_of
+         FROM strategy_cache WHERE user_id = $1
+         ORDER BY strategy_id, trade_date DESC",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| AppError::Internal(format!("load strategy cache summary: {e}")))?;
+
+    Ok(rows.into_iter().map(into_cached).collect())
+}
+
+/// One row of `strategy_cache` into the cached result.
+fn into_cached(
+    (strategy_id, trade_date, total, rows, elapsed_ms, as_of): (
+        String,
+        NaiveDate,
+        i32,
+        Value,
+        i32,
+        DateTime<Utc>,
+    ),
+    ) -> (String, CachedResult) {
+    let entry = CachedResult {
+        strategy_id: strategy_id.clone(),
+        trade_date,
+        total: total as usize,
+        rows,
+        elapsed_ms: elapsed_ms as i64,
+        updated_at: as_of,
+    };
+    (strategy_id, entry)
 }
 
 /// The cached result of one strategy.

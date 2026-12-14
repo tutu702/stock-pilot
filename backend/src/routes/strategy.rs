@@ -512,19 +512,53 @@ async fn run_all_handler(
     }))
 }
 
-// GET /api/v1/strategies/cached
+/// The query of the merged cached view.
+///
+/// ★ 合并视图的口径是**一天 + 一个范围**：
+///   - `date` = 哪一天（不给 = 本地缓存里最新的一天）；
+///   - `strategy_ids` = 哪些策略（不给 = 那天全部；给了 = 只有这些）。
+///   混进别的日期 = 「价格是这天的、指标是那天的」，页面上看不出来。
+#[derive(Deserialize)]
+struct CachedQuery {
+    date: Option<String>,
+    strategy_ids: Option<String>,
+}
+
+fn split_ids(raw: Option<&str>) -> Vec<String> {
+    raw.map(|s| {
+        s.split(',')
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+// GET /api/v1/strategies/cached?date=&strategy_ids=
 async fn cached_handler(
     State(state): State<AppState>,
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
+    Query(q): Query<CachedQuery>,
 ) -> AppResult<Json<CachedResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
-    let Some((as_of, map)) = cache::load_latest(&state.db, user_id).await? else {
-        return Ok(Json(CachedResponse {
-            as_of: None,
-            results: Default::default(),
-            updated_at: None,
-        }));
+    let ids = split_ids(q.strategy_ids.as_deref());
+    let narrow = if ids.is_empty() { None } else { Some(ids) };
+
+    let as_of = match q.date.as_deref() {
+        Some(raw) => engine::parse_as_of(raw)?,
+        None => match cache::latest_trade_date(&state.db, user_id).await? {
+            Some(date) => date,
+            None => {
+                return Ok(Json(CachedResponse {
+                    as_of: None,
+                    results: Default::default(),
+                    updated_at: None,
+                }))
+            }
+        },
     };
+
+    let map = cache::load_day(&state.db, user_id, as_of, narrow.as_deref()).await?;
     let updated_at = map.values().map(|c| c.updated_at).max();
     let results = map
         .into_iter()
@@ -535,6 +569,7 @@ async fn cached_handler(
                     total: entry.total,
                     elapsed_ms: entry.elapsed_ms,
                     rows: serde_json::from_value(entry.rows).ok(),
+                    trade_date: Some(entry.trade_date),
                 },
             )
         })
@@ -552,13 +587,11 @@ async fn cached_summary_handler(
     axum::extract::Extension(ctx): axum::extract::Extension<UserContext>,
 ) -> AppResult<Json<CachedResponse>> {
     let user_id = parse_uuid(&ctx.user_id)?;
-    let Some((as_of, map)) = cache::load_latest(&state.db, user_id).await? else {
-        return Ok(Json(CachedResponse {
-            as_of: None,
-            results: Default::default(),
-            updated_at: None,
-        }));
-    };
+    // ★ **每个策略自己的最新一次** —— 不是「所有策略里最新的一天」。
+    //   后者会让「前几天跑过」的策略整张消失（卡片上写「待计算」，
+    //   而它其实有结果）。
+    let map = cache::load_latest_per_strategy(&state.db, user_id).await?;
+    let as_of = map.values().map(|c| c.trade_date).max();
     let updated_at = map.values().map(|c| c.updated_at).max();
     let results = map
         .into_iter()
@@ -569,12 +602,13 @@ async fn cached_summary_handler(
                     total: entry.total,
                     elapsed_ms: entry.elapsed_ms,
                     rows: None,
+                    trade_date: Some(entry.trade_date),
                 },
             )
         })
         .collect();
     Ok(Json(CachedResponse {
-        as_of: Some(as_of),
+        as_of,
         results,
         updated_at,
     }))

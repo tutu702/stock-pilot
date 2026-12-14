@@ -124,6 +124,8 @@ pub fn is_allowed_key(key: &str) -> bool {
             | "watchlist.groups_in_nav"
             // 复盘提示词自定义（services::recap::PROMPT_PREF_KEY）
             | "recap.prompt"
+            // 策略池的勾选 = 扫描范围（pages/Strategies.tsx）
+            | "strategy.pool"
     )
 }
 
@@ -141,6 +143,7 @@ mod tests {
         assert!(is_allowed_key("watchlist.columns.v3"));
         assert!(is_allowed_key("watchlist.groups_in_nav"));
         assert!(is_allowed_key("recap.prompt"));
+        assert!(is_allowed_key("strategy.pool"));
     }
 
     #[test]

@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use super::cache;
 use super::panel::Panel;
 use super::registry::{self, FactorScope};
+use super::spec::FactorKind;
 use super::FactorError;
 
 /// 物化结果。
@@ -321,8 +322,29 @@ fn run_plan(
         for id in &pass.factors {
             let resolved =
                 registry::resolve(id).ok_or_else(|| FactorError::Unknown { id: id.clone() })?;
+            // ★ 面板**已经带着**这一列 ⇒ 这个因子就是这一列（Base 因子的公式就是
+            //   col(<同名列>)：close / open / high / low … 全部如此）。再物化一遍会在 agg 里产出**第二个同名列**
+            //   ⇒ polars 直接报「duplicate: column with name 'close' has more than one occurrence」
+            //   —— 「快捷体检」的默认因子里就有 close（每个分组的代表因子）⇒ 整批检验全挂。
+            //   面板列已经就是它的值，不必再算一遍。
+            if current.iter().any(|c| c == id) {
+                if resolved.def.kind == FactorKind::Base {
+                    continue;
+                }
+                // 非 Base 因子与面板列同名 ⇒ 面板列**不是**它的值（口径不同），
+                // 静默沿用面板列会算出错的因子值 —— 明确报错，不近似。
+                return Err(FactorError::UnsupportedFormula {
+                    id: id.clone(),
+                    reason: format!("因子 id 与面板列同名但口径不同: {id}"),
+                });
+            }
             agg_exprs.push(resolved.expr().alias(id.clone()));
             new_columns.push(id.clone());
+        }
+        if new_columns.is_empty() {
+            // 这一趟全是「面板已带」的因子 —— 没有要算的列，不必再
+            // group_by / agg / explode 一遍（也省一趟全表聚合）。
+            continue;
         }
 
         let mut explode_cols: Vec<String> = carry.clone();
@@ -453,6 +475,48 @@ mod tests {
             .unwrap()
             .into_iter()
             .collect()
+    }
+
+    /// ★ 面板**已经带着**某些因子列 —— Base 因子的公式就是同名列的恒等式
+    ///   （`close` 的公式是 `col("close")`）。物化它们时若再产出一列同名，polars 直接报
+    ///   「duplicate: column with name 'close' has more than one occurrence」⇒ 「快捷体检」的默认因子
+    ///   （每个分组的代表因子里就有 `close`）一跑就整批失败。
+    #[test]
+    fn a_base_factor_that_is_already_a_panel_column_is_not_materialized_twice() {
+        let panel = panel();
+        let out = materialize(&panel, &["close".to_string()]).unwrap();
+        let close_columns = out
+            .df
+            .get_column_names()
+            .iter()
+            .filter(|name| name.as_str() == "close")
+            .count();
+        assert_eq!(
+            close_columns, 1,
+            "面板已带 close 这一列，不该再产出一列同名的"
+        );
+        // 值仍是面板的收盘价（AAA: 1..5, BBB: 10..50）。
+        let close = column(&out.df, "close");
+        assert!((close[0].unwrap() - 1.0).abs() < 1e-9);
+        assert!((close[5].unwrap() - 10.0).abs() < 1e-9);
+    }
+
+    /// 面板同名列与要算的列混在一趟里时，两个都在（没有互相顶掉）。
+    #[test]
+    fn a_panel_column_and_a_computed_column_coexist() {
+        let panel = panel();
+        let out = materialize(&panel, &["close".to_string(), "ma3".to_string()]).unwrap();
+        assert_eq!(
+            out.df
+                .get_column_names()
+                .iter()
+                .filter(|name| name.as_str() == "close")
+                .count(),
+            1
+        );
+        let ma = column(&out.df, "ma3");
+        assert!((ma[0].unwrap() - 1.0).abs() < 1e-9);
+        assert!((ma[5].unwrap() - 10.0).abs() < 1e-9);
     }
 
     #[test]

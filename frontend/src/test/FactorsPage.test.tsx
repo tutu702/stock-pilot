@@ -198,6 +198,13 @@ describe('Factors page', () => {
 
     const empty = await screen.findByTestId('factor-empty');
     expect(empty).toHaveTextContent('三步找到有效因子');
+    // 参考图：实心主色圆里是一只 SVG 放大镜（不是 emoji）。
+    const icon = screen.getByTestId('factor-empty-icon');
+    expect(icon.querySelector('svg')).not.toBeNull();
+    expect(icon.textContent).toBe('');
+    // 说明文案说选「筛选」、点左侧因子行 —— 与页面真实操作对得上。
+    expect(empty).toHaveTextContent('左侧选因子（或用预设）');
+    expect(empty).toHaveTextContent('点左侧因子行看单因子详情');
     // 目录先到（否则「每组一个」没有组可取）。
     await screen.findByTestId('factor-pick-rsi14');
 

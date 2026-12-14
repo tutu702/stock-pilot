@@ -13,6 +13,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AiGenerateResult, PoolStrategy, strategyApi } from '../api/strategies';
@@ -85,16 +86,30 @@ function renderCreate(onCreated: (id: string) => void = () => {}, taken: string[
   );
 }
 
+/**
+ * Render the pool dialog as a **controlled** component.
+ *
+ * ★ 勾选住在页面里（`picked` + `onPickChange`）—— 弹窗自己存着的话，
+ *   策略列表页不知道用户勾了什么，勾选也就没法在弹窗之间活下来。
+ */
 function renderPool(onConfirm: (ids: string[]) => void = () => {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
+  function Harness() {
+    const [picked, setPicked] = useState<string[]>(['a', 'b']);
+    return (
       <StrategyPoolDialog
         strategies={[strategy({ id: 'a', name: '甲' }), strategy({ id: 'b', name: '乙' })]}
+        picked={picked}
+        onPickChange={setPicked}
         onConfirm={onConfirm}
         onOpenDetail={() => {}}
         onClose={() => {}}
       />
+    );
+  }
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness />
     </QueryClientProvider>,
   );
 }
@@ -201,7 +216,7 @@ describe('策略池', () => {
     const confirmed: string[][] = [];
     renderPool((ids) => confirmed.push(ids));
 
-    // 默认全选；取消勾选「乙」之后只剩「甲」。
+    // 取消勾选「乙」之后只剩「甲」。
     fireEvent.click(screen.getByTestId('pool-check-b'));
     fireEvent.click(screen.getByTestId('pool-confirm'));
 
@@ -222,5 +237,37 @@ describe('策略池', () => {
       expect(confirmed).toHaveLength(1);
     });
     expect(confirmed[0]).toEqual(['b', 'a']);
+  });
+
+  it('reports every change to the page — the list page follows the picks', async () => {
+    const changes: string[][] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Harness() {
+      const [picked, setPicked] = useState<string[]>(['a', 'b']);
+      return (
+        <StrategyPoolDialog
+          strategies={[strategy({ id: 'a', name: '甲' }), strategy({ id: 'b', name: '乙' })]}
+          picked={picked}
+          onPickChange={(ids) => {
+            changes.push(ids);
+            setPicked(ids);
+          }}
+          onConfirm={() => {}}
+          onOpenDetail={() => {}}
+          onClose={() => {}}
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('pool-check-b'));
+    await waitFor(() => {
+      expect(changes).toHaveLength(1);
+    });
+    expect(changes[0]).toEqual(['a']);
   });
 });

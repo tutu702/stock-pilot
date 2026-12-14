@@ -200,3 +200,19 @@ describe('the backtest report tabs', () => {
     expect(panel.textContent).toContain('unmapped_entries');
   });
 });
+
+/**
+ * 回测配置表单 —— **校验的权威只有一处**（`validateBacktest`）。
+ *
+ * ★ 浏览器那套原生约束会在 `step` 网格不吻合时**静默拦住提交**：
+ *   佣金默认 0.00025 落在 `step="0.0001"` 的网格**中间** ⇒ 浏览器弹
+ *   「请输入有效值。两个最接近的有效值分别为0.0002和0.0003」，
+ *   **表单根本提交不了**（应用层的校验压根没机会跑）。
+ */
+describe('回测配置表单', () => {
+  it('does not let the browser validation block the submit', () => {
+    renderPage();
+    const form = screen.getByTestId('backtest-config');
+    expect(form.hasAttribute('novalidate')).toBe(true);
+  });
+});

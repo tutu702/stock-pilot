@@ -428,6 +428,17 @@ function ConfigPanel({
     <form
       className={styles.config}
       onSubmit={onRun}
+      // ★ **不让浏览器接管校验**（与登录 / 注册那几个表单同一条纪律）：
+     //   原生约束校验有两条会**静默拦住提交**的规矩 ——
+     //   ① `step` 网格：佣金默认 0.00025 在 `step="0.0001"` 的网格**中间**，
+     //      浏览器直接弹「请输入有效值。两个最接近的有效值分别为0.0002和0.0003」，
+     //      **表单根本提交不了**（应用层的校验压根没机会跑）；
+     //   ② `min/max` 越界：弹的是浏览器的原生气泡，而不是我们自己的
+     //      「字段: 原因」。
+     //   ⇒ 校验的权威只有一处：**`validateBacktest`**（它镜像后端的规则）。
+     //     浏览器那些约束仍在输入框上（min/max 照旧挡着越界输入），
+     //     只是不再**替我们做决定**。
+      noValidate
       data-testid="backtest-config"
     >
       <h2 style={{ margin: 0 }}>回测配置</h2>
@@ -493,7 +504,12 @@ function ConfigPanel({
             style={{ flex: 1 }}
           />
         </div>
-        <span className={styles.paramHint}>起止 ≤ 5 年（SPEC §4.8）</span>
+        {/* ★ 两道闸都说清楚：前端这一道是 SPEC §4.8 的 5 年上限，
+            后端还有一道**区间护栏**（默认 500 个交易日 ≈ 2 年）——
+            只写前者，用户会以为 4 年能跑，跑完才被后端拒。 */}
+        <span className={styles.paramHint}>
+          起止 ≤ 5 年（SPEC §4.8）· 实际受后端区间护栏限制（默认 500 个交易日 ≈ 2 年）
+        </span>
       </div>
 
       <div className={styles.section}>

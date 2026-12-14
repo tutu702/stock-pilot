@@ -390,8 +390,27 @@ const MAX_SPAN_YEARS = 5;
 const MIN_INITIAL_CASH = 10_000;
 const MAX_COMMISSION = 0.01;
 const MIN_COMMISSION = 0;
+const MAX_STAMP_TAX = 0.01;
+const MIN_STAMP_TAX = 0;
+const MAX_SLIPPAGE = 0.05;
+const MIN_SLIPPAGE = 0;
+const MAX_STOP_LOSS = 0.5;
+const MAX_TAKE_PROFIT = 2;
+const MAX_TRAILING_STOP = 0.5;
+const MAX_HOLD_DAYS = 500;
 const MAX_MAX_HOLDINGS = 100;
 const MIN_MAX_HOLDINGS = 1;
+
+/**
+ * 一个数落在 `[min, max]` 里吗。**纯函数**。
+ *
+ * ★ 表单上的 `noValidate` 把校验交给了这里 ⇒ **浏览器原来用 min/max
+ *   挡的那些字段必须在这里补上**（印花税 / 滑点 / 止损 / 止盈 / 移动止损 /
+ *   最长持有），不然「交给应用层」就变成了「没人管」。
+ */
+function inRange(value: number, min: number, max: number): boolean {
+  return Number.isFinite(value) && value >= min && value <= max;
+}
 
 export function validateBacktest(body: BacktestRequest): ValidationResult {
   if (!body.strategy_id && !body.strategy_ref) {
@@ -432,6 +451,20 @@ export function validateBacktest(body: BacktestRequest): ValidationResult {
       reason: `must be in [${MIN_COMMISSION}, ${MAX_COMMISSION}]`,
     };
   }
+  if (!inRange(Number(body.cost.stamp_tax), MIN_STAMP_TAX, MAX_STAMP_TAX)) {
+    return {
+      ok: false,
+      field: 'cost.stamp_tax',
+      reason: `must be in [${MIN_STAMP_TAX}, ${MAX_STAMP_TAX}]`,
+    };
+  }
+  if (!inRange(Number(body.cost.slippage), MIN_SLIPPAGE, MAX_SLIPPAGE)) {
+    return {
+      ok: false,
+      field: 'cost.slippage',
+      reason: `must be in [${MIN_SLIPPAGE}, ${MAX_SLIPPAGE}]`,
+    };
+  }
   const maxPos = Number(body.max_position_pct);
   if (!Number.isFinite(maxPos) || maxPos <= 0 || maxPos > 1) {
     return {
@@ -452,6 +485,35 @@ export function validateBacktest(body: BacktestRequest): ValidationResult {
       reason: `must be in [${MIN_MAX_HOLDINGS}, ${MAX_MAX_HOLDINGS}]`,
     };
   }
+  if (!inRange(Number(body.stop_loss_pct), 0, MAX_STOP_LOSS)) {
+    return {
+      ok: false,
+      field: 'stop_loss_pct',
+      reason: `must be in [0, ${MAX_STOP_LOSS}]`,
+    };
+  }
+  if (!inRange(Number(body.take_profit_pct), 0, MAX_TAKE_PROFIT)) {
+    return {
+      ok: false,
+      field: 'take_profit_pct',
+      reason: `must be in [0, ${MAX_TAKE_PROFIT}]`,
+    };
+  }
+  if (!inRange(Number(body.trailing_stop_pct), 0, MAX_TRAILING_STOP)) {
+    return {
+      ok: false,
+      field: 'trailing_stop_pct',
+      reason: `must be in [0, ${MAX_TRAILING_STOP}]`,
+    };
+  }
+  // 最长持有 0 = 不设限（§8.3.1）。
+  if (!inRange(Number(body.max_hold_days), 0, MAX_HOLD_DAYS)) {
+    return {
+      ok: false,
+      field: 'max_hold_days',
+      reason: `must be in [0, ${MAX_HOLD_DAYS}]`,
+    };
+  }
   if (!['daily', 'weekly', 'monthly'].includes(body.rebalance)) {
     return { ok: false, field: 'rebalance', reason: 'invalid value' };
   }
@@ -469,11 +531,50 @@ export function validateBacktest(body: BacktestRequest): ValidationResult {
   return { ok: true };
 }
 
+/**
+ * 今天 —— **CST**（UTC+8，无夏令时）。
+ *
+ * ★ 「今天」只有一个口径 —— 服务端的 CST（`models::market::CST`）。
+ *   拿浏览器本地时区算的话，跨时区时页头与日期选择器会显示**不同的日期**。
+ *   这里按 UTC+8 换算 ⇒ 与服务端同一个口径，不依赖浏览器在哪个时区。
+ */
+export function cstToday(now: Date = new Date()): string {
+  return new Date(now.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * `YYYY-MM-DD` 往前推（或往后推）若干年。
+ *
+ * 2/29 在平年不存在 ⇒ 夹到当月最后一天（2/28），不许悄悄滚到 3/1。
+ */
+export function shiftYears(iso: string, years: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const target = y + years;
+  const lastDay = new Date(Date.UTC(target, m, 0)).getUTCDate();
+  const day = Math.min(d, lastDay);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${String(target).padStart(4, '0')}-${pad(m)}-${pad(day)}`;
+}
+
+/**
+ * 默认回测区间 = **今天往前推 1 年**。
+ *
+ * ★ 起始日期**不能写死**：写死的「2021-01-01」过了 5 年就必然超限 ——
+ *   用户打开页面一点「运行回测」就是一句「span must be ≤ 5 years」。
+ *   区间随今天滚动 ⇒ 默认值永远落在允许的窗口里。
+ *
+ * ★ 为什么是 1 年：后端还有一道**区间护栏**
+ *   （`BACKTEST_MAX_TRADING_DAYS`，默认 **500 个交易日** ≈ 2 年）——
+ *   默认值必须落在**两道闸都过得去**的窗口里。
+ */
+export const DEFAULT_SPAN_YEARS = 1;
+
 /** SPEC §4.8 defaults — exported so the page initialises a fresh
  *  config with one click. */
 export const BACKTEST_DEFAULTS: Omit<BacktestRequest, 'strategy_id' | 'params'> = {
-  start_date: '2021-01-01',
-  end_date: new Date().toISOString().slice(0, 10),
+  start_date: shiftYears(cstToday(), -DEFAULT_SPAN_YEARS),
+  end_date: cstToday(),
   initial_cash: '100000.00',
   benchmark: 'SH000300',
   cost: { commission: '0.00025', stamp_tax: '0.001', slippage: '0.001' },

@@ -7,7 +7,7 @@
 **自托管 · A 股个人投资者的智能量化工作台**
 
 
-[核心功能](#features)　**[快速开始](#quick-start)**　[界面预览](#screenshots)　[整体架构](#architecture)　[配置](#config)　[致谢](#acknowledgements)　[许可与数据](#license)
+[核心功能](#features)　**[快速开始](#quick-start)**　[整体架构](#architecture)　[界面预览](#screenshots)　[配置](#config)　[致谢](#acknowledgements)　[许可与数据](#license)
 
 </div>
 
@@ -17,39 +17,6 @@
 > **股小二面向 A 股个人投资者的本地研究与投研辅助。** 项目走自托管工作台路线，不对标同花顺、通达信等投资及看盘软件，不提供 AI 荐股与涨停预测。行情数据由 TickFlow 上游提供，AI 输出仅供研究参考，不构成投资建议。
 
 ---
-
-<a id="screenshots"></a>
-<a id="-界面预览"></a>
-<a id="工作台预览"></a>
-<a id="工作台"></a>
-
-## 界面预览
-
-<!-- 宽度按各截图的宽高比换算，使预览等高。 -->
-<table width="100%" aria-label="界面预览">
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <strong>首页</strong><br>
-      <a href="./assets/screenshots/home.png"><img src="./assets/screenshots/home.png" width="100%" alt="首页大盘复盘工作台，展示情绪温度、四大指数、涨跌家数与复盘报告"></a>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <strong>市场看板</strong><br>
-      <a href="./assets/screenshots/market.png"><img src="./assets/screenshots/market.png" width="100%" alt="市场看板，展示指数卡片、涨跌统计、板块涨幅榜与股票排行"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <strong>自选股</strong><br>
-      <a href="./assets/screenshots/watchlist.png"><img src="./assets/screenshots/watchlist.png" width="100%" alt="自选股页，展示分组统计与列注册表驱动的行情表格"></a>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <strong>策略</strong><br>
-      <a href="./assets/screenshots/strategy.png"><img src="./assets/screenshots/strategy.png" width="100%" alt="策略页，展示策略池勾选作为扫描范围与选股结果表"></a>
-    </td>
-  </tr>
-</table>
-
-截图取自本地演示环境。 [浏览全部界面](./assets/screenshots/README.md)
 
 <a id="features"></a>
 
@@ -207,170 +174,36 @@ flowchart TB
     style DATA fill:#f5f7fa,stroke:#d4dce7,color:#4d5d74
 ```
 
-**后端**是 Rust / Axum 单体服务。路由按 `public`（`/health`、`/auth/*`、行情 WebSocket）与 `protected`（其余）两个作用域切分，受保护侧统一挂 JWT 校验与 60 次 / 分钟 / 用户的 Redis 滑动窗口限流。
+<a id="screenshots"></a>
+<a id="-界面预览"></a>
+<a id="工作台预览"></a>
+<a id="工作台"></a>
 
-**数据源**是可插拔的：适配层用 `MarketSource` trait 抽象外部行情源，`ProviderRegistry` 登记各源的元数据与可用性，`services/data_source.rs` 按**能力**（日 K / 除权 / 实时 / 分钟 / 盘口 / 财务 / 全量）维护路由偏好 —— 设置页「数据源」tab 可逐项切换。内置源 TickFlow 是默认兜底，`fuyao`（同花顺）作为第三方源提供实时快照、指数、市场统计与涨跌幅榜、财务、日 K 与除权因子。
+## 界面预览
 
-能力与数据集不是一回事：**一只源要覆盖某个能力绑定的全部数据集，才算能提供它**（覆盖一半会让另一半回退默认源，不如不给）。目前只有 TickFlow 独占的是「周/月 K 线、申万行业成分、股本与上市日」——这三项**不在能力矩阵里**，恒走默认源；换句话说，**不配 `TICKFLOW_BASE_URL` 时，个股 K 线的周/月线与行业成分是没有的**（实时行情、指数、市场统计、涨跌幅榜、日 K、财务、分钟线、除权因子都可以由 `fuyao` 顶上）。
-
-**数据流**分两条：
-
-- **实时行情** — `jobs/market_sampler.rs` 在交易时段（09:30–11:30 / 13:00–15:00 CST）每 3 秒刷新一次内存 `DashMap<code, Quote>` 与 Redis 快照（`market:snapshot:{code}`，TTL 5s），非交易时段退避到 60 秒。连续 3 次上游失败后共享健康标志翻成 `Degraded`，市场接口返回上次缓存值并标记 `data_source: "degraded"`，前端显示“数据滞后”而不是整页报错。刷新到的报价同时推进广播总线，`GET /api/v1/intraday/stream`（SSE，事件 `quote.updated`）与 `WS /api/v1/ws/market` 从它取数推给前端。
-- **日线与基础资料** — `jobs/daily_sync.rs` 把全市场行情、股本资料与最近 250 根日线写入 Postgres（`daily_bars` / `instrument_profile`），策略的全市场扫描基于本地宽表，不逐只打上游。
-
-**因子平台**（`services/factor/`）把「因子」从策略引擎里的私有函数提升为**带契约的目录**：
-`services/factor/spec.rs` 定义 `FactorSpec`（id / 方向 / 单位 / 预热根数 / PIT 口径 / 依赖），
-`services/factor/registry.rs` 维护内置目录（既有 31 个因子与方案新增的因子，id 与既有内置策略引用的写法保持一致），
-`services/factor/panel.rs` 把 `daily_bars ⋈ daily_metrics ⋈ instrument_profile` 装成 **Polars 长表**
-（`symbol / date / 列`，按 `(symbol, date)` 排序），
-`services/factor/materialize.rs` 在长表上按依赖顺序分趟物化因子列，并按**内容寻址键**（面板指纹 + 因子 id + 参数）缓存。
-
-> **按标的切窗口靠 `group_by(symbol).agg(...)`，不靠 `over("symbol")`** —— polars 0.49.1 的窗口函数是在整张表上算完再映射回分组，
-> `over()` **不会**把滚动窗口切开（实测见 `backend/tests/polars_api_probe.rs`）。
-
-**表达式内核**（`services/expr/`）是因子公式的**受限子集编译器**：
-用户写 Python 风味的 Polars 表达式（`rolling_mean(close, 20) > momentum20`），
-`parser.rs` 把它切成 AST，`compile.rs` 再翻成 `polars::prelude::Expr` 并做语义检查，
-`errors.rs` 给出 **16 个错误码**（`E001`…`E016`，带字符位置，前端可精确高亮）。
-编译期就会拦掉未来函数（负滞后）、越界窗口、静态除零、时序/截面算子混用等。
-
-| 端点 | 用途 |
-| :--- | :--- |
-| `GET /api/v1/factors` | 因子目录：`{factors:[{id,label,group,kind,version,direction,unit,warmup_bars,pit,status,source,formula}], groups:[{key,label,count}], revision}`。`revision` 是日线数据的代次（数据换代 → 缓存失效） |
-| `GET /api/v1/factors/{id}` | 单个因子的 spec + 依赖链（拓扑序） |
-| `POST /api/v1/factors/validate` | 编译期校验一条表达式（**不执行**）：`{ok, deps, warmup_bars, errors:[{code,message,position,len}]}` |
-
-**回测内核**（`services/backtest/`）把「策略 → 候选 → 撮合 → 报告」串成一条线，
-撮合交给 **AKQuant**（`akquant 0.4.13`，Rust 核心 + Python 策略）：
-
-- `engine.rs` — **引擎契约** `trait BacktestEngine`。契约的所有者是**业务层**，
-  `adapters/akquant.rs` 的 `AkquantEngine`（Python sidecar 客户端）是它当前的**唯一实现**
-  —— AKQuant 的引擎核心是 crate 里的私有模块，公开的只有 pyo3 绑定，**只能经 Python 驱动**。
-- `data.rs` — 装载 `daily_bars` 的**原始价**与 `daily_metrics` 的**涨跌停价**，
-  同一份数据既喂引擎也供策略侧建面板。
-- `candidates.rs` — 逐日候选集合 = Python sidecar 求出的**入场掩码** ∩ Rust `scoring` 的
-  **截面打分**（唯一打分内核，选股与回测两处调用）。
-- `rules.rs` — 涨跌停口径的**唯一权威**：板块分档、ST 判定、新股窗口、整数分半进位、
-  按 venue 分解的费用表。
-- `task.rs` — 任务 worker：解析策略 → 装数据 → 求掩码 → 生成候选 → 跑引擎 → 复算指标 → 落库。
-- `flight.rs` — **任务编排**（进程内）：**取消**（`POST /api/v1/backtest/:id/cancel` 翻
-  `CancellationToken`，worker 在每个昂贵阶段前看一眼）· **单飞复用**（同一份请求 +
-  同一份数据 + 同一份代码 ⇒ 同一次计算，后来者搭车或复用）· **并发闸**（全局信号量，
-  同时只跑 2 次；拿不到号的任务留在 `queued`）。三个错误码按方案 §9.3：
-  `task.cancelled`（409）· `timeout.task`（504）· `validation.backtest_range`（400）。
-- `metrics.rs` — **纯函数**复算绩效指标；引擎自己给的数只用来**交叉校验**（口径由我们定死）。
-- `spec.rs` — **证据链**：`RunSpec`（策略代码指纹 + 数据代次 + 区间 + 复权锚点 + 引擎配置）
-  规范化后的 sha256 就是 `lock_hash`，写进 `backtest_tasks.lock_hash` 与
-  `backtest_reports.spec_json` —— 「这个结果是怎么来的」必须能用一条 SQL 查回。
-- `audit.rs` — **前视审计**：3 个截点 × (截断重跑 / 扰动重跑) + 1 次重复跑，重跑的是**整条链**
-  （面板 → 因子 → 掩码 → 候选 → 撮合）。审计不计入任务超时预算，失败只把结果标成
-  `suspected_lookahead`，**不推翻主结果**。
-
-**风控进撮合** —— 请求表单上的「止损 / 止盈 / 移动止损 / 最长持有期」是**引擎认识的订单**，
-不是事后统计：
-
-- 静态止损 = **触发**卖单（跳空越过 → 按**开盘价**成交；盘中触及 → 按**触发价**成交）
-- 静态止盈 = **限价**卖单（开盘价更优 → 按开盘价成交）
-- 移动止损 = 引擎的 **trail** 单（`trail_offset` 是**绝对价差**，比例按参考位换算并重算）
-- 最长持有期 = 市价卖单（从建仓当天算起）
-
-> **成交价口径全部是实测的**（akquant 0.4.13），断言在
-> `backend/strategy_runtime/test_akquant_engine.py` 里 —— 改语义前先重跑那批探针用例。
-> 出场原因（`StopLoss` / `TakeProfit` / `TrailingStop` / `MaxHold` / `Signal`）由**订单的
-> `tag`** 承载：引擎的 `trades` 不带 `exit_reason`（实测恒为 null）。
-
-> **涨跌停价是列，不是标志** —— `daily_metrics` 里 `limit_up` / `limit_down` 是**布尔**（是否触及），
-> 引擎要的是**价格**，另有 `limit_up_price` / `limit_down_price` 两列。列名映射**写死一处**
-> （`strategy_runtime/akquant_engine.py`）：布尔列误入面板会让涨跌停拦截**静默失效**。
-
-> **ST 只认 `instrument_profile.is_st`** —— **禁止从股票名称推断**：名字里带 ST 是过去的快照，
-> 改名与摘帽都会让涨停价算错。
-
-> **`liquidate_unmentioned` 默认 `false`** —— `true` 会把没入选的持仓**每天**清仓，
-> 「持有到出场信号」的策略会退化成「每日换仓」，净值完全不同而且**不报错**。
-
-> **同 `lock_hash` ⇒ 同一次运行** —— 它覆盖「跑的是哪份代码」（`.py` 的 sha256）与
-> 「跑的是哪份数据」（数据代次 + 行数 + 区间 + 复权锚点）。代码改了 / 数据换代了
-> ⇒ hash 变 ⇒ 旧结果不可直接复用。
-
-**价格口径**（方案 §8.3.2）—— 回测有**两个面板**：信号侧（因子 → 掩码 →
-打分）与撮合侧（AKQuant 撮合 / 涨跌停 / 费用）。
-
-- 信号侧默认**前复权**（锚点 = 区间末日）：除权日的价格会跳空 10%，那是
-  **假的** —— 不复权的话，动量因子看到「暴跌」，策略在除权日当天做出一个
-  完全错误的决策，而净值曲线看起来「很正常」。
-- 撮合与费用一律**原始价** —— 成交价必须是交易所的真实价。
-- 投影只发生在装载层：价 × k、量 ÷ k、**成交额保持原始**（「复权价 ×
-  复权量 == 原始成交额」是不变式）。
-- **缺覆盖不许静默降级**：复权链缺一环、或整套除权因子没有数据 → 409
-  data.insufficient；某只标的没有链 → 落一条限制项说明。
-
-**参数优化与样本外验证**（方案 §8.10）—— 「最优参数」往往只是**拟合了那一段行情**，
-所以本项目要的不是「最优」，是「**一片**都还行」：
-
-- `optimize.rs` — **纯内核**（零 async / 零 IO，能单测钉死）：K 段互不重叠的验证窗、
-  稳健分（`0.6 × median + 0.4 × worst`）、高原判据（一步邻域衰减 ≤5% 的比例 ≥0.6 ⇒
-  `plateau`，否则 `isolated_peak` = 过拟合的**形状**）、各窗冠军的收敛度、参数漂移。
-- `optimize_run.rs` — **编排**：真跑 N 次回测，把每组参数在每个验证窗上的得分装配成结果。
-- `optimize_store.rs` — **内存**结果存储，TTL 5 分钟。
-
-> **主目标是白名单**：`sortino / sharpe / calmar / annual_return / total_return /
-> excess_return / mc_dd_p95`。`win_rate / avg_holding_days / n_trades` 是**退化目标**
-> （赢率可以靠「只赚一点点、亏一大截」刷高）⇒ 直接拒；`long_short_ratio` 在白名单里但
-> 本引擎**纯多头**、算不出来 ⇒ 也直接拒（与其返回假的 0，不如说清楚）。
-
-> **验证窗是「打分窗」** —— 整条净值曲线只跑一次，每个窗从曲线上切一段算分：
-> K 段各自重跑会把回测次数乘 K，而且单独跑一个短窗**没有预热**（因子全是空）。
-> 代价（仓位跨窗延续）如实写进结果的限制项。
-
-> **滚动样本外**（`train = 252 / test = 63 / step = 63` 自然日）：`test_start = train_end + 1`
-> 防泄漏；**区间不足覆盖一折就直接失败**，不静默降折；样本外交易数 < 10 的折**跳过**、
-> 不混入复利；产出 `compounded_oos_return`、退化度与逐折的参数漂移轨迹。
-
-> **结果只存内存 5 分钟 + 导出 CSV** —— 一次网格搜索几百行「结果」是**试算**，不是
-> **回测**，落进 `backtest_reports` 就是污染那张表。任务行仍进 `backtest_tasks`
-> （`kind` 区分 `backtest / optimize / walk_forward`）。
-
-**前端**是 React 19 + TypeScript + Vite 单页应用，React Router 6 负责路由，TanStack Query 5 管服务端状态，Zustand 存会话。登录后 SSE 行情流在 `AppShell` 内单点挂载，避免重复连接。
-
-<a id="ai"></a>
-
-## AI 复盘与个股分析
-
-后端对接 **OpenAI 兼容** 接口，供应商、Base URL 与模型名在「设置 → AI 模型」里配置，API Key 用 AES-256-GCM 加密后落库。
-
-首页是工作台：页头位置放「大盘复盘 / 个股分析」两个场景切换，主区整页显示对应的功能视图（数据带 + 关注点 + 报告 / 历史双栏）。大盘复盘的数据带是**当天的行情快照**（情绪温度 + 指数 / 涨跌 / 涨停 / 成交）—— 它不是报告的附属品，**不生成复盘也一直显示**，带子里的数字与情绪分同源于一次 `GET /recap/overview`。两者都走 SSE 流式 + 前端打字机实时出字，不读缓存。
-
-两个场景的提示词是**同一套结构**：角色 → **写法要求**（结论先行 · 只解读不复述 · 分清「已兑现」与「待验证」· 给可证伪的观察点 · 只写数据区给到的东西）→ **固定小节的输出规范**；末尾固定追加一段**不可编辑的红线**（不荐股 · 不给操作指令与仓位 · 不编造未提供的数据 · 不跳过小节 · 输出前自检 · 结尾免责声明）。大盘复盘的红线随自定义提示词一起存储（用户只能改前半），个股分析的红线写在代码里。
-
-| 端点 | 用途 |
-| :--- | :--- |
-| `GET /api/v1/recap/overview` | 当日盘面总览（情绪温度、指数、涨跌家数、涨停封板、成交额）。`as_of` 是**行情所属交易日**（取自实时指数报价），`local_date` 是本地日线宽表覆盖的交易日 —— 两者不一致说明日线同步落后，此时涨跌家数等口径改用实时快照，界面标「数据滞后」 |
-| `POST /api/v1/recap/stream` | 大盘复盘流式生成，事件顺序 `analysis.meta → message.delta* → message.done | error → done` |
-| `GET /api/v1/recap/prompt` · `PUT /api/v1/recap/prompt` | 复盘提示词读写。`GET` 返回当前生效的可编辑部分、默认模板与固定追加的红线；`PUT` 传空内容即恢复默认。存在 `user_preference` 的 `recap.prompt`（按用户隔离），上限 32,000 字符 |
-| `GET /api/v1/recap/reports` · `POST` · `DELETE /:id` | 复盘报告归档与回看（按用户隔离） |
-| `POST /api/v1/analysis/stock/stream` | 个股四维分析流式生成，事件顺序同上 |
-| `GET /api/v1/analysis/stock/reports` · `POST` · `DELETE /:id` | 个股分析报告归档与回看（按用户隔离） |
-
-限流分三层：通用 60 次 / 分钟 / 用户，登录 5 次 / 5 分钟 / 邮箱，AI 流式 20 次 / 小时 / 用户 与 100 次 / 天 / 用户。报告下方固定渲染免责声明“本内容由 AI 基于公开行情数据生成，仅供参考，不构成投资建议。”
-
-复盘提示词分两半：**可编辑部分**（角色设定、写法要求、八个小节的输出规范）在页头「配置」里改写，保存后下一次生成生效；**合规红线**（禁止荐股、不保证收益、不做确定性点位预测、不编造数据、消息面只引用给定标题、不跳过小节、输出前自检、结尾免责声明）由后端固定追加，不在界面上展示，也不随保存请求回传 —— 改不掉也删不掉。
-
-喂给模型的数据块来自本地 `daily_metrics` 宽表 + 实时指数报价 + 当天入库的新闻标题，具体口径与缺口：
-
-| 小节 | 数据从哪来 | 当前状态 |
-| :--- | :--- | :--- |
-| 📈 指数概况 | 实时指数报价（上证 / 深证成指 / 创业板指 / 科创综指）+ 两市成交额 + 前一交易日成交额（放量 / 缩量） | 有；**沪深300 与科创50 不在指数清单里**，指数缺口没有 |
-| 📊 市场情绪 | 涨跌家数与涨跌比、涨停 / 跌停 / 炸板率、连板梯队、情绪温度、昨日涨停溢价与连板晋级 | 有 |
-| 🔥 板块主线 | 申万一级行业领涨 / 领跌排名（板块平均涨幅、上涨家数占比、龙头股） | 有；**板块历史没有**，持续性判定只能看当日梯队与上涨占比 |
-| 💰 资金流向 | 成交额、平均换手、量比均值、放量股占比 | 部分；**北向资金 / 两融余额 / 宽基 ETF 申赎没有数据源** |
-| 📰 消息催化 | 复盘日入库的新闻标题（≤15 条，只能引用这些） | 有；**隔夜外围（美股、美债收益率）没有数据源** |
-| 📌 技术面 | 全市场站上 MA5 / MA20 / MA60 比例、60 日新高新低、量比 | 部分；**指数自身的均线与关键支撑压力位没有接入** |
-| 🎯 投资洞察 · ⚠️ 风险提示 | 由模型基于以上口径推断 | 有 |
-
-没有数据源的口径，提示词要求模型直接写「未接入」，而不是编一个数字 —— 这条写在红线那半里，删不掉。
-
-大盘复盘的报告结构：开头一个引用块写今日定调（1-2 句，必须点出核心矛盾）→ 上面八个小节依次展开 → 「投资洞察」给 2-4 条「现象 → 说明什么结构 → 后续需要验证什么」的条件式判断，只讲结构与节奏，不给买卖指令与仓位比例 → 「风险提示」3-5 条 → 末尾一行免责声明。消息面只引用当天入库的新闻标题，没有就说没有。
+<!-- 宽度按各截图的宽高比换算，使预览等高。 -->
+<table width="100%" aria-label="界面预览">
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>首页</strong><br>
+      <a href="./assets/screenshots/home.png"><img src="./assets/screenshots/home.png" width="100%" alt="首页大盘复盘工作台，展示情绪温度、四大指数、涨跌家数与复盘报告"></a>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>市场看板</strong><br>
+      <a href="./assets/screenshots/market.png"><img src="./assets/screenshots/market.png" width="100%" alt="市场看板，展示指数卡片、涨跌统计、板块涨幅榜与股票排行"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>自选股</strong><br>
+      <a href="./assets/screenshots/watchlist.png"><img src="./assets/screenshots/watchlist.png" width="100%" alt="自选股页，展示分组统计与列注册表驱动的行情表格"></a>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>策略</strong><br>
+      <a href="./assets/screenshots/strategy.png"><img src="./assets/screenshots/strategy.png" width="100%" alt="策略页，展示策略池勾选作为扫描范围与选股结果表"></a>
+    </td>
+  </tr>
+</table>
 
 <a id="config"></a>
 
